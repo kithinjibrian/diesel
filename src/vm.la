@@ -28,8 +28,8 @@ public enum Fault {
     DivisionByZero(string),
     /** An instruction that needs an int got something else; holds its name, the register and its value. */
     NotAnInt(string, u8, Value),
-    /** A `CALL` ran: calls aren't run yet. */
-    CallsNotRun,
+    /** A `CALL` would have made more frames than the VM allows; holds the limit. */
+    CallStackOverflow(i64),
 } with Eq
 
 impl Display for Fault {
@@ -37,7 +37,7 @@ impl Display for Fault {
         .Overflow(name) => "{name} overflowed",
         .DivisionByZero(name) => "{name} divided by zero",
         .NotAnInt(name, r, v) => "{name} needs ints, but r{r} holds {v.kind()} {v}",
-        .CallsNotRun => "calls aren't run yet",
+        .CallStackOverflow(limit) => "more than {limit} calls deep",
     };
 }
 
@@ -51,6 +51,9 @@ enum Step {
     Done(Value),
 }
 
+/** How many frames a VM allows unless it is told otherwise, the entry's included. */
+const FRAME_LIMIT: i64 = 10_000;
+
 /** One function running: which, where it is, and where its registers start. */
 struct Frame {
     /** The number of the function running. */
@@ -59,6 +62,8 @@ struct Frame {
     ip: i64,
     /** Where the function's window of registers starts in the stack. */
     base: i64,
+    /** The caller's register waiting for this call's result; the entry's frame never uses it. */
+    result: u8,
 }
 
 /** The machine: a loaded program and everything it changes as it runs. */
@@ -70,17 +75,30 @@ public struct Vm {
     private frames: Frame[],
     /** Every line `PRINT` has written, in order. */
     private output: string[],
+    /** The most frames there may be at once, the entry's included. */
+    private frame_limit: i64,
 }
 
 impl Vm {
-    /** Returns a VM ready to run the entry function, every one of its registers `nil`. */
-    public fun new(l: Loaded): Self {
+    /**
+     * Returns a VM ready to run the entry function, every one of its
+     * registers `nil`, allowing 10 000 frames at once.
+     */
+    public fun new(l: Loaded): Self = Vm.with_frame_limit(l, FRAME_LIMIT);
+
+    /**
+     * Returns a VM ready to run the entry function, allowing at most
+     * `limit` frames at once, the entry's included. A limit below 1 is
+     * taken as 1, since the entry needs a frame of its own.
+     */
+    public fun with_frame_limit(l: Loaded, limit: i64): Self {
         let entry = l.functions()[l.entry()];
         Self {
             program: l,
             stack: [Value.Nil; entry.registers() as i64],
-            frames: [Frame { function: l.entry(), ip: 0, base: 0 }],
+            frames: [Frame { function: l.entry(), ip: 0, base: 0, result: 0 }],
             output: [],
+            frame_limit: if limit < 1 { 1 } else { limit },
         }
     }
 
@@ -191,17 +209,65 @@ impl Vm {
             .Print(a) => {
                 self.output.push("{self.get(a)}");
             }
-            .Call(_, _) => {
-                return Err(Fault.CallsNotRun);
+            .Call(a, callee) => {
+                self.call(a, callee)?;
             }
             .Ret(a) => {
-                return Ok(Step.Done(self.get(a)));
+                return Ok(self.ret(self.get(a)));
             }
             .RetNil => {
-                return Ok(Step.Done(Value.Nil));
+                return Ok(self.ret(Value.Nil));
             }
         }
         Ok(Step.Next)
+    }
+
+    /**
+     * Starts function `callee` in a window of its own, its arguments copied
+     * from the running function's registers `a` onwards; its result will
+     * land in register `a`.
+     *
+     * Errors: `CallStackOverflow` when there are already as many frames as
+     * the VM allows.
+     */
+    fun call(mut self, a: u8, callee: u16): Result<(), Fault> {
+        if self.frames.len >= self.frame_limit {
+            return Err(Fault.CallStackOverflow(self.frame_limit));
+        }
+        let caller = self.frames[self.frames.len - 1];
+        let functions = self.program.functions();
+        let f = functions[callee];
+        // The window starts above the caller's whole window, not at `a`, so
+        // the callee can't reach any register of the caller's.
+        let base = caller.base + functions[caller.function].registers() as i64;
+        for _ in 0..f.registers() as i64 {
+            self.stack.push(Value.Nil);
+        }
+        for i in 0..f.params() as i64 {
+            self.stack[base + i] = self.stack[caller.base + a as i64 + i];
+        }
+        self.frames.push(Frame { function: callee, ip: 0, base: base, result: a });
+        Ok(())
+    }
+
+    /**
+     * Ends the running function with `v`. From the entry function, the
+     * program is done; from any other, its frame and window go, and `v`
+     * lands in the caller's register that was waiting for it.
+     */
+    fun ret(mut self, v: Value): Step {
+        if self.frames.len == 1 {
+            return Step.Done(v);
+        }
+        let callee = self.frames[self.frames.len - 1];
+        let _ = self.frames.pop();
+        // Lugha arrays have no truncate, so the window goes one register at a time.
+        for _ in 0..self.program.functions()[callee.function].registers() as i64 {
+            let _ = self.stack.pop();
+        }
+        // The caller's frame is on top again, so `set` writes into its window.
+        self.set(callee.result, v);
+        Step.Next
     }
 
     /** Returns where the running function's registers start in the stack. */
@@ -247,6 +313,13 @@ impl Vm {
         let top = self.frames.len - 1;
         self.frames[top].ip += d;
     }
+
+    /**
+     * Returns how many registers the stack holds: every running function's
+     * window. Each return removes the window its call added, so this can't
+     * grow with the number of calls made, only with how deep they go.
+     */
+    fun stack_len(self): i64 = self.stack.len;
 
     /** Returns every line `PRINT` has written, including those written before a fault. */
     public fun output(self): string[] = self.output;

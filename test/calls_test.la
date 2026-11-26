@@ -1,0 +1,251 @@
+import diesel.value { Value };
+import diesel.program { Program, Function };
+import diesel.instr { Instr };
+import diesel.load { Loaded };
+import diesel.vm { Vm, RunError, Fault };
+
+// Helpers. Function 0 is always the entry.
+
+/** A function with the given counts and instructions. */
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: is.map(fun(i) = instr.encode(i).unwrap()),
+};
+
+/** Loads a program, failing the test if it doesn't load. */
+fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Program {
+    constants: constants,
+    functions: functions,
+    entry: 0,
+}).unwrap();
+
+/** Runs a program with the usual frame limit; gives back its result and what it printed. */
+fun ran(constants: Value[], functions: Function[]): (Result<Value, RunError>, string[]) {
+    let mut machine = Vm.new(loaded(constants, functions));
+    let r = machine.run();
+    (r, machine.output())
+}
+
+/** Runs a program allowing at most `limit` frames; gives back its result. */
+fun ran_with_limit(limit: i64, functions: Function[]): Result<Value, RunError> {
+    let mut machine = Vm.with_frame_limit(loaded([], functions), limit);
+    machine.run()
+}
+
+/** The fault of a run in function `f` at instruction `at`. */
+fun fault(f: i64, at: i64, fault: Fault): Result<Value, RunError> = Err(RunError {
+    function: f,
+    at: at,
+    fault: fault,
+});
+
+fun int(n: i64): Value = Value.Int(n);
+
+/** `fact(n)` as function 1: n in r0, the constant 1 at k1. */
+fun fact(): Function = function(1, 3, [
+    Instr.LoadK(1, 1),
+    Instr.Le(2, 0, 1),
+    Instr.JmpF(2, 1),
+    Instr.Ret(1),
+    Instr.Sub(2, 0, 1),
+    Instr.Call(2, 1),
+    Instr.Mul(2, 0, 2),
+    Instr.Ret(2),
+]);
+
+/** A main that calls `fact` on k0 and returns the answer. */
+fun fact_main(): Function = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Ret(0)]);
+
+// Calling and returning.
+
+@test
+fun square_returns_into_the_callers_register() {
+    let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Ret(0)]);
+    let square = function(1, 2, [Instr.Mul(1, 0, 0), Instr.Ret(1)]);
+    let (r, _) = ran([int(5)], [main, square]);
+    assert_eq(r, Ok(int(25)));
+}
+
+@test
+fun fact_of_ten_recurses_ten_calls_deep() {
+    let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Print(0), Instr.RetNil]);
+    let (r, out) = ran([int(10), int(1)], [main, fact()]);
+    assert_eq(r, Ok(Value.Nil));
+    assert_eq(out, ["3628800"]);
+}
+
+@test
+fun fact_of_one_returns_from_its_first_test() {
+    let (r, _) = ran([int(1), int(1)], [fact_main(), fact()]);
+    assert_eq(r, Ok(int(1)));
+}
+
+@test
+fun a_call_leaves_the_callers_other_registers_alone() {
+    // main: r0 = 7, r1 = 8, r2 = 9; call f1 on r1; print all three.
+    // f1 overwrites every register of its own, then returns nil into r1.
+    let main = function(0, 3, [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(1, 1),
+        Instr.LoadK(2, 2),
+        Instr.Call(1, 1),
+        Instr.Print(0),
+        Instr.Print(1),
+        Instr.Print(2),
+        Instr.RetNil,
+    ]);
+    let clobber = function(1, 3, [
+        Instr.LoadK(0, 3),
+        Instr.LoadK(1, 3),
+        Instr.LoadK(2, 3),
+        Instr.RetNil,
+    ]);
+    let (_, out) = ran([int(7), int(8), int(9), int(100)], [main, clobber]);
+    assert_eq(out, ["7", "nil", "9"]);
+}
+
+@test
+fun arguments_arrive_first_and_the_other_registers_start_nil() {
+    let main = function(0, 2, [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(1, 1),
+        Instr.Call(0, 1),
+        Instr.RetNil,
+    ]);
+    let show = function(2, 4, [
+        Instr.Print(0),
+        Instr.Print(1),
+        Instr.Print(2),
+        Instr.Print(3),
+        Instr.RetNil,
+    ]);
+    let (_, out) = ran([int(1), int(2)], [main, show]);
+    assert_eq(out, ["1", "2", "nil", "nil"]);
+}
+
+@test
+fun a_function_with_no_parameters_can_be_called() {
+    let main = function(0, 1, [Instr.Call(0, 1), Instr.Ret(0)]);
+    let answer = function(0, 1, [Instr.LoadK(0, 0), Instr.Ret(0)]);
+    let (r, _) = ran([int(42)], [main, answer]);
+    assert_eq(r, Ok(int(42)));
+}
+
+@test
+fun a_chain_of_calls_unwinds_in_order() {
+    // main calls b, b calls c. c prints 3 and returns it; b adds 10, prints
+    // and returns 13; main prints 13.
+    let main = function(0, 1, [Instr.Call(0, 1), Instr.Print(0), Instr.RetNil]);
+    let b = function(0, 2, [
+        Instr.Call(0, 2),
+        Instr.LoadK(1, 1),
+        Instr.Add(0, 0, 1),
+        Instr.Print(0),
+        Instr.Ret(0),
+    ]);
+    let c = function(0, 1, [Instr.LoadK(0, 0), Instr.Print(0), Instr.Ret(0)]);
+    let (r, out) = ran([int(3), int(10)], [main, b, c]);
+    assert_eq(r, Ok(Value.Nil));
+    assert_eq(out, ["3", "13", "13"]);
+}
+
+/**
+ * `is_even` (function 1) and `is_odd` (function 2), each calling the
+ * other on `n - 1` until `n` is 0. k0 is 0 and k1 is 1.
+ */
+fun parity(answer_at_zero: bool, other: u16): Function = function(1, 3, [
+    Instr.LoadK(1, 0),
+    Instr.Eq(2, 0, 1),
+    Instr.JmpF(2, 2),
+    Instr.LoadBool(2, answer_at_zero),
+    Instr.Ret(2),
+    Instr.LoadK(1, 1),
+    Instr.Sub(1, 0, 1),
+    Instr.Call(1, other),
+    Instr.Ret(1),
+]);
+
+@test
+fun two_functions_can_call_each_other() {
+    // main: is_even(k2)
+    let main = function(0, 1, [Instr.LoadK(0, 2), Instr.Call(0, 1), Instr.Ret(0)]);
+    let functions = [main, parity(true, 2), parity(false, 1)];
+    let (ten, _) = ran([int(0), int(1), int(10)], functions);
+    assert_eq(ten, Ok(Value.Bool(true)));
+    let (seven, _) = ran([int(0), int(1), int(7)], functions);
+    assert_eq(seven, Ok(Value.Bool(false)));
+}
+
+@test
+fun each_return_removes_the_window_its_call_added() {
+    // fact(10) goes eleven frames deep; once it is back in main, only main's
+    // one register is left.
+    let mut machine = Vm.new(loaded([int(10), int(1)], [fact_main(), fact()]));
+    assert_eq(machine.run(), Ok(int(3628800)));
+    assert_eq(machine.stack_len(), 1);
+}
+
+@test
+fun calls_in_a_loop_dont_grow_the_stack() {
+    // main calls f1 five times in a loop: r0 counts down from 5 to 0.
+    let main = function(0, 3, [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(1, 1),
+        Instr.LoadK(2, 2),
+        Instr.Lt(2, 2, 0),
+        Instr.JmpF(2, 4),
+        Instr.Call(2, 1),
+        Instr.Sub(0, 0, 1),
+        Instr.LoadK(2, 2),
+        Instr.Jmp(-6),
+        Instr.RetNil,
+    ]);
+    let work = function(0, 4, [Instr.RetNil]);
+    let mut machine = Vm.new(loaded([int(5), int(1), int(0)], [main, work]));
+    assert_eq(machine.run(), Ok(Value.Nil));
+    assert_eq(machine.stack_len(), 3);
+}
+
+// The frame limit.
+
+@test
+fun a_runaway_recursion_stops_at_the_frame_limit() {
+    let main = function(0, 1, [Instr.Call(0, 1), Instr.RetNil]);
+    let forever = function(0, 1, [Instr.Call(0, 1), Instr.RetNil]);
+    let (r, _) = ran([], [main, forever]);
+    assert_eq(r, fault(1, 0, Fault.CallStackOverflow(10000)));
+}
+
+@test
+fun a_limit_of_three_allows_three_frames_and_no_more() {
+    let main = function(0, 1, [Instr.Call(0, 1), Instr.RetNil]);
+    let one = function(0, 1, [Instr.Call(0, 2), Instr.RetNil]);
+    let two = function(0, 1, [Instr.RetNil]);
+    assert_eq(ran_with_limit(3, [main, one, two]), Ok(Value.Nil));
+    let deeper = function(0, 1, [Instr.Call(0, 3), Instr.RetNil]);
+    let three = function(0, 1, [Instr.RetNil]);
+    assert_eq(
+        ran_with_limit(3, [main, one, deeper, three]),
+        fault(2, 0, Fault.CallStackOverflow(3)),
+    );
+}
+
+@test
+fun a_limit_below_one_still_runs_the_entry_but_no_call() {
+    assert_eq(ran_with_limit(0, [function(0, 1, [Instr.RetNil])]), Ok(Value.Nil));
+    let main = function(0, 1, [Instr.Call(0, 1), Instr.RetNil]);
+    let other = function(0, 1, [Instr.RetNil]);
+    assert_eq(ran_with_limit(0, [main, other]), fault(0, 0, Fault.CallStackOverflow(1)));
+}
+
+// Faults in called functions.
+
+@test
+fun a_fault_inside_a_called_function_names_that_function() {
+    let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Print(0), Instr.Call(0, 1), Instr.RetNil]);
+    let double = function(1, 2, [Instr.LoadNil(1), Instr.Add(1, 0, 0), Instr.Ret(1)]);
+    let (r, out) = ran([int(i64.MAX)], [main, double]);
+    assert_eq(r, fault(1, 1, Fault.Overflow("ADD")));
+    assert_eq(out, ["9223372036854775807"]);
+}

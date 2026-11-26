@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## Functions call each other and return
+
+- `CALL` starts a function in a window of its own above the caller's, its arguments copied into
+  its first registers and the rest `nil`; `RET` and `RETNIL` remove that window and write the
+  value into the caller's waiting register. Recursion works, mutual recursion included.
+- A VM allows 10 000 frames at once unless `Vm.with_frame_limit` says otherwise; a call past the
+  limit stops the program with `CallStackOverflow` instead of using up memory.
+- A fault inside a called function names that function and instruction.
+- `CALL` no longer stops the program with `CallsNotRun`.
+
 ## The VM runs a program's entry function
 
 - `Vm.new` starts a loaded program's entry function with every register `nil`; `run` runs it

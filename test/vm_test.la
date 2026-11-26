@@ -293,9 +293,10 @@ fun ordering_a_non_int_faults() {
 }
 
 @test
-fun a_call_faults_until_calls_are_run() {
-    // Function 0 calls itself: a program `load` accepts.
-    assert_eq(result(1, [], [Instr.Call(0, 0), Instr.RetNil]), fault(0, Fault.CallsNotRun));
+fun a_recursion_that_never_ends_hits_the_frame_limit() {
+    // Function 0 calls itself before anything else, for ever.
+    let r = result(1, [], [Instr.Call(0, 0), Instr.RetNil]);
+    assert_eq(r, fault(0, Fault.CallStackOverflow(10000)));
 }
 
 @test
@@ -322,5 +323,8 @@ fun faults_read_as_sentences() {
         at(Fault.NotAnInt("LT", 2, truth(true))),
         "function 1, instruction 4: LT needs ints, but r2 holds bool true",
     );
-    assert_eq(at(Fault.CallsNotRun), "function 1, instruction 4: calls aren't run yet");
+    assert_eq(
+        at(Fault.CallStackOverflow(10000)),
+        "function 1, instruction 4: more than 10000 calls deep",
+    );
 }
