@@ -63,3 +63,37 @@ registers or anything already built.
 
 **Rules out:** kinds of value for specific integer widths. Unlimited-size integers, if they ever
 come, are a separate kind of value on the heap, not a width.
+
+---
+
+### 3. A program is made of sections; constants live in one of them
+
+**Decision:** A program is a set of sections, each holding one kind of thing:
+
+- **constants:** every constant the program uses, numbered from 0;
+- **functions:** every function, numbered from 0, each with the number of registers it needs and
+  its code;
+- **entry:** the number of the function that runs first.
+
+More sections are added as they are needed, such as names for debugging, strings or globals.
+
+Constants are loaded by number from the constants section: `LOADK rA, kN` sets `rA` to constant
+`N`, whichever function runs it. `nil` and the booleans need no constant: `LOADNIL rA` sets `rA`
+to `nil`, and `LOADBOOL rA, true|false` sets it to a boolean.
+
+**Why:** One way to load any constant, of any size: an instruction holds only a small number, so it
+stays the same size whatever the constant is, and strings and functions, once they come, use the
+same mechanism. A constant used by many functions is stored once.
+
+Sections give the program a clear image, the way real executables (ELF) and WebAssembly modules are
+laid out: one thing a loader reads, the VM checks and a disassembler prints. They also say where
+functions live: `CALL` will name a function by its number in the functions section, as `LOADK`
+names a constant.
+
+`nil` and the booleans get their own instructions because there are only three of them: a pool
+entry would cost more than the value.
+
+**Rules out, for now:** constants written inside an instruction, and a constant pool per function.
+Small integers loaded straight from the instruction (`LOADI`) may come later as a speed-up, a new
+instruction that changes nothing else. If a program ever has more constants than an instruction's
+field can number, a wider form of `LOADK` is added then.
