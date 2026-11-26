@@ -16,8 +16,6 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **How an instruction is stored:** an enum, fixed-size words or variable-length bytes. Decided
-  last, once the instructions and their operands are known.
 - **How bytecode is written down for people:** the text form used in tests and by a disassembler.
   Decided with the assembler, when there is code to try it on.
 - **Calls and returns:** how arguments reach the callee's registers, how a result comes back, and
@@ -265,3 +263,70 @@ the checks run once. A bad program is refused with a clear reason before it does
 halfway through. The JVM's bytecode verifier and WebAssembly's validation work the same way.
 
 **Rules out:** running a program the VM hasn't checked.
+
+---
+
+### 11. Every instruction is one 32-bit word
+
+**Decision:** A function's code is a list of 32-bit words, one per instruction. The lowest 8 bits
+hold the opcode, which says which instruction it is; the other 24 bits hold its operands, laid out
+in one of four formats:
+
+```
+ bits:   31      24 23      16 15       8 7        0
+ABC     |    C     |    B     |    A     |  opcode  |
+ABx     |         Bx          |    A     |  opcode  |
+AsBx    |        sBx          |    A     |  opcode  |
+sJ      |              sJ                |  opcode  |
+```
+
+- `A`, `B` and `C` are 8-bit unsigned numbers: registers, from 0 to 255.
+- `Bx` is a 16-bit unsigned number: a constant's number, from 0 to 65 535.
+- `sBx` (16 bits) and `sJ` (24 bits) are signed jump distances in two's complement: from −32 768
+  to 32 767, and from −8 388 608 to 8 388 607.
+
+The opcodes, numbered for good:
+
+| Opcode | Instruction | Format | Operands |
+| --- | --- | --- | --- |
+| 0 | *never valid* | | |
+| 1 | `MOVE` | ABC | `A = B`; `C` unused |
+| 2 | `LOADK` | ABx | `A = constant Bx` |
+| 3 | `LOADNIL` | ABC | `A = nil`; `B`, `C` unused |
+| 4 | `LOADBOOL` | ABC | `A = (B == 1)`; `B` is 0 or 1, `C` unused |
+| 5 | `ADD` | ABC | `A = B + C` |
+| 6 | `SUB` | ABC | `A = B - C` |
+| 7 | `MUL` | ABC | `A = B * C` |
+| 8 | `DIV` | ABC | `A = B / C` |
+| 9 | `MOD` | ABC | `A = B % C` |
+| 10 | `NEG` | ABC | `A = -B`; `C` unused |
+| 11 | `EQ` | ABC | `A = (B == C)` |
+| 12 | `LT` | ABC | `A = (B < C)` |
+| 13 | `LE` | ABC | `A = (B <= C)` |
+| 14 | `NOT` | ABC | `A = not B`; `C` unused |
+| 15 | `JMP` | sJ | `ip += sJ` |
+| 16 | `JMPF` | AsBx | `ip += sBx` when `A` is false |
+| 17 | `PRINT` | ABC | prints `A`; `B`, `C` unused |
+
+New instructions take the next unused number; a number is never reused or changed. The load-time
+check of decision 10 also refuses an unknown opcode, an unused field that isn't zero, and a
+`LOADBOOL` whose `B` is neither 0 nor 1.
+
+This sets decision 4's ceiling: a function declares at most 256 registers.
+
+**Why:** Encoding is what makes bytecode bytecode, and fixed-size words are its simplest form:
+every instruction is the same size, so `ip` counts instructions, a jump distance counts words, and
+any instruction can be found without reading the ones before it. Lua stores its instructions the
+same way.
+
+The opcode sits in the lowest bits so decoding starts with one mask, `word & 0xFF`. Opcode 0 is
+never valid, so a word left at zero by mistake is refused rather than run. Jumps get the widest
+fields their format allows: `JMP` names no register, so its distance takes all 24 bits.
+
+Two's complement is how every CPU stores negative numbers, so decoding a jump means sign-extending
+its field, as hardware does.
+
+**Rules out, for now:** variable-length instructions, and a program with more than 65 536
+constants or a conditional jump farther than 32 767 instructions; if either is ever needed, a wider
+instruction is added then. The byte order of a word written to a file is decided with the file
+format.
