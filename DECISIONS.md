@@ -12,7 +12,21 @@ Rules:
 
 ## OPEN
 
-None.
+Open questions have no number; a question gets the next decision number when it is resolved.
+
+### The instruction set, still to settle
+
+- **How an instruction is stored:** an enum, fixed-size words or variable-length bytes. Decided
+  last, once the instructions and their operands are known.
+- **How jump targets are written:** an absolute position in the code, or a distance from the jump.
+- **Which arithmetic and comparisons** the first instruction set has.
+- **What happens when arithmetic goes wrong:** overflow, division by zero, an operand of the wrong
+  kind.
+- **What counts as true** in a conditional jump: only `true`, or other values too.
+- **How a program produces output:** a `PRINT` instruction, or calls to built-in functions.
+- **How bytecode is written down for people:** the text form used in tests and by a disassembler.
+- **When a program is checked:** each operand every time its instruction runs, or every register,
+  constant number and jump target once, when the program is loaded, before anything runs.
 
 ---
 
@@ -97,3 +111,22 @@ entry would cost more than the value.
 Small integers loaded straight from the instruction (`LOADI`) may come later as a speed-up, a new
 instruction that changes nothing else. If a program ever has more constants than an instruction's
 field can number, a wider form of `LOADK` is added then.
+
+---
+
+### 4. A function declares its register count; the encoding sets the ceiling
+
+**Decision:** Each function in the functions section says how many registers it needs. Every
+register an instruction names must be less than its function's count. The VM has no limit of its
+own: the largest count a function may declare is set by the instruction encoding, once it is
+chosen, by how large a number an operand field holds (likely 256). A compiler that would need more
+reports an error.
+
+**Why:** The only real limit on registers comes from how instructions are stored, so it is decided
+with the encoding, not guessed before it. This keeps to the rule that each function has as many
+registers as it needs, and blocks nothing now. 256 is plenty for code people write; Lua has had
+that limit for twenty years.
+
+**Rules out, for now:** a VM-wide register limit chosen apart from the encoding, and spilling
+values out of registers when a function needs more than the ceiling. Spilling waits until a real
+program needs it.
