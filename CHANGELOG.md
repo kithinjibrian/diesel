@@ -2,6 +2,17 @@
 
 What each finished piece of work changed, newest first.
 
+## Programs print back as assembly text
+
+- `disassembler.disassemble` prints a program as the text the assembler reads: an `.entry` line
+  when the entry isn't `main`, each function's instructions with constants as values and calls by
+  name, and a label `LN:` wherever a jump lands. Assembling the text gives back the same program.
+- A program that doesn't load gives its `LoadError` instead.
+- `fN` names function `N` in `.function` and `.entry` lines too, so functions without a usable
+  name print and assemble back by number.
+- The rule for what words can be names is shared by the assembler and the disassembler, in
+  `asm_names`.
+
 ## Programs can be written as assembly text
 
 - `assembler.assemble` turns text into a `Program`: `.function NAME PARAMS REGISTERS` lines,

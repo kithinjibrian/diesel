@@ -1,0 +1,318 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.instr { Instr };
+import diesel.load { LoadError, Problem };
+import diesel.program { Program, Function };
+import diesel.value { Value };
+
+// Helpers.
+
+/** Assembles the lines; the test fails if they don't assemble. */
+fun assembled(lines: string[]): Program = assembler.assemble(lines.join("\n")).unwrap();
+
+/** Disassembles a program; the test fails if it doesn't load. */
+fun text_of(p: Program): string = disassembler.disassemble(p).unwrap();
+
+/** Returns whether a program's text assembles back to exactly that program. */
+fun round_trips(p: Program): bool = assembler.assemble(text_of(p)) == Ok(p);
+
+/** The lines of a program's text. */
+fun lines_of(p: Program): string[] = text_of(p).lines();
+
+/** A function built without the assembler. */
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: is.map(fun(i) = instr.encode(i).unwrap()),
+};
+
+fun fact_source(): string[] = [
+    ".function main 0 1",
+    "    LOADK  r0, 10",
+    "    CALL   r0, fact",
+    "    PRINT  r0",
+    "    RETNIL",
+    "",
+    ".function fact 1 3",
+    "    LOADK  r1, 1",
+    "    LE     r2, r0, r1",
+    "    JMPF   r2, recurse",
+    "    RET    r1",
+    "recurse:",
+    "    SUB    r2, r0, r1",
+    "    CALL   r2, fact",
+    "    MUL    r2, r0, r2",
+    "    RET    r2",
+];
+
+// The text.
+
+@test
+fun fact_prints_as_the_plan_shows() {
+    assert_eq(
+        text_of(assembled(fact_source())),
+        [
+            ".function main 0 1",
+            "    LOADK    r0, 10",
+            "    CALL     r0, fact",
+            "    PRINT    r0",
+            "    RETNIL",
+            "",
+            ".function fact 1 3",
+            "    LOADK    r1, 1",
+            "    LE       r2, r0, r1",
+            "    JMPF     r2, L4",
+            "    RET      r1",
+            "L4:",
+            "    SUB      r2, r0, r1",
+            "    CALL     r2, fact",
+            "    MUL      r2, r0, r2",
+            "    RET      r2",
+            "",
+        ].join("\n"),
+    );
+}
+
+@test
+fun every_instruction_prints_with_its_operands() {
+    let p = assembled([
+        ".function main 0 4",
+        "    MOVE     r0, r1",
+        "    LOADK    r0, 5",
+        "    LOADNIL  r1",
+        "    LOADBOOL r2, true",
+        "    ADD      r0, r1, r2",
+        "    SUB      r1, r2, r3",
+        "    MUL      r2, r3, r0",
+        "    DIV      r3, r0, r1",
+        "    MOD      r0, r2, r1",
+        "    NEG      r1, r0",
+        "    EQ       r2, r1, r0",
+        "    LT       r3, r2, r1",
+        "    LE       r0, r3, r2",
+        "    NOT      r1, r3",
+        "    JMP      +1",
+        "    JMPF     r0, -2",
+        "    PRINT    r3",
+        "    CALL     r0, main",
+        "    RET      r0",
+        "    RETNIL",
+    ]);
+    assert_eq(lines_of(p), [
+        ".function main 0 4",
+        "    MOVE     r0, r1",
+        "    LOADK    r0, 5",
+        "    LOADNIL  r1",
+        "    LOADBOOL r2, true",
+        "    ADD      r0, r1, r2",
+        "    SUB      r1, r2, r3",
+        "    MUL      r2, r3, r0",
+        "    DIV      r3, r0, r1",
+        "    MOD      r0, r2, r1",
+        "    NEG      r1, r0",
+        "    EQ       r2, r1, r0",
+        "    LT       r3, r2, r1",
+        "    LE       r0, r3, r2",
+        "    NOT      r1, r3",
+        "L14:",
+        "    JMP      L16",
+        "    JMPF     r0, L14",
+        "L16:",
+        "    PRINT    r3",
+        "    CALL     r0, main",
+        "    RET      r0",
+        "    RETNIL",
+    ]);
+    assert(round_trips(p));
+}
+
+@test
+fun each_kind_of_value_prints_as_written() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, 5",
+        "    LOADK r0, -3",
+        "    LOADK r0, true",
+        "    LOADK r0, false",
+        "    LOADK r0, nil",
+        "    RETNIL",
+    ]);
+    assert_eq(lines_of(p), [
+        ".function main 0 1",
+        "    LOADK    r0, 5",
+        "    LOADK    r0, -3",
+        "    LOADK    r0, true",
+        "    LOADK    r0, false",
+        "    LOADK    r0, nil",
+        "    RETNIL",
+    ]);
+}
+
+// Labels.
+
+@test
+fun two_jumps_to_one_place_share_a_label() {
+    let p = assembled([
+        ".function main 0 1",
+        "    JMPF r0, done",
+        "    JMP done",
+        "    PRINT r0",
+        "done:",
+        "    RETNIL",
+    ]);
+    assert_eq(lines_of(p), [
+        ".function main 0 1",
+        "    JMPF     r0, L3",
+        "    JMP      L3",
+        "    PRINT    r0",
+        "L3:",
+        "    RETNIL",
+    ]);
+}
+
+@test
+fun a_jump_back_to_the_first_instruction_gets_a_label_at_zero() {
+    let p = assembled([".function main 0 1", "top:", "    LOADNIL r0", "    JMP top"]);
+    assert_eq(lines_of(p), [".function main 0 1", "L0:", "    LOADNIL  r0", "    JMP      L0"]);
+}
+
+@test
+fun no_label_is_printed_where_nothing_jumps() {
+    let p = assembled([".function main 0 1", "unused:", "    RETNIL"]);
+    assert_eq(lines_of(p), [".function main 0 1", "    RETNIL"]);
+}
+
+// The entry.
+
+@test
+fun no_entry_line_when_the_entry_is_main() {
+    assert(text_of(assembled(fact_source())).starts_with(".function main"));
+}
+
+@test
+fun an_entry_line_when_the_entry_isnt_main() {
+    let p = assembled([
+        ".entry start",
+        ".function main 0 1",
+        "    RETNIL",
+        ".function start 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(lines_of(p), [
+        ".entry start",
+        "",
+        ".function main 0 1",
+        "    RETNIL",
+        "",
+        ".function start 0 1",
+        "    RETNIL",
+    ]);
+    assert(round_trips(p));
+}
+
+// Names.
+
+@test
+fun functions_without_names_print_by_number() {
+    let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.RetNil]);
+    let other = function(0, 1, [Instr.RetNil]);
+    let p = Program { constants: [Value.Int(5)], functions: [main, other], entry: 0, names: [] };
+    assert_eq(lines_of(p), [
+        ".entry f0",
+        "",
+        ".function f0 0 1",
+        "    LOADK    r0, 5",
+        "    CALL     r0, f1",
+        "    RETNIL",
+        "",
+        ".function f1 0 1",
+        "    RETNIL",
+    ]);
+    // Reassembled, each function has an empty name: the same as no name.
+    assert_eq(assembler.assemble(text_of(p)), Ok(Program { names: ["", ""], ..p }));
+}
+
+@test
+fun names_the_text_cant_use_print_by_number() {
+    let f = function(0, 1, [Instr.RetNil]);
+    let p = Program {
+        constants: [],
+        functions: [f, f, f, f, f],
+        entry: 0,
+        names: ["main", "", "r1", "two words", "main"],
+    };
+    let headers = lines_of(p).filter(fun(l) = l.starts_with(".function"));
+    assert_eq(headers, [
+        ".function main 0 1",
+        ".function f1 0 1",
+        ".function f2 0 1",
+        ".function f3 0 1",
+        ".function f4 0 1",
+    ]);
+}
+
+@test
+fun a_program_with_unusable_names_still_assembles_back_to_its_meaning() {
+    let f = function(0, 1, [Instr.RetNil]);
+    let p = Program { constants: [], functions: [f, f], entry: 1, names: ["x y", "main"] };
+    let back = assembler.assemble(text_of(p)).unwrap();
+    assert_eq(back.functions, p.functions);
+    assert_eq(back.entry, 1);
+    assert_eq(back.names, ["", "main"]);
+}
+
+// Round trips.
+
+@test
+fun fact_round_trips() {
+    assert(round_trips(assembled(fact_source())));
+}
+
+@test
+fun two_functions_calling_each_other_round_trip() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, 10",
+        "    CALL r0, is_even",
+        "    RET r0",
+        ".function is_even 1 3",
+        "    LOADK r1, 0",
+        "    EQ r2, r0, r1",
+        "    JMPF r2, more",
+        "    LOADBOOL r2, true",
+        "    RET r2",
+        "more:",
+        "    LOADK r1, 1",
+        "    SUB r1, r0, r1",
+        "    CALL r1, is_odd",
+        "    RET r1",
+        ".function is_odd 1 3",
+        "    LOADK r1, 0",
+        "    EQ r2, r0, r1",
+        "    JMPF r2, more",
+        "    LOADBOOL r2, false",
+        "    RET r2",
+        "more:",
+        "    LOADK r1, 1",
+        "    SUB r1, r0, r1",
+        "    CALL r1, is_even",
+        "    RET r1",
+    ]);
+    assert(round_trips(p));
+}
+
+// Programs that don't load.
+
+@test
+fun a_program_that_doesnt_load_gives_its_load_error() {
+    let p = Program {
+        constants: [],
+        functions: [function(0, 1, [Instr.RetNil])],
+        entry: 3,
+        names: [],
+    };
+    assert_eq(
+        disassembler.disassemble(p),
+        Err(LoadError { function: 3, at: None, problem: Problem.NoEntry }),
+    );
+}

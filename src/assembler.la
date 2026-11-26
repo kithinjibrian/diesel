@@ -9,6 +9,7 @@
 
 import asm_error { AsmError, AsmProblem };
 import asm_lexer { Token };
+import asm_names;
 import asm_reader { Reading, Draft, Pending, Callee, Target };
 import instr { Instr };
 import program { Program, Function };
@@ -31,8 +32,8 @@ public fun assemble(text: string): Result<Program, AsmError> {
     let tokens = asm_lexer.lex(text)?;
     let reading = asm_reader.first_pass(tokens)?;
     let mut functions: Function[] = [];
-    for d of reading.drafts {
-        functions.push(encode_function(reading, d)?);
+    for n in 0..reading.drafts.len {
+        functions.push(encode_function(reading, n)?);
     }
     let entry = entry_of(reading)?;
     Ok(Program {
@@ -43,11 +44,12 @@ public fun assemble(text: string): Result<Program, AsmError> {
     })
 }
 
-/** Resolves and encodes every instruction of a function. */
-fun encode_function(reading: Reading, d: Draft): Result<Function, AsmError> {
+/** Resolves and encodes every instruction of function `n`. */
+fun encode_function(reading: Reading, n: i64): Result<Function, AsmError> {
+    let d = reading.drafts[n];
     let mut code: u32[] = [];
     for at in 0..d.code.len {
-        let i = resolve(reading, d, at, d.code[at])?;
+        let i = resolve(reading, d, n, at, d.code[at])?;
         match instr.encode(i) {
             .Ok(word) => code.push(word),
             // `resolve` has already refused every jump too far for its
@@ -61,18 +63,24 @@ fun encode_function(reading: Reading, d: Draft): Result<Function, AsmError> {
 }
 
 /** Finishes the instruction at position `at` of a function: every name it uses turned into a number. */
-fun resolve(reading: Reading, d: Draft, at: i64, p: Pending): Result<Instr, AsmError> = match p {
+fun resolve(
+    reading: Reading,
+    d: Draft,
+    n: i64,
+    at: i64,
+    p: Pending,
+): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
     .Jump(t) => {
-        let distance = distance(d, at, t)?;
+        let distance = distance(d, n, at, t)?;
         if distance < JMP_MIN || distance > JMP_MAX {
             return Err(at_target(t, AsmProblem.JumpTooFar(distance)));
         }
         Ok(Instr.Jmp(distance.truncate<i32>()))
     }
     .JumpIfFalse(a, t) => {
-        let distance = distance(d, at, t)?;
+        let distance = distance(d, n, at, t)?;
         match distance.try_into<i16>() {
             .Some(short) => Ok(Instr.JmpF(a, short)),
             .None => Err(at_target(t, AsmProblem.JumpTooFar(distance))),
@@ -85,11 +93,11 @@ fun resolve(reading: Reading, d: Draft, at: i64, p: Pending): Result<Instr, AsmE
  * label's position less the position after the jump, since distances
  * count from the instruction after the jump.
  */
-fun distance(d: Draft, at: i64, t: Target): Result<i64, AsmError> = match t {
+fun distance(d: Draft, n: i64, at: i64, t: Target): Result<i64, AsmError> = match t {
     .Distance(n, _) => Ok(n),
     .Label(name, token) => match d.labels.get(name) {
         .Some(position) => Ok(position - (at + 1)),
-        .None => Err(asm_reader.fail(token, AsmProblem.UnknownLabel(name, d.name))),
+        .None => Err(asm_reader.fail(token, AsmProblem.UnknownLabel(name, shown(d, n)))),
     },
 };
 
@@ -116,7 +124,10 @@ fun numbered_function(
 
 /** Returns the entry's number: the function `.entry` names, or else the one called `main`. */
 fun entry_of(reading: Reading): Result<u16, AsmError> = match reading.entry {
-    .Some((name, token)) => numbered_function(reading, name, token),
+    .Some((name, token)) => match asm_names.function_number(name) {
+        .Some(n) => numbered_position(reading, n, name, token),
+        .None => numbered_function(reading, name, token),
+    },
     .None => match reading.numbers.get("main") {
         .Some(_) => numbered_function(reading, "main", reading.end),
         .None => Err(at_end(reading, AsmProblem.NoEntry)),
@@ -131,3 +142,24 @@ fun at_target(t: Target, problem: AsmProblem): AsmError = match t {
 
 /** Returns an error at the end of the text, for problems with the text as a whole. */
 fun at_end(reading: Reading, problem: AsmProblem): AsmError = asm_reader.fail(reading.end, problem);
+
+/** Returns function `n`'s number for `.entry fN`, or `UnknownFunction` when there is no function `n`. */
+fun numbered_position(
+    reading: Reading,
+    n: i64,
+    written: string,
+    token: Token,
+): Result<u16, AsmError> {
+    if n < reading.drafts.len {
+        match n.try_into<u16>() {
+            .Some(number) => {
+                return Ok(number);
+            }
+            .None => {}
+        }
+    }
+    Err(asm_reader.fail(token, AsmProblem.UnknownFunction(written)))
+}
+
+/** Returns how errors name function `n`: its name, or `fN` when it has none. */
+fun shown(d: Draft, n: i64): string = if d.name == "" { "f{n}" } else { d.name };

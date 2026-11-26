@@ -1,0 +1,112 @@
+import diesel.assembler;
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.instr { Instr };
+import diesel.program { Program };
+
+// Decision 14: `fN` names function N in a `.function` line, an `.entry`
+// line and a CALL.
+
+/** Assembles the lines; the test fails if they don't assemble. */
+fun assembled(lines: string[]): Program = assembler.assemble(lines.join("\n")).unwrap();
+
+/** Returns the error assembling the lines gives; the test fails if they assemble. */
+fun error_of(lines: string[]): AsmError = match assembler.assemble(lines.join("\n")) {
+    .Ok(_) => panic("the text assembled, but it should have been refused"),
+    .Err(e) => e,
+};
+
+/** An error at a line and column. */
+fun at(line: i64, column: i64, problem: AsmProblem): AsmError = AsmError {
+    line: line,
+    column: column,
+    problem: problem,
+};
+
+@test
+fun a_function_written_as_its_number_has_no_name() {
+    let p = assembled([
+        ".function main 0 1",
+        "    CALL r0, f1",
+        "    RETNIL",
+        ".function f1 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(p.names, ["main", ""]);
+    assert_eq(p.functions.len, 2);
+}
+
+@test
+fun every_function_may_be_written_by_number() {
+    let p = assembled([
+        ".function f0 0 1",
+        "    CALL r0, f1",
+        "    RETNIL",
+        ".function f1 0 1",
+        "    RETNIL",
+        ".entry f0",
+    ]);
+    assert_eq(p.names, ["", ""]);
+    assert_eq(p.entry, 0);
+}
+
+@test
+fun a_number_other_than_the_functions_own_is_refused() {
+    assert_eq(error_of([".function f3 0 1", "    RETNIL"]), at(1, 11, AsmProblem.BadName("f3")));
+    assert_eq(
+        error_of([".function main 0 1", "    RETNIL", ".function f0 0 1"]),
+        at(3, 11, AsmProblem.BadName("f0")),
+    );
+}
+
+@test
+fun entry_by_number_names_the_entry() {
+    let p = assembled([
+        ".entry f1",
+        ".function main 0 1",
+        "    RETNIL",
+        ".function f1 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(p.entry, 1);
+}
+
+@test
+fun entry_by_a_number_with_no_function_is_refused() {
+    assert_eq(
+        error_of([
+            ".entry f9",
+            ".function main 0 1",
+            "    RETNIL",
+            ".function other 0 1",
+            "    RETNIL",
+        ]),
+        at(1, 8, AsmProblem.UnknownFunction("f9")),
+    );
+}
+
+@test
+fun an_unnamed_function_has_no_main_so_needs_an_entry() {
+    assert_eq(error_of([".function f0 0 1", "    RETNIL"]), at(2, 11, AsmProblem.NoEntry));
+}
+
+@test
+fun an_unknown_label_in_an_unnamed_function_names_it_by_number() {
+    assert_eq(
+        error_of([".function f0 0 1", "    JMP nowhere", ".entry f0"]),
+        at(2, 9, AsmProblem.UnknownLabel("nowhere", "f0")),
+    );
+}
+
+@test
+fun calls_by_number_reach_a_function_written_by_number() {
+    let p = assembled([
+        ".function main 0 1",
+        "    CALL r0, f1",
+        "    CALL r0, f1",
+        "    RETNIL",
+        ".function f1 0 1",
+        "    RETNIL",
+    ]);
+    let code = p.functions[0].code.map(fun(w) = instr.decode(w).unwrap());
+    assert_eq(code, [Instr.Call(0, 1), Instr.Call(0, 1), Instr.RetNil]);
+}

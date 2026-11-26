@@ -8,6 +8,7 @@
  */
 
 import asm_error { AsmError, AsmProblem };
+import asm_names { numbered, function_number, is_name };
 import asm_lexer { Token, Kind };
 import instr { Instr };
 import value { Value };
@@ -17,7 +18,7 @@ const MAX_CONSTANTS: i64 = 65_536;
 
 /** A function as the first pass reads it, before its names are resolved. */
 struct Draft {
-    /** The function's name. */
+    /** The function's name; empty for a function written as `fN`. */
     name: string,
     /** How many parameters it takes. */
     params: u16,
@@ -165,13 +166,24 @@ fun read_function(
     };
     let params = count_at(tokens[start + 2], line)?;
     let registers = count_at(tokens[start + 3], line)?;
-    check_name(name, tokens[start + 1])?;
-    if reading.numbers.has(name) {
-        return Err(fail(tokens[start + 1], AsmProblem.DuplicateFunction(name)));
-    }
-    reading.numbers[name] = reading.drafts.len;
+    let token = tokens[start + 1];
+    // `fN` starts a function with no name, and only at position N, so the
+    // number the text says is the number the function gets.
+    let named = if function_number(name).is_some() {
+        if function_number(name) != Some(reading.drafts.len) {
+            return Err(fail(token, AsmProblem.BadName(name)));
+        }
+        ""
+    } else {
+        check_name(name, token)?;
+        if reading.numbers.has(name) {
+            return Err(fail(token, AsmProblem.DuplicateFunction(name)));
+        }
+        reading.numbers[name] = reading.drafts.len;
+        name
+    };
     reading.drafts.push(Draft {
-        name: name,
+        name: named,
         params: params,
         registers: registers,
         code: [],
@@ -405,30 +417,6 @@ fun callee(t: Token): Result<Callee, AsmError> {
         _ => {}
     }
     Err(fail(t, AsmProblem.Expected("a function, by name or as f0 to f65535", "{t.kind}")))
-}
-
-/**
- * Returns a word's number when it is a letter followed only by digits, as
- * operands such as `r2` and `f1` are.
- */
-fun numbered(word: string): Option<i64> {
-    if word.len < 2 {
-        return None;
-    }
-    let digits = word.slice(1, word.len);
-    // parse_i64 takes a leading `-`, which a register never has.
-    if digits.starts_with("-") {
-        return None;
-    }
-    parse_i64(digits)
-}
-
-/** Returns whether a word may name a function or label: not shaped like an operand or a value. */
-fun is_name(word: string): bool {
-    let shaped = (word.starts_with("r") || word.starts_with("f") || word.starts_with(
-        "k",
-    )) && numbered(word).is_some();
-    !shaped && word != "true" && word != "false" && word != "nil"
 }
 
 /** Returns `BadName` unless a word may name a function or label. */

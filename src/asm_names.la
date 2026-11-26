@@ -1,0 +1,52 @@
+/**
+ * What a word in assembly text is: a name a function or label may have,
+ * or one shaped like an operand, such as `r2` or `f1`.
+ *
+ * Shared by the assembler, which reads names, and the disassembler, which
+ * prints them, so the two agree on what a usable name is. Knows nothing
+ * of tokens or errors.
+ */
+
+/** Returns `N` when a word is `fN`, the way assembly text names function `N` by its number. */
+public fun function_number(word: string): Option<i64> = if word.starts_with("f") {
+    numbered(word)
+} else {
+    None
+};
+
+/**
+ * Returns a word's number when it is a letter followed only by digits, as
+ * operands such as `r2` and `f1` are.
+ */
+public fun numbered(word: string): Option<i64> {
+    if word.len < 2 {
+        return None;
+    }
+    let digits = word.slice(1, word.len);
+    // parse_i64 takes a leading `-`, which a register never has.
+    if digits.starts_with("-") {
+        return None;
+    }
+    parse_i64(digits)
+}
+
+/**
+ * Returns whether a word may name a function or label: letters, digits
+ * and `_`, not starting with a digit, and not shaped like an operand or a
+ * value.
+ */
+public fun is_name(word: string): bool {
+    if word == "" || word == "true" || word == "false" || word == "nil" {
+        return false;
+    }
+    let mut first = true;
+    for c of word.chars() {
+        let allowed = c.is_alphabetic() || c == '_' || !first && c.is_digit();
+        if !allowed {
+            return false;
+        }
+        first = false;
+    }
+    let operand = word.starts_with("r") || word.starts_with("f") || word.starts_with("k");
+    !(operand && numbered(word).is_some())
+}
