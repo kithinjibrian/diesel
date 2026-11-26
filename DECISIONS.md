@@ -18,15 +18,10 @@ Open questions have no number; a question gets the next decision number when it 
 
 - **How an instruction is stored:** an enum, fixed-size words or variable-length bytes. Decided
   last, once the instructions and their operands are known.
-- **How jump targets are written:** an absolute position in the code, or a distance from the jump.
-- **Which arithmetic and comparisons** the first instruction set has.
-- **What happens when arithmetic goes wrong:** overflow, division by zero, an operand of the wrong
-  kind.
-- **What counts as true** in a conditional jump: only `true`, or other values too.
-- **How a program produces output:** a `PRINT` instruction, or calls to built-in functions.
 - **How bytecode is written down for people:** the text form used in tests and by a disassembler.
-- **When a program is checked:** each operand every time its instruction runs, or every register,
-  constant number and jump target once, when the program is loaded, before anything runs.
+  Decided with the assembler, when there is code to try it on.
+- **Calls and returns:** how arguments reach the callee's registers, how a result comes back, and
+  how the program ends.
 
 ---
 
@@ -130,3 +125,143 @@ that limit for twenty years.
 **Rules out, for now:** a VM-wide register limit chosen apart from the encoding, and spilling
 values out of registers when a function needs more than the ceiling. Spilling waits until a real
 program needs it.
+
+---
+
+### 5. Jumps move by a signed distance, counted in instructions
+
+**Decision:** A jump says how far to move, not where to land: a signed number of instructions,
+counted from the instruction after the jump. The VM does `ip = ip + offset`, since the fetch has
+already moved `ip` past the jump. `JMP +2` skips two instructions; `JMP -4` goes four back, as a
+loop does. A jump stays inside its own function: leaving a function is what calls and returns are
+for. A jump landing outside the function's code is an error.
+
+The disassembler prints the landing position beside the distance (`JMPF r2, +2  ; → 6`), so
+reading bytecode never needs the sum done by hand.
+
+**Why:** A block of code whose jumps stay inside it works wherever it is placed, so code can be
+moved or copied without rewriting its jumps. Most jumps are short, so their distances stay small
+and fit a small operand field once the encoding is chosen. Real CPUs count jumps this way too.
+Counting in instructions rather than bytes keeps the meaning independent of the encoding.
+
+**Rules out:** absolute jump targets, and jumps from one function into another.
+
+---
+
+### 6. The first arithmetic and comparisons
+
+**Decision:** The first instruction set has, besides the loads of decision 3 and the jumps of
+decision 5:
+
+| Instruction | Does |
+| --- | --- |
+| `MOVE rA, rB` | `rA = rB` |
+| `ADD rA, rB, rC` | `rA = rB + rC` |
+| `SUB rA, rB, rC` | `rA = rB - rC` |
+| `MUL rA, rB, rC` | `rA = rB * rC` |
+| `DIV rA, rB, rC` | `rA = rB / rC`, rounded toward zero |
+| `MOD rA, rB, rC` | `rA = rB % rC`, with the sign of `rB` |
+| `NEG rA, rB` | `rA = -rB` |
+| `EQ rA, rB, rC` | `rA = (rB == rC)` |
+| `LT rA, rB, rC` | `rA = (rB < rC)` |
+| `LE rA, rB, rC` | `rA = (rB <= rC)` |
+| `NOT rA, rB` | `rA = true` when `rB` is false by decision 8, else `false` |
+
+All arithmetic and ordering read ints as signed 64-bit numbers.
+
+- **Only `EQ`, `LT` and `LE` compare.** The compiler gets the rest for free: `a > b` is `LT` with
+  its operands swapped, `a >= b` is `LE` swapped, and `a != b` is `EQ` followed by `NOT`.
+- **`EQ` compares any two values and never fails:** values of different kinds are simply not equal,
+  so `5 == true` is `false`.
+- **Division rounds toward zero,** as in C, Java, Rust, Go and JavaScript: `-7 / 2` is `-3` and
+  `-7 % 2` is `-1`.
+
+**Why:** A small set is less to build and test, and swapping operands costs the compiler nothing;
+Lua has used the same three comparisons for decades. An `EQ` that never fails is what dynamic
+languages need, and static languages never compare values of different kinds anyway. Rounding
+toward zero is what most languages and every CPU's division do.
+
+**Rules out, for now:** `GT`, `GE` and `NE`; bitwise operations and shifts, which come with the
+sized operations of decision 2 since shifts depend on width and sign; division that rounds down
+(Python, Ruby, Lua), which comes later as new instructions (`FDIV`, `FMOD`) rather than being
+faked by compilers. `and` and `or` are never instructions: they skip their right side, so the
+compiler builds them from jumps.
+
+---
+
+### 7. When an instruction can't do its work, the program stops with an error
+
+**Decision:** These stop the program with an error naming the function, the instruction's position
+and what went wrong:
+
+- **Overflow:** a result of `ADD`, `SUB`, `MUL`, `NEG` or `DIV` that doesn't fit in a signed 64-bit
+  int (`DIV` overflows only for the smallest int divided by `-1`).
+- **Division by zero,** in `DIV` and `MOD`.
+- **An operand of the wrong kind:** arithmetic, `LT` or `LE` given anything but ints.
+
+A program can't catch these errors: the run ends, and the VM returns the error to whoever started
+it.
+
+**Why:** A wrapped-around number is a wrong answer that looks right, so the first arithmetic stops
+instead, as Lugha and Rust do. Languages that want wrapping, such as C, Java and Go, get it from
+wrapping instructions (`ADDW` and the like) added later beside these, by the same rule as sized
+operations: a property of the instruction, not of the value. An operand of the wrong kind is a bug
+in the program or the compiler, and saying so plainly is what typed values are for.
+
+**Rules out, for now:** catching errors inside a program. Exceptions are a whole model; if a
+language needs them, the question is what smaller primitive lets it build them.
+
+---
+
+### 8. Only `false` and `nil` count as false
+
+**Decision:** Where an instruction needs a yes or no (`JMPF`, `NOT`), `false` and `nil` count as
+false, and every other value counts as true, `0` included. `JMPF rA, offset` jumps when `rA` is
+false by this rule.
+
+**Why:** It is the smallest rule that serves every kind of language. Static languages only ever test
+booleans, so the rule costs them nothing. Dynamic languages that treat `nil` as false (Lua, Ruby)
+need nothing extra. A language where `0` is also false (Python, C) adds a comparison before its
+test, which is a cost to that language only, and a small one.
+
+**Rules out:** refusing to test anything but a boolean, which would make every dynamic language
+convert before each test, and counting `0` as false, which would force the static languages'
+compilers to guard against it.
+
+---
+
+### 9. `PRINT` writes to the VM's output
+
+**Decision:** `PRINT rA` adds the text of `rA` as a line to the VM's output: an int in decimal,
+`true` or `false`, or `nil`. The VM only collects the lines; the program that started the VM
+decides where they go, such as the console or, in a test, a list to compare.
+
+**Why:** Programs need to show something long before calls to built-in functions exist, and one
+instruction is the least that does it. Collecting output instead of writing it keeps the VM free of
+the console, so tests can read exactly what a program printed.
+
+**Rules out, for now:** any other input or output. Once there are calls, built-in functions for
+input and output are designed then, and `PRINT` stays or goes with them.
+
+---
+
+### 10. A program is checked once, when it is loaded
+
+**Decision:** Before anything runs, the VM checks the whole program, and refuses it with an error if
+any check fails:
+
+- the entry names a function that exists;
+- every register an instruction names is below its function's register count;
+- every constant number names a constant that exists;
+- every jump lands inside its own function's code.
+
+What can only be known while running (an operand's kind, overflow, division by zero) is checked
+when the instruction runs, by decision 7.
+
+**Why:** These checks are about the program's shape, which never changes while it runs, so making
+them once is enough. A program that passes can't make the VM read outside a register window or the
+code, so the run loop doesn't check again on every step: inside a loop that runs a million times,
+the checks run once. A bad program is refused with a clear reason before it does anything, never
+halfway through. The JVM's bytecode verifier and WebAssembly's validation work the same way.
+
+**Rules out:** running a program the VM hasn't checked.
