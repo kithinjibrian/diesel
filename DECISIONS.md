@@ -447,3 +447,31 @@ for. Keeping them out of `load` and the VM means a program without names runs ex
 
 **Rules out, for now:** `kN` in the text (constants are always written as values), lower-case
 mnemonics, macros, and several instructions on one line.
+
+---
+
+### 14. `fN` names function `N` everywhere in assembly text
+
+**Decision:** Wherever assembly text names a function, `fN` means function number `N`:
+
+- `CALL rA, fN` calls it, as decision 13 already says;
+- `.function fN PARAMS REGISTERS` starts a function with no name, and is accepted only when `N` is
+  the number that function gets, its position among the functions; its entry in the names section
+  is empty;
+- `.entry fN` makes function `N` the entry.
+
+The disassembler prints a function as `fN` when it has no name the text can use: no name at all,
+an empty one, one that isn't a valid name (such as `r1` or `two words`), or one an earlier function
+already printed.
+
+This completes decision 13, whose disassembler printed unnamed functions as `fN` while its
+assembler refused `fN` as a function's name.
+
+**Why:** A program built without names, as every program in the VM's tests is, must still print as
+text that assembles back to the same program. Writing `fN` for "the function numbered `N`" in
+every place keeps one meaning for it, and accepting `.function fN` only at position `N` means the
+text can never say one number and mean another. The names section of a reassembled program is
+then exactly what it was: empty where there was no name.
+
+**Rules out:** inventing names for unnamed functions, which would change the names section on
+every round trip and could clash with real names.
