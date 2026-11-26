@@ -63,8 +63,9 @@ against. For those, ask whether a smaller primitive lets a language build the mo
 VM
 ├── code     the instructions
 ├── stack    the values: every frame's registers, one window per call
-└── frames   one record per active call: { function, ip, base }
-             the current ip and base are the top frame's
+└── frames   one record per active call: { function, ip, base, result }
+             the current ip and base are the top frame's;
+             result is the caller's register waiting for the return value
 ```
 
 - A frame's registers are a window of the stack starting at its `base`.

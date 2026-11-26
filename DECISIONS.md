@@ -18,8 +18,9 @@ Open questions have no number; a question gets the next decision number when it 
 
 - **How bytecode is written down for people:** the text form used in tests and by a disassembler.
   Decided with the assembler, when there is code to try it on.
-- **Calls and returns:** how arguments reach the callee's registers, how a result comes back, and
-  how the program ends.
+- **Built-in functions:** functions the VM provides rather than the program, such as input and
+  output, and whether `PRINT` stays once they exist.
+- **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
 ---
 
@@ -330,3 +331,60 @@ its field, as hardware does.
 constants or a conditional jump farther than 32 767 instructions; if either is ever needed, a wider
 instruction is added then. The byte order of a word written to a file is decided with the file
 format.
+
+---
+
+### 12. Calls copy their arguments into a fresh window above the caller's
+
+**Decision:** Each function in the functions section also says how many parameters it takes. Three
+instructions call and return:
+
+| Opcode | Instruction | Format | Does |
+| --- | --- | --- | --- |
+| 18 | `CALL` | ABx | calls function `Bx`; its arguments are the caller's registers from `A` on, and its result lands in `A` |
+| 19 | `RET` | ABC | returns the value of `A`; `B`, `C` unused |
+| 20 | `RETNIL` | ABC | returns `nil`; `A`, `B`, `C` unused |
+
+`CALL rA, fN`, for a function `N` taking `n` parameters:
+
+1. A new frame is pushed. Its window starts just above the caller's whole window, and every one of
+   its registers is `nil`.
+2. The caller's registers `A` to `A + n - 1` are copied into the new frame's registers `0` to
+   `n - 1`.
+3. The frame records the function, where it is in its code, where its window starts, and the
+   caller's register `A` waiting for the result.
+4. The callee runs from its first instruction.
+
+`RET rA` takes the value of the callee's `rA`, pops the callee's frame and its window, writes the
+value into the register the caller is waiting on, and the caller carries on after its `CALL`.
+`RETNIL` does the same with `nil`.
+
+**The program ends** when the entry function returns. Its result is what the VM gives back to
+whoever ran it. The entry function takes no parameters. There is no halt instruction.
+
+**Running off the end** of a function can't happen: the load-time check of decision 10 also
+requires every function's last instruction to be `JMP`, `RET` or `RETNIL`, and checks that each
+`CALL` names a function that exists and that its argument registers, `A` to `A + n - 1`, are inside
+the caller's window. A function takes at most as many parameters as it has registers.
+
+**Recursion has a limit:** a call that would make more frames than the VM allows stops the program
+with a call stack overflow error, as decision 7's errors do. The limit is set by whoever starts
+the VM, 10 000 frames unless it says otherwise.
+
+**Why:** Copying the arguments into a window above the caller's means the callee can never touch a
+caller's register, whatever the compiler does: the caller's registers are exactly as they were
+when the call returns. Copying costs one move per argument, which is little next to the call
+itself. Lua avoids the copy by letting the callee's window start on the caller's argument
+registers, which saves the moves but asks the compiler to keep everything above them free; that
+is a speed-up worth revisiting once there is a compiler to measure.
+
+The result going back into `A` keeps `CALL` to one register operand, so the function's number gets
+the 16-bit field and a program can have 65 536 functions. One result is what most languages need;
+a language with several results can return them in one value once there are values that hold
+several.
+
+Ending the program by returning from the entry function, rather than with a halt instruction, means
+a program ends the same way as every function, and its result has somewhere to go.
+
+**Rules out, for now:** several results from one call; calling a function chosen while running;
+functions with a variable number of arguments; and tail calls, which reuse the caller's frame.
