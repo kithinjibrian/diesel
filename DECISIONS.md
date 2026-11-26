@@ -33,3 +33,33 @@ and a rule for what each instruction does with it.
 until it is written, and a function that returns nothing returns `nil`.
 
 **Rules out, for now:** floats, strings, and anything needing the heap.
+
+**Amended by:** decision 2, on whether an `int` is signed.
+
+---
+
+### 2. An integer's width and signedness live in the instruction
+
+**Decision:** An `int` value is 64 bits of storage, nothing more. Whether those bits are treated as
+32 or 64 bits wide, signed or unsigned, is said by each instruction, never by the value. The first
+instruction set has only 64-bit signed operations; others come later as new instructions, such as
+`ADD32` (add as 32 bits) or `LTU` (compare as unsigned).
+
+This replaces decision 1's "a signed 64-bit whole number": the value has no sign of its own; the
+first instructions all read it as signed.
+
+**Why:** Many languages have sized integers (32 and 64 bits, signed and unsigned). On a VM with
+only one integer kind, their compilers would add a truncation or check after every operation; by
+the rule that cheap primitives languages need go in, the VM should offer sized operations.
+
+Putting the width in the value instead (`i32`, `i64` and `u32` as kinds of value) would make every
+instruction decide what to do with every mix of kinds, and the rules grow with each new kind. In
+the instruction, there is nothing to mix: the instruction decides, every time. This is how real
+CPUs, WebAssembly and the JVM do it. Signedness comes almost free, since it matters only for
+comparing, dividing and shifting right, not for adding or subtracting.
+
+Staging keeps the first instruction set small: sized operations are added without changing values,
+registers or anything already built.
+
+**Rules out:** kinds of value for specific integer widths. Unlimited-size integers, if they ever
+come, are a separate kind of value on the heap, not a width.
