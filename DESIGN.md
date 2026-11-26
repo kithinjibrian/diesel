@@ -5,7 +5,9 @@ wrong or a reason to change a principle here first, on purpose.
 
 ---
 
-## The rule
+## The rules
+
+### Real CPUs: take what explains, leave what is hardware
 
 diesel is a virtual machine: a CPU written as a program. Real CPUs are shaped by physical limits:
 silicon is expensive, so registers are few; memory is just bytes, so return addresses sit beside
@@ -13,6 +15,22 @@ integers. diesel has none of those limits.
 
 > **Take an idea from real CPUs when it explains how computation works. Leave it out when it only
 > exists because of hardware limits.**
+
+### Languages: the VM serves them, not the language it is written in
+
+diesel is written in Lugha, but Lugha is only the tool. Whether Lugha has a feature says nothing
+about whether the VM should.
+
+> **The VM is shaped by what languages need. A cheap, fundamental primitive that some languages
+> need goes in, because a language that doesn't need it simply never uses it.**
+
+The cost is lopsided. A compiler for a language without `nil` ignores the VM's `nil` for free; a
+compiler for a language with `nil`, on a VM without one, fakes it with sentinels and checks
+everywhere.
+
+The limit: this holds for primitives, such as a kind of value or a basic operation. It does not
+hold for whole models, such as classes or exceptions, which other languages would have to fight
+against. For those, ask whether a smaller primitive lets a language build the model itself.
 
 ---
 
