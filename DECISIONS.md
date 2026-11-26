@@ -16,8 +16,6 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **How bytecode is written down for people:** the text form used in tests and by a disassembler.
-  Decided with the assembler, when there is code to try it on.
 - **Built-in functions:** functions the VM provides rather than the program, such as input and
   output, and whether `PRINT` stays once they exist.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
@@ -388,3 +386,64 @@ a program ends the same way as every function, and its result has somewhere to g
 
 **Rules out, for now:** several results from one call; calling a function chosen while running;
 functions with a variable number of arguments; and tail calls, which reuse the caller's frame.
+
+---
+
+### 13. Assembly text uses names and labels; a names section keeps function names
+
+**Decision:** diesel programs are written as text that the assembler turns into a `Program`, and
+the disassembler prints a `Program` back as the same text.
+
+```
+; fact(10), printed
+.function main 0 1
+    LOADK  r0, 10
+    CALL   r0, fact
+    PRINT  r0
+    RETNIL
+
+.function fact 1 3
+    LOADK  r1, 1
+    LE     r2, r0, r1
+    JMPF   r2, recurse
+    RET    r1
+recurse:
+    SUB    r2, r0, r1
+    CALL   r2, fact
+    MUL    r2, r0, r2
+    RET    r2
+```
+
+- **Lines:** one instruction, label or directive per line. `;` starts a comment that runs to the
+  end of the line; blank lines are ignored. Indentation means nothing.
+- **Functions:** `.function NAME PARAMS REGISTERS` starts a function; its instructions follow, up
+  to the next `.function`. Functions are numbered in the order written.
+- **The entry** is the function named `main`, unless `.entry NAME` names another.
+- **Instructions:** the mnemonics of decision 11, in capitals, then operands separated by commas.
+  - registers are `r0` to `r255`;
+  - `LOADK` takes a value: an integer (`10`, `-3`), `true`, `false` or `nil`. The assembler builds
+    the constants section from them, each different value once, in the order first used;
+  - `LOADBOOL` takes `true` or `false`;
+  - `CALL` takes a function's name, or `fN` for function number `N`;
+  - `JMP` and `JMPF` take a label, or a signed distance written with its sign (`+3`, `-5`).
+- **Labels:** `NAME:` on a line of its own marks the next instruction. A label belongs to its
+  function: two functions may use the same label, one function can't use it twice.
+- **Names** are letters, digits and `_`, not starting with a digit. Names shaped like an operand
+  (`r1`, `f2`) are not allowed, so an operand never means two things.
+- **The names section:** a `Program` gains `names: string[]`, the name of each function by its
+  number. It is for people only: `load` and the VM ignore it, and a function without a name (the
+  list is shorter, or the name is empty) prints as `fN`.
+- **The disassembler** prints the same form: constants as values, calls by name (or `fN`), and a
+  label `LN:` before every instruction a jump lands on, `N` being that instruction's position.
+
+**Why:** Writing `k3` or `+4` by hand means keeping a count that changes whenever code is added;
+values, names and labels let the assembler keep the counts. Numbers stay allowed where they are
+plain (`fN`, `+N`), so any program, including one with a jump the disassembler can't label, can be
+written down. A label printed where a jump lands shows where it goes without arithmetic, which is
+what decision 5 asked of the disassembler.
+
+Names need somewhere to live once the text is gone, so they get the section decision 3 left room
+for. Keeping them out of `load` and the VM means a program without names runs exactly as before.
+
+**Rules out, for now:** `kN` in the text (constants are always written as values), lower-case
+mnemonics, macros, and several instructions on one line.
