@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## The VM runs a program's entry function
+
+- `Vm.new` starts a loaded program's entry function with every register `nil`; `run` runs it
+  until it returns and gives back what it returned; `output` gives every line `PRINT` wrote.
+- Every instruction runs except `CALL`: loads, arithmetic, `EQ`, `LT`, `LE`, `NOT`, jumps,
+  `PRINT`, `RET` and `RETNIL`. Only `false` and `nil` count as false.
+- Overflow, division by zero and operands that aren't ints stop the program with a `RunError`
+  naming the function, the instruction and the fault; lines printed before it are kept.
+- `CALL` stops the program with a fault until calls are run.
+
 ## Programs are built from sections and checked before they run
 
 - `Value` holds an int, a bool or nil, and prints as `PRINT` will write it.

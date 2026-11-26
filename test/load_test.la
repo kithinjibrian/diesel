@@ -212,3 +212,19 @@ fun a_program_holds_its_sections() {
     assert_eq(p.functions[0].registers, 2);
     assert_eq(p.constants[0], Value.Int(5));
 }
+
+@test
+fun only_false_and_nil_are_false() {
+    assert(Value.Bool(false).is_false());
+    assert(Value.Nil.is_false());
+    assert(!Value.Bool(true).is_false());
+    assert(!Value.Int(0).is_false());
+    assert(!Value.Int(7).is_false());
+}
+
+@test
+fun values_name_their_kind() {
+    assert_eq(Value.Int(1).kind(), "int");
+    assert_eq(Value.Bool(true).kind(), "bool");
+    assert_eq(Value.Nil.kind(), "nil");
+}

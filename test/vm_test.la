@@ -1,0 +1,326 @@
+import diesel.value { Value };
+import diesel.program { Program, Function };
+import diesel.instr { Instr };
+import diesel.load { Loaded };
+import diesel.vm { Vm, RunError, Fault };
+
+// Helpers. Every program here is one function with no parameters, the
+// entry. Constants may be any value, so a test puts its operands in the
+// constants section and loads them with LOADK.
+
+/** Loads a program of one function with no parameters, failing the test if it doesn't load. */
+fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
+    let code = is.map(fun(i) = instr.encode(i).unwrap());
+    let f = Function { params: 0, registers: registers, code: code };
+    load.load(Program { constants: constants, functions: [f], entry: 0 }).unwrap()
+}
+
+/** Runs a program and gives back its result and everything it printed. */
+fun ran(registers: u16, constants: Value[], is: Instr[]): (Result<Value, RunError>, string[]) {
+    let mut machine = Vm.new(loaded(registers, constants, is));
+    let r = machine.run();
+    (r, machine.output())
+}
+
+/** Runs a program and gives back its result. */
+fun result(registers: u16, constants: Value[], is: Instr[]): Result<Value, RunError> {
+    let (r, _) = ran(registers, constants, is);
+    r
+}
+
+/** Runs a program and gives back everything it printed. */
+fun printed(registers: u16, constants: Value[], is: Instr[]): string[] {
+    let (_, out) = ran(registers, constants, is);
+    out
+}
+
+/**
+ * Runs a three-register instruction on two values: r0 and r1 hold `x` and
+ * `y`, the instruction writes r2, and r2 is returned. The instruction is
+ * at position 2, where its faults point.
+ */
+fun binary(make: fun(u8, u8, u8): Instr, x: Value, y: Value): Result<Value, RunError> = result(
+    3,
+    [x, y],
+    [Instr.LoadK(0, 0), Instr.LoadK(1, 1), make(2, 0, 1), Instr.Ret(2)],
+);
+
+/**
+ * Runs a two-register instruction on one value: r0 holds `x`, the
+ * instruction writes r1, and r1 is returned. The instruction is at
+ * position 1, where its faults point.
+ */
+fun unary(make: fun(u8, u8): Instr, x: Value): Result<Value, RunError> = result(2, [x], [
+    Instr.LoadK(0, 0),
+    make(1, 0),
+    Instr.Ret(1),
+]);
+
+/** The fault of a run in function 0 at instruction `at`. */
+fun fault(at: i64, f: Fault): Result<Value, RunError> = Err(RunError {
+    function: 0,
+    at: at,
+    fault: f,
+});
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun truth(b: bool): Value = Value.Bool(b);
+
+fun add(a: u8, b: u8, c: u8): Instr = Instr.Add(a, b, c);
+
+fun sub(a: u8, b: u8, c: u8): Instr = Instr.Sub(a, b, c);
+
+fun mul(a: u8, b: u8, c: u8): Instr = Instr.Mul(a, b, c);
+
+fun div(a: u8, b: u8, c: u8): Instr = Instr.Div(a, b, c);
+
+fun modulo(a: u8, b: u8, c: u8): Instr = Instr.Mod(a, b, c);
+
+fun eq(a: u8, b: u8, c: u8): Instr = Instr.Eq(a, b, c);
+
+fun lt(a: u8, b: u8, c: u8): Instr = Instr.Lt(a, b, c);
+
+fun le(a: u8, b: u8, c: u8): Instr = Instr.Le(a, b, c);
+
+fun neg(a: u8, b: u8): Instr = Instr.Neg(a, b);
+
+fun not(a: u8, b: u8): Instr = Instr.Not(a, b);
+
+fun mv(a: u8, b: u8): Instr = Instr.Move(a, b);
+
+// Whole programs.
+
+@test
+fun counts_to_three() {
+    // 0: r0 = 1   1: r1 = 3   2: r2 = 1
+    // 3: r3 = r0 <= r1   4: leave the loop when it isn't
+    // 5: print r0   6: r0 += r2   7: back to 3   8: return r1
+    let (r, out) = ran(4, [int(1), int(3)], [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(1, 1),
+        Instr.LoadK(2, 0),
+        Instr.Le(3, 0, 1),
+        Instr.JmpF(3, 3),
+        Instr.Print(0),
+        Instr.Add(0, 0, 2),
+        Instr.Jmp(-5),
+        Instr.Ret(1),
+    ]);
+    assert_eq(r, Ok(int(3)));
+    assert_eq(out, ["1", "2", "3"]);
+}
+
+@test
+fun a_program_that_only_returns_nil_prints_nothing() {
+    let (r, out) = ran(1, [], [Instr.RetNil]);
+    assert_eq(r, Ok(Value.Nil));
+    assert_eq(out, []);
+}
+
+@test
+fun every_register_starts_as_nil() {
+    assert_eq(printed(3, [], [Instr.Print(0), Instr.Print(1), Instr.Print(2), Instr.RetNil]), [
+        "nil",
+        "nil",
+        "nil",
+    ]);
+}
+
+// One instruction at a time.
+
+@test
+fun move_copies_a_register() {
+    assert_eq(unary(mv, int(5)), Ok(int(5)));
+}
+
+@test
+fun loadk_loads_a_constant() {
+    assert_eq(result(1, [int(42)], [Instr.LoadK(0, 0), Instr.Ret(0)]), Ok(int(42)));
+}
+
+@test
+fun loadnil_overwrites_with_nil() {
+    assert_eq(
+        result(1, [int(42)], [Instr.LoadK(0, 0), Instr.LoadNil(0), Instr.Ret(0)]),
+        Ok(Value.Nil),
+    );
+}
+
+@test
+fun loadbool_loads_true_and_false() {
+    assert_eq(result(1, [], [Instr.LoadBool(0, true), Instr.Ret(0)]), Ok(truth(true)));
+    assert_eq(result(1, [], [Instr.LoadBool(0, false), Instr.Ret(0)]), Ok(truth(false)));
+}
+
+@test
+fun add_sub_and_mul_compute() {
+    assert_eq(binary(add, int(2), int(3)), Ok(int(5)));
+    assert_eq(binary(sub, int(2), int(3)), Ok(int(-1)));
+    assert_eq(binary(mul, int(4), int(-3)), Ok(int(-12)));
+}
+
+@test
+fun div_and_mod_round_toward_zero() {
+    assert_eq(binary(div, int(7), int(2)), Ok(int(3)));
+    assert_eq(binary(div, int(-7), int(2)), Ok(int(-3)));
+    assert_eq(binary(div, int(-7), int(-2)), Ok(int(3)));
+    assert_eq(binary(modulo, int(7), int(3)), Ok(int(1)));
+    assert_eq(binary(modulo, int(-7), int(2)), Ok(int(-1)));
+    assert_eq(binary(modulo, int(7), int(-2)), Ok(int(1)));
+}
+
+@test
+fun the_smallest_int_mod_minus_one_is_zero() {
+    assert_eq(binary(modulo, int(i64.MIN), int(-1)), Ok(int(0)));
+}
+
+@test
+fun neg_negates() {
+    assert_eq(unary(neg, int(5)), Ok(int(-5)));
+    assert_eq(unary(neg, int(-5)), Ok(int(5)));
+}
+
+@test
+fun eq_compares_values_of_any_kind() {
+    assert_eq(binary(eq, int(3), int(3)), Ok(truth(true)));
+    assert_eq(binary(eq, int(3), int(4)), Ok(truth(false)));
+    assert_eq(binary(eq, truth(true), truth(true)), Ok(truth(true)));
+    assert_eq(binary(eq, Value.Nil, Value.Nil), Ok(truth(true)));
+}
+
+@test
+fun eq_of_different_kinds_is_false() {
+    assert_eq(binary(eq, int(1), truth(true)), Ok(truth(false)));
+    assert_eq(binary(eq, int(0), Value.Nil), Ok(truth(false)));
+    assert_eq(binary(eq, truth(false), Value.Nil), Ok(truth(false)));
+}
+
+@test
+fun lt_and_le_order_ints() {
+    assert_eq(binary(lt, int(1), int(2)), Ok(truth(true)));
+    assert_eq(binary(lt, int(2), int(2)), Ok(truth(false)));
+    assert_eq(binary(le, int(2), int(2)), Ok(truth(true)));
+    assert_eq(binary(le, int(3), int(2)), Ok(truth(false)));
+    assert_eq(binary(lt, int(-5), int(1)), Ok(truth(true)));
+}
+
+@test
+fun not_counts_only_false_and_nil_as_false() {
+    assert_eq(unary(not, truth(false)), Ok(truth(true)));
+    assert_eq(unary(not, Value.Nil), Ok(truth(true)));
+    assert_eq(unary(not, truth(true)), Ok(truth(false)));
+    assert_eq(unary(not, int(0)), Ok(truth(false)));
+}
+
+@test
+fun jmp_skips_forward() {
+    // The jump at 0 skips the PRINT at 1 and lands on 2.
+    assert_eq(printed(1, [], [Instr.Jmp(1), Instr.Print(0), Instr.RetNil]), []);
+}
+
+@test
+fun jmpf_jumps_on_false_and_nil_only() {
+    // r0 holds the value tested; the jump at 1 skips the PRINT at 2 when it is false.
+    let tested = fun(v: Value): string[] = printed(1, [v], [
+        Instr.LoadK(0, 0),
+        Instr.JmpF(0, 1),
+        Instr.Print(0),
+        Instr.RetNil,
+    ]);
+    assert_eq(tested(truth(false)), []);
+    assert_eq(tested(Value.Nil), []);
+    assert_eq(tested(truth(true)), ["true"]);
+    assert_eq(tested(int(0)), ["0"]);
+}
+
+@test
+fun print_writes_every_kind_of_value() {
+    let out = printed(1, [int(-3), truth(true), Value.Nil], [
+        Instr.LoadK(0, 0),
+        Instr.Print(0),
+        Instr.LoadK(0, 1),
+        Instr.Print(0),
+        Instr.LoadK(0, 2),
+        Instr.Print(0),
+        Instr.RetNil,
+    ]);
+    assert_eq(out, ["-3", "true", "nil"]);
+}
+
+@test
+fun ret_returns_a_register() {
+    assert_eq(result(2, [int(9)], [Instr.LoadK(1, 0), Instr.Ret(1)]), Ok(int(9)));
+}
+
+// Faults.
+
+@test
+fun add_sub_and_mul_overflow() {
+    assert_eq(binary(add, int(i64.MAX), int(1)), fault(2, Fault.Overflow("ADD")));
+    assert_eq(binary(sub, int(i64.MIN), int(1)), fault(2, Fault.Overflow("SUB")));
+    assert_eq(binary(mul, int(i64.MAX), int(2)), fault(2, Fault.Overflow("MUL")));
+}
+
+@test
+fun negating_the_smallest_int_overflows() {
+    assert_eq(unary(neg, int(i64.MIN)), fault(1, Fault.Overflow("NEG")));
+}
+
+@test
+fun dividing_the_smallest_int_by_minus_one_overflows() {
+    assert_eq(binary(div, int(i64.MIN), int(-1)), fault(2, Fault.Overflow("DIV")));
+}
+
+@test
+fun div_and_mod_by_zero_fault() {
+    assert_eq(binary(div, int(7), int(0)), fault(2, Fault.DivisionByZero("DIV")));
+    assert_eq(binary(modulo, int(7), int(0)), fault(2, Fault.DivisionByZero("MOD")));
+}
+
+@test
+fun arithmetic_on_a_non_int_faults() {
+    assert_eq(binary(add, int(1), truth(true)), fault(2, Fault.NotAnInt("ADD", 1, truth(true))));
+    assert_eq(binary(mul, Value.Nil, int(1)), fault(2, Fault.NotAnInt("MUL", 0, Value.Nil)));
+    assert_eq(unary(neg, truth(false)), fault(1, Fault.NotAnInt("NEG", 0, truth(false))));
+    assert_eq(binary(modulo, int(1), Value.Nil), fault(2, Fault.NotAnInt("MOD", 1, Value.Nil)));
+}
+
+@test
+fun ordering_a_non_int_faults() {
+    assert_eq(binary(lt, int(1), Value.Nil), fault(2, Fault.NotAnInt("LT", 1, Value.Nil)));
+    assert_eq(binary(le, truth(true), int(1)), fault(2, Fault.NotAnInt("LE", 0, truth(true))));
+}
+
+@test
+fun a_call_faults_until_calls_are_run() {
+    // Function 0 calls itself: a program `load` accepts.
+    assert_eq(result(1, [], [Instr.Call(0, 0), Instr.RetNil]), fault(0, Fault.CallsNotRun));
+}
+
+@test
+fun output_written_before_a_fault_is_kept() {
+    let (r, out) = ran(2, [int(i64.MAX)], [
+        Instr.LoadK(0, 0),
+        Instr.Print(0),
+        Instr.Add(1, 0, 0),
+        Instr.Print(1),
+        Instr.RetNil,
+    ]);
+    assert_eq(r, fault(2, Fault.Overflow("ADD")));
+    assert_eq(out, ["9223372036854775807"]);
+}
+
+// What a fault reads as.
+
+@test
+fun faults_read_as_sentences() {
+    let at = fun(f: Fault): string = "{RunError { function: 1, at: 4, fault: f }}";
+    assert_eq(at(Fault.Overflow("ADD")), "function 1, instruction 4: ADD overflowed");
+    assert_eq(at(Fault.DivisionByZero("DIV")), "function 1, instruction 4: DIV divided by zero");
+    assert_eq(
+        at(Fault.NotAnInt("LT", 2, truth(true))),
+        "function 1, instruction 4: LT needs ints, but r2 holds bool true",
+    );
+    assert_eq(at(Fault.CallsNotRun), "function 1, instruction 4: calls aren't run yet");
+}

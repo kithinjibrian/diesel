@@ -21,3 +21,18 @@ impl Display for Value {
         .Nil => "nil",
     };
 }
+
+impl Value {
+    /** Returns whether the value counts as false in a test: only `false` and `nil` do, not `0`. */
+    public fun is_false(self): bool = match self {
+        .Bool(false) | .Nil => true,
+        _ => false,
+    };
+
+    /** Returns the name of the value's kind, for messages: `int`, `bool` or `nil`. */
+    public fun kind(self): string = match self {
+        .Int(_) => "int",
+        .Bool(_) => "bool",
+        .Nil => "nil",
+    };
+}
