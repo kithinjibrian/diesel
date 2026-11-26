@@ -1,0 +1,10 @@
+# Executables from `lughac build`
+/main
+
+# Secrets
+.env
+.env.*
+
+# Local Claude Code instructions and settings, not shared
+CLAUDE.md
+.claude/

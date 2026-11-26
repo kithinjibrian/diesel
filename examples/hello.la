@@ -1,0 +1,6 @@
+// An example using diesel. Run it with `lughac run examples/hello.la`.
+import diesel;
+
+fun main(console: Console) {
+    console.println(diesel.greet("world"));
+}
