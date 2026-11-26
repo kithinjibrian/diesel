@@ -1,0 +1,57 @@
+# Design — diesel
+
+The principles every design choice in diesel follows. A decision that doesn't fit them is either
+wrong or a reason to change a principle here first, on purpose.
+
+---
+
+## The rule
+
+diesel is a virtual machine: a CPU written as a program. Real CPUs are shaped by physical limits:
+silicon is expensive, so registers are few; memory is just bytes, so return addresses sit beside
+integers. diesel has none of those limits.
+
+> **Take an idea from real CPUs when it explains how computation works. Leave it out when it only
+> exists because of hardware limits.**
+
+---
+
+## What we take
+
+| Idea | Why |
+| --- | --- |
+| The fetch-decode-execute loop and an instruction pointer (`ip`) | It is how any program runs: fetch the instruction at `ip`, move `ip` on, do it. |
+| Registers, named by three-address instructions (`ADD r2, r0, r1`) | Operands are explicit, so programs need fewer instructions than on a stack machine. |
+| Jumps for all control flow | `if`, loops and `break` all come down to changing `ip`. |
+| Call frames on a stack | Every call gets its own registers and remembers where to return, which is what makes recursion work. |
+| Registers living in a window of one stack (`rN` = `stack[base + N]`) | Each call's registers are private, with no fixed limit and nothing to save or restore around a call. |
+
+## What we leave
+
+| Idea | Why not | What diesel does instead |
+| --- | --- | --- |
+| A fixed, small number of registers | A limit of silicon, not of computation. | Each function has as many registers as it needs. |
+| A flags register | A hardware trick for cheap comparisons. | A comparison writes a boolean into a register; a conditional jump tests that register. |
+| Return addresses and saved base pointers on the value stack | Only there because hardware has one flat memory. Mixed in, a bad write can corrupt where a call returns. | A separate list of frame records, each `{ function, ip, base }`. The value stack holds only the program's values. |
+| Functions building their own frames (prologue and epilogue) | Realism with no benefit to the language. Every function would have to get it exactly right. | `CALL` pushes a frame and `RET` pops it: the VM does the bookkeeping. |
+| Untyped bytes in memory | Type mistakes become garbage values or crashes. | Typed values: an operand of the wrong type is a clear VM error. |
+| An accumulator | A style choice for shorter instructions. | Every operand is a named register. |
+
+---
+
+## The machine, as it follows from this
+
+```
+VM
+├── code     the instructions
+├── stack    the values: every frame's registers, one window per call
+└── frames   one record per active call: { function, ip, base }
+             the current ip and base are the top frame's
+```
+
+- A frame's registers are a window of the stack starting at its `base`.
+- `CALL` pushes a frame whose `base` is past the caller's registers; `RET` pops it, and the caller
+  carries on at its saved `ip` with its registers untouched.
+- The bytecode can't name `ip`, `base` or the frames: only jumps, calls and returns change them.
+- A program the VM can't run (a bad register, a jump outside the code, an operand of the wrong
+  type) stops with an error saying what and where, never a crash.
