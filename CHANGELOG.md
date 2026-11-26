@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## Programs can be written as assembly text
+
+- `assembler.assemble` turns text into a `Program`: `.function NAME PARAMS REGISTERS` lines,
+  instructions with registers, values, function names and labels, `;` comments, and `.entry` to
+  choose an entry other than `main`. The constants section is built from `LOADK` values, and jump
+  distances from labels.
+- Text that isn't a program is refused with the line, the column and the reason, such as
+  `line 11, column 16: no label "recurse" in function fact`.
+- The text is read by a lexer, `asm_lexer.Lexer`, an iterator of tokens; `asm_lexer.lex` collects
+  them.
+- `Program` gains a names section holding each function's name; running ignores it.
+- `Value` can be a map key, and `Program` and `Function` can be compared with `==`.
+
 ## Functions call each other and return
 
 - `CALL` starts a function in a window of its own above the caller's, its arguments copied into

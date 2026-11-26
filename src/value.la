@@ -12,7 +12,7 @@ public enum Value {
     Bool(bool),
     /** No value: what a fresh register holds, and what a function returning nothing gives back. */
     Nil,
-} with Eq
+} with Key
 
 impl Display for Value {
     fun show(self): string = match self {

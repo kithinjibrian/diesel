@@ -6,5 +6,7 @@
  * - `value` holds what a register can hold;
  * - `program` lays a program out as its sections;
  * - `load` checks a program before it runs;
- * - `vm` runs a loaded program.
+ * - `vm` runs a loaded program;
+ * - `assembler` turns assembly text into a program, through `asm_lexer`
+ *   and `asm_reader`, with the errors of `asm_error`.
  */

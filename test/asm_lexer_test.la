@@ -1,0 +1,178 @@
+import diesel.asm_lexer { Token, Kind, Lexer };
+import diesel.asm_error { AsmError, AsmProblem };
+
+/** Returns the kinds of a text's tokens, without their positions; the test fails if it doesn't lex. */
+fun kinds(text: string): Kind[] = asm_lexer.lex(text).unwrap().map(fun(t) = t.kind);
+
+/** Returns the error lexing a text gives; the test fails if it lexes. */
+fun error_of(text: string): AsmError = match asm_lexer.lex(text) {
+    .Ok(_) => panic("the text lexed, but it should have been refused"),
+    .Err(e) => e,
+};
+
+fun name(s: string): Kind = Kind.Name(s);
+
+@test
+fun an_instruction_is_names_and_commas() {
+    assert_eq(kinds("ADD r2, r0, r1"), [
+        name("ADD"),
+        name("r2"),
+        Kind.Comma,
+        name("r0"),
+        Kind.Comma,
+        name("r1"),
+        Kind.Newline,
+    ]);
+}
+
+@test
+fun a_directive_is_its_name_without_the_dot() {
+    assert_eq(kinds(".function main 0 1"), [
+        Kind.Directive("function"),
+        name("main"),
+        Kind.Int(0, false),
+        Kind.Int(1, false),
+        Kind.Newline,
+    ]);
+}
+
+@test
+fun a_label_is_a_name_and_a_colon() {
+    assert_eq(kinds("recurse:"), [name("recurse"), Kind.Colon, Kind.Newline]);
+}
+
+@test
+fun names_may_hold_digits_and_underscores() {
+    assert_eq(kinds("_loop2 is_even"), [name("_loop2"), name("is_even"), Kind.Newline]);
+}
+
+@test
+fun each_token_knows_where_it_starts() {
+    let tokens = asm_lexer.lex("RETNIL\n    JMPF   r2, recurse").unwrap();
+    assert_eq(tokens[0], Token { kind: name("RETNIL"), line: 1, column: 1 });
+    assert_eq(tokens[1], Token { kind: Kind.Newline, line: 1, column: 7 });
+    assert_eq(tokens[2], Token { kind: name("JMPF"), line: 2, column: 5 });
+    assert_eq(tokens[3], Token { kind: name("r2"), line: 2, column: 12 });
+    assert_eq(tokens[4], Token { kind: Kind.Comma, line: 2, column: 14 });
+    assert_eq(tokens[5], Token { kind: name("recurse"), line: 2, column: 16 });
+}
+
+@test
+fun comments_and_spacing_are_skipped() {
+    assert_eq(kinds("  PRINT\tr0   ; show it, then: stop\r\n"), [
+        name("PRINT"),
+        name("r0"),
+        Kind.Newline,
+    ]);
+}
+
+@test
+fun a_line_with_only_a_comment_still_ends() {
+    assert_eq(kinds("; nothing here\nRETNIL"), [Kind.Newline, name("RETNIL"), Kind.Newline]);
+}
+
+@test
+fun blank_lines_give_their_newlines() {
+    assert_eq(kinds("\n\nRETNIL\n"), [Kind.Newline, Kind.Newline, name("RETNIL"), Kind.Newline]);
+}
+
+@test
+fun numbers_remember_whether_a_sign_was_written() {
+    assert_eq(kinds("3 +3 -3"), [
+        Kind.Int(3, false),
+        Kind.Int(3, true),
+        Kind.Int(-3, true),
+        Kind.Newline,
+    ]);
+}
+
+@test
+fun the_smallest_int_can_be_written() {
+    assert_eq(kinds("-9223372036854775808"), [Kind.Int(-9223372036854775808, true), Kind.Newline]);
+}
+
+@test
+fun the_tokens_always_end_with_a_newline() {
+    assert_eq(kinds("RETNIL"), [name("RETNIL"), Kind.Newline]);
+    assert_eq(kinds("RETNIL\n"), [name("RETNIL"), Kind.Newline]);
+    assert_eq(kinds(""), [Kind.Newline]);
+}
+
+@test
+fun a_character_no_token_starts_with_is_refused() {
+    assert_eq(error_of("ADD r2, @r0"), AsmError {
+        line: 1,
+        column: 9,
+        problem: AsmProblem.UnexpectedCharacter('@'),
+    });
+}
+
+@test
+fun a_sign_without_digits_is_refused() {
+    assert_eq(error_of("JMP -"), AsmError {
+        line: 1,
+        column: 5,
+        problem: AsmProblem.UnexpectedCharacter('-'),
+    });
+}
+
+@test
+fun a_dot_without_a_name_is_refused() {
+    assert_eq(error_of(". main"), AsmError {
+        line: 1,
+        column: 1,
+        problem: AsmProblem.UnexpectedCharacter('.'),
+    });
+}
+
+@test
+fun a_number_too_big_for_64_bits_is_refused() {
+    assert_eq(error_of("\nLOADK r0, 99999999999999999999"), AsmError {
+        line: 2,
+        column: 11,
+        problem: AsmProblem.NumberTooBig("99999999999999999999"),
+    });
+}
+
+@test
+fun kinds_read_as_what_an_error_found() {
+    assert_eq("{name("r0")}", "the name \"r0\"");
+    assert_eq("{Kind.Comma}", "a comma");
+    assert_eq("{Kind.Newline}", "the end of the line");
+}
+
+// The lexer as an iterator.
+
+@test
+fun the_lexer_gives_one_token_at_a_time() {
+    let mut lexer = Lexer.new("RET r1");
+    assert_eq(lexer.next(), Some(Ok(Token { kind: name("RET"), line: 1, column: 1 })));
+    assert_eq(lexer.next(), Some(Ok(Token { kind: name("r1"), line: 1, column: 5 })));
+    assert_eq(lexer.next(), Some(Ok(Token { kind: Kind.Newline, line: 1, column: 7 })));
+    assert_eq(lexer.next(), None);
+}
+
+@test
+fun tokens_before_an_error_are_given_then_the_error_then_nothing() {
+    let mut lexer = Lexer.new("PRINT @");
+    assert_eq(lexer.next(), Some(Ok(Token { kind: name("PRINT"), line: 1, column: 1 })));
+    assert_eq(
+        lexer.next(),
+        Some(Err(AsmError { line: 1, column: 7, problem: AsmProblem.UnexpectedCharacter('@') })),
+    );
+    assert_eq(lexer.next(), None);
+    assert_eq(lexer.next(), None);
+}
+
+@test
+fun the_lexer_works_with_iterator_helpers() {
+    // Count the instructions' names on a line, without making a list of every token.
+    let names = Lexer.new("ADD r2, r0, r1").filter(fun(read) = match read {
+        .Ok(t) => match t.kind {
+            .Name(_) => true,
+            _ => false,
+        },
+        .Err(_) => false,
+    }).count();
+    assert_eq(names, 4);
+}

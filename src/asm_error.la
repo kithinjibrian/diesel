@@ -1,0 +1,77 @@
+/**
+ * What can be wrong with assembly text, and where.
+ *
+ * Shared by the lexer and the assembler, so neither imports the other.
+ * Doesn't find the problems: each stage reports its own.
+ */
+
+/** Where assembly text can't become a program, and why. */
+public struct AsmError {
+    /** The line, counted from 1. */
+    public line: i64,
+    /** The column, counted from 1 in characters. */
+    public column: i64,
+    /** What is wrong. */
+    public problem: AsmProblem,
+} with Eq
+
+/** What makes assembly text unable to become a program. */
+public enum AsmProblem {
+    /** A character no token starts with, or a sign with no digits after it. */
+    UnexpectedCharacter(char),
+    /** Digits that don't fit in a 64-bit int; holds them as written. */
+    NumberTooBig(string),
+    /** A word where an instruction should be that names none. */
+    UnknownMnemonic(string),
+    /** A directive other than `.function` and `.entry`; holds its name. */
+    UnknownDirective(string),
+    /** An instruction with the wrong number of operands: its mnemonic, how many it takes, how many it got. */
+    OperandCount(string, i64, i64),
+    /** Something other than what had to come next: what was expected, and what was found. */
+    Expected(string, string),
+    /** A function or label name that isn't allowed, such as one shaped like a register. */
+    BadName(string),
+    /** A `.function` line without a name, a parameter count and a register count. */
+    BadFunctionLine,
+    /** An instruction or label before the first `.function`. */
+    OutsideFunction,
+    /** Two functions with the same name. */
+    DuplicateFunction(string),
+    /** One label twice in a function. */
+    DuplicateLabel(string),
+    /** A jump to a label its function doesn't have: the label and the function's name. */
+    UnknownLabel(string, string),
+    /** A `CALL` or `.entry` naming no function. */
+    UnknownFunction(string),
+    /** A jump farther than its instruction can hold; holds the distance. */
+    JumpTooFar(i64),
+    /** More different `LOADK` values than a constant number can name. */
+    TooManyConstants,
+    /** No `.entry`, and no function called `main`. */
+    NoEntry,
+} with Eq
+
+impl Display for AsmProblem {
+    fun show(self): string = match self {
+        .UnexpectedCharacter(c) => "unexpected character '{c}'",
+        .NumberTooBig(digits) => "{digits} is too big for a 64-bit int",
+        .UnknownMnemonic(word) => "{word} is not an instruction",
+        .UnknownDirective(name) => ".{name} is not a directive: use .function or .entry",
+        .OperandCount(mnemonic, wanted, got) => "{mnemonic} takes {wanted} operands, but {got} were given",
+        .Expected(wanted, found) => "expected {wanted}, found {found}",
+        .BadName(name) => "\"{name}\" can't be a name: names are letters, digits and _, not shaped like r1, f1 or k1",
+        .BadFunctionLine => "a .function line needs a name, a parameter count and a register count",
+        .OutsideFunction => "instructions and labels must come after a .function line",
+        .DuplicateFunction(name) => "there is already a function called {name}",
+        .DuplicateLabel(name) => "the label {name} is already in this function",
+        .UnknownLabel(label, function) => "no label \"{label}\" in function {function}",
+        .UnknownFunction(name) => "no function called {name}",
+        .JumpTooFar(d) => "a jump of {d} instructions is too far for this instruction",
+        .TooManyConstants => "more than 65536 different values are loaded",
+        .NoEntry => "no function called main, and no .entry to name another",
+    };
+}
+
+impl Display for AsmError {
+    fun show(self): string = "line {self.line}, column {self.column}: {self.problem}";
+}

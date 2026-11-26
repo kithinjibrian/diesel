@@ -16,7 +16,7 @@ public struct Function {
     public registers: u16,
     /** One 32-bit word per instruction. */
     public code: u32[],
-}
+} with Eq
 
 /** A whole program: its sections. */
 public struct Program {
@@ -32,4 +32,4 @@ public struct Program {
      * with an empty name, has none.
      */
     public names: string[],
-}
+} with Eq

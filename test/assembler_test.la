@@ -1,0 +1,493 @@
+import diesel.assembler;
+import diesel.load;
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.instr { Instr };
+import diesel.program { Program };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Helpers. Sources are written as a list of lines, joined with line
+// breaks, since a Lugha string can't span lines. Most instructions are
+// indented four spaces, so their mnemonic is at column 5.
+
+/** Assembles the lines; the test fails if they don't assemble. */
+fun assembled(lines: string[]): Program = assembler.assemble(lines.join("\n")).unwrap();
+
+/** Returns the error assembling the lines gives; the test fails if they assemble. */
+fun error_of(lines: string[]): AsmError = match assembler.assemble(lines.join("\n")) {
+    .Ok(_) => panic("the text assembled, but it should have been refused"),
+    .Err(e) => e,
+};
+
+/** An error at a line and column. */
+fun at(line: i64, column: i64, problem: AsmProblem): AsmError = AsmError {
+    line: line,
+    column: column,
+    problem: problem,
+};
+
+/** Returns function `f`'s instructions, decoded. */
+fun code_of(p: Program, f: i64): Instr[] = p.functions[f].code.map(
+    fun(w) = instr.decode(w).unwrap(),
+);
+
+/** The factorial program from the plan: main prints fact(10). */
+fun fact_source(): string[] = [
+    ".function main 0 1",
+    "    LOADK  r0, 10",
+    "    CALL   r0, fact",
+    "    PRINT  r0",
+    "    RETNIL",
+    "",
+    ".function fact 1 3",
+    "    LOADK  r1, 1",
+    "    LE     r2, r0, r1",
+    "    JMPF   r2, recurse",
+    "    RET    r1",
+    "recurse:",
+    "    SUB    r2, r0, r1",
+    "    CALL   r2, fact",
+    "    MUL    r2, r0, r2",
+    "    RET    r2",
+];
+
+// Whole programs.
+
+@test
+fun fact_assembles_loads_and_runs() {
+    let mut machine = Vm.new(load.load(assembled(fact_source())).unwrap());
+    assert_eq(machine.run(), Ok(Value.Nil));
+    assert_eq(machine.output(), ["3628800"]);
+}
+
+@test
+fun fact_assembles_to_the_code_written_by_hand_before() {
+    let p = assembled(fact_source());
+    assert_eq(code_of(p, 1), [
+        Instr.LoadK(1, 1),
+        Instr.Le(2, 0, 1),
+        Instr.JmpF(2, 1),
+        Instr.Ret(1),
+        Instr.Sub(2, 0, 1),
+        Instr.Call(2, 1),
+        Instr.Mul(2, 0, 2),
+        Instr.Ret(2),
+    ]);
+}
+
+@test
+fun every_instruction_assembles_to_the_instr_it_names() {
+    let p = assembled([
+        ".function main 0 4",
+        "    MOVE     r0, r1",
+        "    LOADK    r0, 5",
+        "    LOADNIL  r1",
+        "    LOADBOOL r2, true",
+        "    ADD      r0, r1, r2",
+        "    SUB      r1, r2, r3",
+        "    MUL      r2, r3, r0",
+        "    DIV      r3, r0, r1",
+        "    MOD      r0, r2, r1",
+        "    NEG      r1, r0",
+        "    EQ       r2, r1, r0",
+        "    LT       r3, r2, r1",
+        "    LE       r0, r3, r2",
+        "    NOT      r1, r3",
+        "    JMP      +1",
+        "    JMPF     r0, -2",
+        "    PRINT    r3",
+        "    CALL     r0, main",
+        "    RET      r0",
+        "    RETNIL",
+    ]);
+    assert_eq(code_of(p, 0), [
+        Instr.Move(0, 1),
+        Instr.LoadK(0, 0),
+        Instr.LoadNil(1),
+        Instr.LoadBool(2, true),
+        Instr.Add(0, 1, 2),
+        Instr.Sub(1, 2, 3),
+        Instr.Mul(2, 3, 0),
+        Instr.Div(3, 0, 1),
+        Instr.Mod(0, 2, 1),
+        Instr.Neg(1, 0),
+        Instr.Eq(2, 1, 0),
+        Instr.Lt(3, 2, 1),
+        Instr.Le(0, 3, 2),
+        Instr.Not(1, 3),
+        Instr.Jmp(1),
+        Instr.JmpF(0, -2),
+        Instr.Print(3),
+        Instr.Call(0, 0),
+        Instr.Ret(0),
+        Instr.RetNil,
+    ]);
+    assert_eq(p.constants, [Value.Int(5)]);
+    assert_eq(p.functions[0].params, 0);
+    assert_eq(p.functions[0].registers, 4);
+}
+
+@test
+fun comments_blank_lines_and_indentation_change_nothing() {
+    let plain = assembled([".function main 0 1", "LOADK r0, 7", "PRINT r0", "RETNIL"]);
+    let messy = assembled([
+        "; a program that prints 7",
+        "",
+        "   .function   main 0 1   ; the entry",
+        "",
+        "        LOADK r0,7",
+        "PRINT   r0      ; show it",
+        "\tRETNIL",
+        "",
+    ]);
+    assert_eq(messy, plain);
+}
+
+// Constants.
+
+@test
+fun loadk_builds_the_constants_section_each_value_once_first_use_first() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, 30",
+        "    LOADK r0, -4",
+        "    LOADK r0, 30",
+        "    LOADK r0, 9",
+        "    RETNIL",
+    ]);
+    assert_eq(p.constants, [Value.Int(30), Value.Int(-4), Value.Int(9)]);
+    assert_eq(code_of(p, 0), [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(0, 1),
+        Instr.LoadK(0, 0),
+        Instr.LoadK(0, 2),
+        Instr.RetNil,
+    ]);
+}
+
+@test
+fun true_false_and_nil_are_values_too() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, true",
+        "    LOADK r0, nil",
+        "    LOADK r0, false",
+        "    LOADK r0, 0",
+        "    RETNIL",
+    ]);
+    assert_eq(p.constants, [Value.Bool(true), Value.Nil, Value.Bool(false), Value.Int(0)]);
+}
+
+@test
+fun constants_are_shared_by_every_function() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, 8",
+        "    RETNIL",
+        ".function other 0 1",
+        "    LOADK r0, 8",
+        "    RETNIL",
+    ]);
+    assert_eq(p.constants, [Value.Int(8)]);
+    assert_eq(code_of(p, 1)[0], Instr.LoadK(0, 0));
+}
+
+// Calls.
+
+@test
+fun calls_by_name_by_a_name_written_later_and_by_number() {
+    let p = assembled([
+        ".function main 0 1",
+        "    CALL r0, helper",
+        "    CALL r0, f1",
+        "    CALL r0, main",
+        "    RETNIL",
+        ".function helper 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(code_of(p, 0), [Instr.Call(0, 1), Instr.Call(0, 1), Instr.Call(0, 0), Instr.RetNil]);
+}
+
+// Jumps.
+
+@test
+fun jumps_to_labels_before_and_after_and_by_distance() {
+    let p = assembled([
+        ".function main 0 1",
+        "top:",
+        "    JMPF r0, done",
+        "    JMP  top",
+        "    JMP  +0",
+        "    JMP  -3",
+        "done:",
+        "    RETNIL",
+    ]);
+    assert_eq(code_of(p, 0), [
+        Instr.JmpF(0, 3),
+        Instr.Jmp(-2),
+        Instr.Jmp(0),
+        Instr.Jmp(-3),
+        Instr.RetNil,
+    ]);
+}
+
+@test
+fun two_functions_may_use_the_same_label() {
+    let p = assembled([
+        ".function main 0 1",
+        "    JMP end",
+        "end:",
+        "    RETNIL",
+        ".function other 0 1",
+        "    LOADNIL r0",
+        "    JMP end",
+        "end:",
+        "    RETNIL",
+    ]);
+    assert_eq(code_of(p, 0)[0], Instr.Jmp(0));
+    assert_eq(code_of(p, 1)[1], Instr.Jmp(0));
+}
+
+// The entry and the names section.
+
+@test
+fun main_is_the_entry_wherever_it_is_written() {
+    let p = assembled([".function first 0 1", "    RETNIL", ".function main 0 1", "    RETNIL"]);
+    assert_eq(p.entry, 1);
+}
+
+@test
+fun entry_names_another_function() {
+    let p = assembled([
+        ".entry start",
+        ".function main 0 1",
+        "    RETNIL",
+        ".function start 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(p.entry, 1);
+}
+
+@test
+fun the_names_section_holds_every_function_in_order() {
+    let p = assembled([".function main 0 1", "    RETNIL", ".function is_even 1 3", "    RETNIL"]);
+    assert_eq(p.names, ["main", "is_even"]);
+}
+
+// What the lexer refuses, reported through the assembler.
+
+@test
+fun a_character_the_lexer_refuses_is_an_error_from_assemble() {
+    assert_eq(
+        error_of([".function main 0 1", "    PRINT @"]),
+        at(2, 11, AsmProblem.UnexpectedCharacter('@')),
+    );
+}
+
+// Lines that aren't right in themselves.
+
+@test
+fun an_unknown_mnemonic_is_refused() {
+    assert_eq(
+        error_of([".function main 0 1", "    ADDD r0, r1, r2"]),
+        at(2, 5, AsmProblem.UnknownMnemonic("ADDD")),
+    );
+}
+
+@test
+fun mnemonics_are_capitals_only() {
+    assert_eq(
+        error_of([".function main 0 1", "    retnil"]),
+        at(2, 5, AsmProblem.UnknownMnemonic("retnil")),
+    );
+}
+
+@test
+fun an_unknown_directive_is_refused() {
+    assert_eq(error_of([".func main 0 1"]), at(1, 1, AsmProblem.UnknownDirective("func")));
+}
+
+@test
+fun the_wrong_number_of_operands_is_refused() {
+    assert_eq(
+        error_of([".function main 0 2", "    ADD r0, r1"]),
+        at(2, 5, AsmProblem.OperandCount("ADD", 3, 2)),
+    );
+    assert_eq(
+        error_of([".function main 0 1", "    RETNIL r0"]),
+        at(2, 5, AsmProblem.OperandCount("RETNIL", 0, 1)),
+    );
+}
+
+@test
+fun a_register_must_be_r0_to_r255() {
+    let wanted = "a register, r0 to r255";
+    assert_eq(
+        error_of([".function main 0 2", "    ADD r0, r1, 5"]),
+        at(2, 17, AsmProblem.Expected(wanted, "the number 5")),
+    );
+    assert_eq(
+        error_of([".function main 0 2", "    PRINT r256"]),
+        at(2, 11, AsmProblem.Expected(wanted, "the name \"r256\"")),
+    );
+}
+
+@test
+fun a_missing_comma_is_refused() {
+    assert_eq(
+        error_of([".function main 0 3", "    ADD r2 r0, r1"]),
+        at(2, 12, AsmProblem.Expected("a comma", "the name \"r0\"")),
+    );
+}
+
+@test
+fun a_comma_with_nothing_after_it_is_refused() {
+    assert_eq(
+        error_of([".function main 0 2", "    ADD r0, r1,"]),
+        at(2, 16, AsmProblem.Expected("an operand", "the end of the line")),
+    );
+}
+
+@test
+fun a_label_must_have_its_line_to_itself() {
+    assert_eq(
+        error_of([".function main 0 1", "done: RETNIL"]),
+        at(2, 7, AsmProblem.Expected("the end of the line", "the name \"RETNIL\"")),
+    );
+}
+
+@test
+fun a_jump_distance_needs_its_sign() {
+    assert_eq(
+        error_of([".function main 0 1", "    JMP 2"]),
+        at(
+            2,
+            9,
+            AsmProblem.Expected("a label, or a distance with its sign such as +3", "the number 2"),
+        ),
+    );
+}
+
+@test
+fun loadbool_takes_only_true_or_false() {
+    assert_eq(
+        error_of([".function main 0 1", "    LOADBOOL r0, 1"]),
+        at(2, 18, AsmProblem.Expected("true or false", "the number 1")),
+    );
+}
+
+@test
+fun names_shaped_like_operands_or_values_are_refused() {
+    assert_eq(error_of([".function r1 0 1"]), at(1, 11, AsmProblem.BadName("r1")));
+    assert_eq(error_of([".function main 0 1", "f2:"]), at(2, 1, AsmProblem.BadName("f2")));
+    assert_eq(error_of([".function nil 0 1"]), at(1, 11, AsmProblem.BadName("nil")));
+}
+
+@test
+fun a_function_line_needs_a_name_and_two_counts() {
+    assert_eq(error_of([".function main 0"]), at(1, 1, AsmProblem.BadFunctionLine));
+    assert_eq(error_of([".function main -1 2"]), at(1, 1, AsmProblem.BadFunctionLine));
+    assert_eq(error_of([".function 3 0 1"]), at(1, 1, AsmProblem.BadFunctionLine));
+    assert_eq(error_of([".function main 0 70000"]), at(1, 1, AsmProblem.BadFunctionLine));
+}
+
+@test
+fun instructions_and_labels_must_come_after_a_function_line() {
+    assert_eq(error_of(["RETNIL"]), at(1, 1, AsmProblem.OutsideFunction));
+    assert_eq(error_of(["top:"]), at(1, 1, AsmProblem.OutsideFunction));
+}
+
+@test
+fun two_functions_with_one_name_are_refused() {
+    assert_eq(
+        error_of([".function main 0 1", "    RETNIL", ".function main 0 1"]),
+        at(3, 11, AsmProblem.DuplicateFunction("main")),
+    );
+}
+
+@test
+fun one_label_twice_in_a_function_is_refused() {
+    assert_eq(
+        error_of([".function main 0 1", "top:", "    RETNIL", "top:"]),
+        at(4, 1, AsmProblem.DuplicateLabel("top")),
+    );
+}
+
+// Names the second pass can't resolve.
+
+@test
+fun a_jump_to_a_label_its_function_lacks_is_refused() {
+    // The label is in another function: labels belong to their function.
+    assert_eq(
+        error_of([
+            ".function main 0 1",
+            "    JMP elsewhere",
+            "    RETNIL",
+            ".function other 0 1",
+            "elsewhere:",
+            "    RETNIL",
+        ]),
+        at(2, 9, AsmProblem.UnknownLabel("elsewhere", "main")),
+    );
+}
+
+@test
+fun a_call_to_no_function_is_refused() {
+    assert_eq(
+        error_of([".function main 0 1", "    CALL r0, nobody", "    RETNIL"]),
+        at(2, 14, AsmProblem.UnknownFunction("nobody")),
+    );
+}
+
+@test
+fun an_entry_naming_no_function_is_refused() {
+    assert_eq(
+        error_of([".entry nobody", ".function main 0 1", "    RETNIL"]),
+        at(1, 8, AsmProblem.UnknownFunction("nobody")),
+    );
+}
+
+@test
+fun no_main_and_no_entry_is_refused_at_the_end_of_the_text() {
+    assert_eq(error_of([".function start 0 1", "    RETNIL"]), at(2, 11, AsmProblem.NoEntry));
+}
+
+@test
+fun distances_too_far_for_their_instruction_are_refused() {
+    assert_eq(
+        error_of([".function main 0 1", "    JMPF r0, +40000", "    RETNIL"]),
+        at(2, 14, AsmProblem.JumpTooFar(40000)),
+    );
+    assert_eq(
+        error_of([".function main 0 1", "    JMP +8388608", "    RETNIL"]),
+        at(2, 9, AsmProblem.JumpTooFar(8388608)),
+    );
+}
+
+@test
+fun a_label_too_far_for_jmpf_is_refused() {
+    // JMPF at 0, then 32768 instructions, then the label: 32768 is one past
+    // the farthest JMPF reaches.
+    let lines = [".function main 0 1", "    JMPF r0, far"] + ["    RETNIL"; 32768] + [
+        "far:",
+        "    RETNIL",
+    ];
+    assert_eq(error_of(lines), at(2, 14, AsmProblem.JumpTooFar(32768)));
+}
+
+@test
+fun more_constants_than_can_be_numbered_are_refused() {
+    let mut lines = [".function main 0 1"];
+    for n in 0..65537 {
+        lines.push("LOADK r0, {n}");
+    }
+    assert_eq(error_of(lines), at(65538, 11, AsmProblem.TooManyConstants));
+}
+
+// What an error reads as.
+
+@test
+fun an_error_reads_as_where_and_why() {
+    let e = at(11, 16, AsmProblem.UnknownLabel("recurse", "fact"));
+    assert_eq("{e}", "line 11, column 16: no label \"recurse\" in function fact");
+}
