@@ -1,0 +1,96 @@
+import diesel.runner { Outcome, Failure };
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.load { LoadError, Problem };
+import diesel.vm { RunError, Fault };
+import diesel.value { Value };
+
+/** Runs the lines of a program's text. */
+fun run(lines: string[]): Outcome = runner.run_text(lines.join("\n"));
+
+@test
+fun a_program_that_runs_gives_its_output_and_result() {
+    let outcome = run([
+        ".function main 0 1",
+        "    LOADK r0, 7",
+        "    PRINT r0",
+        "    LOADK r0, 8",
+        "    PRINT r0",
+        "    RET r0",
+    ]);
+    assert_eq(outcome, Outcome { output: ["7", "8"], result: Ok(Value.Int(8)) });
+}
+
+@test
+fun text_that_doesnt_assemble_is_an_assembly_failure() {
+    let outcome = run([".function main 0 1", "    PRINT r0", "    JMP nowhere"]);
+    assert_eq(outcome.output, []);
+    assert_eq(
+        outcome.result,
+        Err(
+            Failure.Assembly(AsmError {
+                line: 3,
+                column: 9,
+                problem: AsmProblem.UnknownLabel("nowhere", "main"),
+            }),
+        ),
+    );
+}
+
+@test
+fun a_program_that_doesnt_load_is_a_loading_failure() {
+    // Register r5 is past main's one register: the assembler allows it, load doesn't.
+    let outcome = run([".function main 0 1", "    PRINT r5", "    RETNIL"]);
+    assert_eq(outcome.output, []);
+    assert_eq(
+        outcome.result,
+        Err(
+            Failure.Loading(LoadError {
+                function: 0,
+                at: Some(0),
+                problem: Problem.RegisterOutside(5),
+            }),
+        ),
+    );
+}
+
+@test
+fun a_program_that_faults_keeps_what_it_printed_first() {
+    let outcome = run([
+        ".function main 0 2",
+        "    LOADK r0, 9223372036854775807",
+        "    PRINT r0",
+        "    ADD r1, r0, r0",
+        "    PRINT r1",
+        "    RETNIL",
+    ]);
+    assert_eq(outcome.output, ["9223372036854775807"]);
+    assert_eq(
+        outcome.result,
+        Err(Failure.Running(RunError { function: 0, at: 2, fault: Fault.Overflow("ADD") })),
+    );
+}
+
+@test
+fun each_failure_reads_as_its_error() {
+    let assembly = Failure.Assembly(AsmError {
+        line: 2,
+        column: 5,
+        problem: AsmProblem.UnknownMnemonic("ADDD"),
+    });
+    assert_eq("{assembly}", "line 2, column 5: ADDD is not an instruction");
+    let loading = Failure.Loading(LoadError {
+        function: 0,
+        at: None,
+        problem: Problem.FallsOffEnd,
+    });
+    assert_eq(
+        "{loading}",
+        "function 0: the last instruction isn't a jump or a return, so running can go past the end",
+    );
+    let running = Failure.Running(RunError {
+        function: 1,
+        at: 4,
+        fault: Fault.DivisionByZero("DIV"),
+    });
+    assert_eq("{running}", "function 1, instruction 4: DIV divided by zero");
+}

@@ -1,0 +1,89 @@
+/**
+ * Runs a diesel assembly file, or prints it back through the
+ * disassembler.
+ *
+ *     lughac run examples/run.la -- examples/fact.dasm
+ *     lughac run examples/run.la -- --disassemble examples/fact.dasm
+ *
+ * Exits 0 when the program ran and returned; 1 when its text didn't
+ * assemble, it didn't load, or it stopped at a fault; 2 for wrong
+ * arguments or a file that can't be read.
+ */
+
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.runner;
+
+const USAGE: string = "usage: run.la [--disassemble] FILE";
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    let (disassembling, file) = match chosen(args) {
+        .Some(choice) => choice,
+        .None => {
+            console.eprintln(USAGE);
+            return 2;
+        }
+    };
+    let text = match fs.cwd().read_only().read_file(file) {
+        .Ok(text) => text,
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            return 2;
+        }
+    };
+    if disassembling {
+        return show(console, file, text);
+    }
+    run(console, file, text)
+}
+
+/**
+ * Returns what the arguments ask for: whether to disassemble, and the
+ * file. `None` for anything else, including an option it doesn't know.
+ */
+fun chosen(args: string[]): Option<(bool, string)> {
+    // args[0] is the program's own name.
+    if args.len == 2 && !args[1].starts_with("--") {
+        return Some((false, args[1]));
+    }
+    if args.len == 3 && args[1] == "--disassemble" && !args[2].starts_with("--") {
+        return Some((true, args[2]));
+    }
+    None
+}
+
+/** Runs a program's text, printing its output, then any failure with the file's name. */
+fun run(console: Console, file: string, text: string): i32 {
+    let outcome = runner.run_text(text);
+    for line of outcome.output {
+        console.println(line);
+    }
+    match outcome.result {
+        .Ok(_) => 0,
+        .Err(failure) => {
+            console.eprintln("{file}: {failure}");
+            1
+        }
+    }
+}
+
+/** Prints a program's text as the assembler read it, through the disassembler. */
+fun show(console: Console, file: string, text: string): i32 {
+    let p = match assembler.assemble(text) {
+        .Ok(p) => p,
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            return 1;
+        }
+    };
+    match disassembler.disassemble(p) {
+        .Ok(printed) => {
+            console.print(printed);
+            0
+        }
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            1
+        }
+    }
+}

@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## A runner runs assembly files
+
+- `lughac run examples/run.la -- FILE` assembles, loads and runs a diesel assembly file, printing
+  its output, then any failure as `FILE: <error>`. It exits 0 when the program ran, 1 when it
+  didn't assemble, didn't load or faulted, and 2 for wrong arguments or an unreadable file.
+  `--disassemble FILE` prints the file back through the disassembler instead.
+- `runner.run_text` does the same from text, with no files or console: it gives the lines printed
+  and the result, or the `Failure` saying which stage refused the program.
+- Example programs: `fact.dasm`, `count.dasm`, `parity.dasm`, and `broken.dasm` to show an error.
+
 ## Programs print back as assembly text
 
 - `disassembler.disassemble` prints a program as the text the assembler reads: an `.entry` line

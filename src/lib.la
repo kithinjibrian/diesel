@@ -10,5 +10,6 @@
  * - `assembler` turns assembly text into a program, through `asm_lexer`
  *   and `asm_reader`, with the errors of `asm_error`;
  * - `disassembler` prints a program back as assembly text;
- * - `asm_names` says which words are names, for both.
+ * - `asm_names` says which words are names, for both;
+ * - `runner` assembles, loads and runs a program's text in one call.
  */

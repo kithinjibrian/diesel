@@ -1,0 +1,19 @@
+; Prints the factorial of 10: 3628800.
+; fact calls itself on n - 1 until n is 1.
+
+.function main 0 1
+    LOADK  r0, 10
+    CALL   r0, fact
+    PRINT  r0
+    RETNIL
+
+.function fact 1 3        ; n arrives in r0
+    LOADK  r1, 1
+    LE     r2, r0, r1     ; n <= 1 ?
+    JMPF   r2, recurse
+    RET    r1             ; fact(1) is 1
+recurse:
+    SUB    r2, r0, r1
+    CALL   r2, fact       ; r2 = fact(n - 1)
+    MUL    r2, r0, r2
+    RET    r2

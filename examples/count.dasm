@@ -1,0 +1,14 @@
+; Prints the numbers 1 to 10, one per line, with a loop.
+
+.function main 0 4
+    LOADK  r0, 1          ; the counter
+    LOADK  r1, 10         ; the last number
+    LOADK  r2, 1          ; the step
+loop:
+    LE     r3, r0, r1     ; still counting?
+    JMPF   r3, done
+    PRINT  r0
+    ADD    r0, r0, r2
+    JMP    loop
+done:
+    RETNIL

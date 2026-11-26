@@ -1,0 +1,62 @@
+/**
+ * Runs a program from its assembly text: assembles it, loads it and runs
+ * it, and says what happened.
+ *
+ * Takes no capabilities: it neither reads files nor prints. A program
+ * that does those, such as the runner in `examples/`, calls `run_text`
+ * and decides what to show.
+ */
+
+import asm_error { AsmError };
+import assembler;
+import load { Loaded, LoadError };
+import value { Value };
+import vm { Vm, RunError };
+
+/** Which stage refused a program, and why. */
+public enum Failure {
+    /** The text isn't a program. */
+    Assembly(AsmError),
+    /** The program can't run: `load` refused it. */
+    Loading(LoadError),
+    /** The program stopped at a fault while running. */
+    Running(RunError),
+} with Eq
+
+impl Display for Failure {
+    fun show(self): string = match self {
+        .Assembly(e) => "{e}",
+        .Loading(e) => "{e}",
+        .Running(e) => "{e}",
+    };
+}
+
+/** What running a program's text did. */
+public struct Outcome {
+    /** Every line `PRINT` wrote, including those written before a fault. */
+    public output: string[],
+    /** What the entry function returned, or which stage refused the program. */
+    public result: Result<Value, Failure>,
+} with Eq
+
+/**
+ * Assembles, loads and runs a program's text, and returns what it printed
+ * and how it ended.
+ *
+ * A program that doesn't assemble or load prints nothing; one that faults
+ * keeps the lines it printed before the fault.
+ */
+public fun run_text(text: string): Outcome = match prepared(text) {
+    .Err(failure) => Outcome { output: [], result: Err(failure) },
+    .Ok(loaded) => {
+        let mut machine = Vm.new(loaded);
+        let result = machine.run().map_err(fun(e) = Failure.Running(e));
+        Outcome { output: machine.output(), result: result }
+    }
+};
+
+/** Returns a program's text assembled and loaded, ready to run, or the stage that refused it. */
+fun prepared(text: string): Result<Loaded, Failure> {
+    let p = assembler.assemble(text).map_err(fun(e) = Failure.Assembly(e))?;
+    load.load(p).map_err(fun(e) = Failure.Loading(e))
+}
