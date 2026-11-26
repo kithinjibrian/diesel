@@ -18,6 +18,7 @@ fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Progra
     constants: constants,
     functions: functions,
     entry: 0,
+    names: [],
 }).unwrap();
 
 /** Runs a program with the usual frame limit; gives back its result and what it printed. */

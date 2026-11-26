@@ -12,7 +12,7 @@ import diesel.vm { Vm, RunError, Fault };
 fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
     let code = is.map(fun(i) = instr.encode(i).unwrap());
     let f = Function { params: 0, registers: registers, code: code };
-    load.load(Program { constants: constants, functions: [f], entry: 0 }).unwrap()
+    load.load(Program { constants: constants, functions: [f], entry: 0, names: [] }).unwrap()
 }
 
 /** Runs a program and gives back its result and everything it printed. */

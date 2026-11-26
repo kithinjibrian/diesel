@@ -26,4 +26,10 @@ public struct Program {
     public functions: Function[],
     /** The position of the function that runs first. */
     public entry: u16,
+    /**
+     * Each function's name, by its position, for people reading the
+     * program. Running ignores it; a function past the end of the list, or
+     * with an empty name, has none.
+     */
+    public names: string[],
 }

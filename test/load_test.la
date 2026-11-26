@@ -18,6 +18,7 @@ fun with_functions(functions: Function[]): Program = Program {
     constants: [],
     functions: functions,
     entry: 0,
+    names: [],
 };
 
 /** Returns the error loading a program gives; the test fails if it loads. */
@@ -29,7 +30,7 @@ fun error_of(p: Program): LoadError = match load.load(p) {
 fun square_program(): Program {
     let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Print(0), Instr.RetNil]);
     let square = function(1, 2, [Instr.Mul(1, 0, 0), Instr.Ret(1)]);
-    Program { constants: [Value.Int(5)], functions: [main, square], entry: 0 }
+    Program { constants: [Value.Int(5)], functions: [main, square], entry: 0, names: [] }
 }
 
 @test
@@ -208,7 +209,7 @@ fun values_print_as_print_will_write_them() {
 @test
 fun a_program_holds_its_sections() {
     let f = Function { params: 1, registers: 2, code: [0x00000113] };
-    let p = Program { constants: [Value.Int(5)], functions: [f], entry: 0 };
+    let p = Program { constants: [Value.Int(5)], functions: [f], entry: 0, names: [] };
     assert_eq(p.functions[0].registers, 2);
     assert_eq(p.constants[0], Value.Int(5));
 }
