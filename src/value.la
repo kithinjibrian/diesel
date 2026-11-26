@@ -1,0 +1,23 @@
+/**
+ * The values a program computes with: what a register holds.
+ *
+ * Doesn't do arithmetic or comparisons on them: that's the run loop.
+ */
+
+/** A value in a register: an int, a bool or nil. */
+public enum Value {
+    /** A 64-bit whole number. Instructions say whether to read it as signed. */
+    Int(i64),
+    /** `true` or `false`. */
+    Bool(bool),
+    /** No value: what a fresh register holds, and what a function returning nothing gives back. */
+    Nil,
+} with Eq
+
+impl Display for Value {
+    fun show(self): string = match self {
+        .Int(n) => "{n}",
+        .Bool(b) => "{b}",
+        .Nil => "nil",
+    };
+}

@@ -1,0 +1,29 @@
+/**
+ * A program as its sections: the constants it uses, its functions, and
+ * the function that runs first.
+ *
+ * Doesn't check that a program makes sense: anyone can build one, right
+ * or wrong, and `load` decides whether it can run.
+ */
+
+import value { Value };
+
+/** One function: how many parameters and registers it has, and its code. */
+public struct Function {
+    /** How many arguments a call passes; they arrive in registers 0 onwards. */
+    public params: u16,
+    /** How many registers the function's window holds, at most 256. */
+    public registers: u16,
+    /** One 32-bit word per instruction. */
+    public code: u32[],
+}
+
+/** A whole program: its sections. */
+public struct Program {
+    /** Every constant the program uses; `LOADK` names one by its position. */
+    public constants: Value[],
+    /** Every function; `CALL` names one by its position. */
+    public functions: Function[],
+    /** The position of the function that runs first. */
+    public entry: u16,
+}

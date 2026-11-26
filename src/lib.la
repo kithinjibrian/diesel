@@ -1,6 +1,9 @@
 /**
  * diesel: a register-based bytecode virtual machine.
  *
- * Its modules live beside this file in `src/`; `instr` encodes and
- * decodes instructions.
+ * Its modules live beside this file in `src/`:
+ * - `instr` encodes instructions into 32-bit words and decodes them;
+ * - `value` holds what a register can hold;
+ * - `program` lays a program out as its sections;
+ * - `load` checks a program before it runs.
  */

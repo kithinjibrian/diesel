@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## Programs are built from sections and checked before they run
+
+- `Value` holds an int, a bool or nil, and prints as `PRINT` will write it.
+- `Program` lays a program out as its constants, its functions (each with its parameter and
+  register counts and its code) and the function that runs first.
+- `load` checks a whole program before anything runs: the entry, register and parameter counts,
+  every word, register, constant, jump and call, and that no function can run off its end. It
+  gives back a `Loaded` that only it can build, holding the decoded instructions, or a `LoadError`
+  saying which function, which instruction and what is wrong.
+
 ## Instructions encode into words and back
 
 - `instr.encode` turns any of the 20 instructions into its 32-bit word; a `JMP` farther than 24

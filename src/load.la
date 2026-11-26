@@ -1,0 +1,244 @@
+/**
+ * Checks a whole program before it runs, and gives back the form the run
+ * loop trusts: every word decoded, every register, constant, jump and
+ * call known to stay inside the program.
+ *
+ * Doesn't check what can only be known while running: the kind of an
+ * operand, overflow, division by zero, how deep calls go.
+ */
+
+import value { Value };
+import program { Program, Function };
+import instr { Instr, DecodeError };
+
+/** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
+const MAX_REGISTERS: u16 = 256;
+
+/** A program that `load` has checked. Only `load` can build one. */
+public struct Loaded {
+    private constants: Value[],
+    private functions: LoadedFunction[],
+    private entry: u16,
+} with Eq
+
+/** A function whose code `load` has checked and decoded. */
+public struct LoadedFunction {
+    private params: u16,
+    private registers: u16,
+    private code: Instr[],
+} with Eq
+
+impl Loaded {
+    /** Returns the constants section. */
+    fun constants(self): Value[] = self.constants;
+
+    /** Returns the functions, each checked and decoded, in their numbered order. */
+    fun functions(self): LoadedFunction[] = self.functions;
+
+    /** Returns the number of the function that runs first. */
+    fun entry(self): u16 = self.entry;
+}
+
+impl LoadedFunction {
+    /** Returns how many arguments a call passes. */
+    fun params(self): u16 = self.params;
+
+    /** Returns how many registers the function's window holds. */
+    fun registers(self): u16 = self.registers;
+
+    /** Returns the function's instructions, decoded. */
+    fun code(self): Instr[] = self.code;
+}
+
+/** Where a program can't run, and why. */
+public struct LoadError {
+    /** The number of the function the problem is in. */
+    public function: i64,
+    /** The position of the instruction the problem is in, if it is in one. */
+    public at: Option<i64>,
+    /** What is wrong. */
+    public problem: Problem,
+} with Eq
+
+/** What makes a program unable to run. */
+public enum Problem {
+    /** The entry names no function. */
+    NoEntry,
+    /** The entry function takes parameters; holds how many. */
+    EntryTakesParams(u16),
+    /** A function declares more than 256 registers; holds how many. */
+    TooManyRegisters(u16),
+    /** A function takes more parameters than it has registers; holds how many. */
+    TooManyParams(u16),
+    /** A word isn't an instruction. */
+    BadWord(DecodeError),
+    /** An instruction names a register outside its function's window; holds the register. */
+    RegisterOutside(u8),
+    /** A `LOADK` names a constant that doesn't exist; holds its number. */
+    NoConstant(u16),
+    /** A jump lands outside its function's code; holds where it lands. */
+    JumpOutside(i64),
+    /** A `CALL` names a function that doesn't exist; holds its number. */
+    NoFunction(u16),
+    /** A `CALL`'s arguments run past the caller's window; holds `A` and how many. */
+    ArgumentsOutside(u8, u16),
+    /** The last instruction can carry on past the end, or there are no instructions. */
+    FallsOffEnd,
+} with Eq
+
+impl Display for Problem {
+    fun show(self): string = match self {
+        .NoEntry => "the entry names no function",
+        .EntryTakesParams(n) => "the entry function takes {n} parameters, but it must take none",
+        .TooManyRegisters(n) => "{n} registers is more than the 256 a function may have",
+        .TooManyParams(n) => "{n} parameters is more than the function's registers",
+        .BadWord(e) => "{e}",
+        .RegisterOutside(r) => "register r{r} is outside the function's registers",
+        .NoConstant(k) => "constant k{k} doesn't exist",
+        .JumpOutside(to) => "the jump lands at {to}, outside the function's code",
+        .NoFunction(f) => "function f{f} doesn't exist",
+        .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
+        .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
+    };
+}
+
+impl Display for LoadError {
+    fun show(self): string = match self.at {
+        .Some(at) => "function {self.function}, instruction {at}: {self.problem}",
+        .None => "function {self.function}: {self.problem}",
+    };
+}
+
+/**
+ * Checks a program and gives it back ready to run.
+ *
+ * Errors: a `LoadError` for the first problem found, checking the entry,
+ * then each function in order, then each instruction in order.
+ */
+public fun load(p: Program): Result<Loaded, LoadError> {
+    if p.entry as i64 >= p.functions.len {
+        return Err(LoadError { function: p.entry as i64, at: None, problem: Problem.NoEntry });
+    }
+    let entry = p.functions[p.entry];
+    if entry.params != 0 {
+        return Err(LoadError {
+            function: p.entry as i64,
+            at: None,
+            problem: Problem.EntryTakesParams(entry.params),
+        });
+    }
+    let mut functions: LoadedFunction[] = [];
+    for n in 0..p.functions.len {
+        functions.push(load_function(p, n)?);
+    }
+    Ok(Loaded { constants: p.constants, functions: functions, entry: p.entry })
+}
+
+/** Checks function `n` of a program and decodes its code. */
+private fun load_function(p: Program, n: i64): Result<LoadedFunction, LoadError> {
+    let f = p.functions[n];
+    if f.registers > MAX_REGISTERS {
+        return Err(LoadError {
+            function: n,
+            at: None,
+            problem: Problem.TooManyRegisters(f.registers),
+        });
+    }
+    if f.params > f.registers {
+        return Err(LoadError { function: n, at: None, problem: Problem.TooManyParams(f.params) });
+    }
+    let mut code: Instr[] = [];
+    for at in 0..f.code.len {
+        let i = match instr.decode(f.code[at]) {
+            .Ok(i) => i,
+            .Err(e) => {
+                return Err(LoadError { function: n, at: Some(at), problem: Problem.BadWord(e) });
+            }
+        };
+        match check(p, f, at, i) {
+            .Ok(_) => {}
+            .Err(problem) => {
+                return Err(LoadError { function: n, at: Some(at), problem: problem });
+            }
+        }
+        code.push(i);
+    }
+    if !ends_safely(code) {
+        return Err(LoadError { function: n, at: None, problem: Problem.FallsOffEnd });
+    }
+    Ok(LoadedFunction { params: f.params, registers: f.registers, code: code })
+}
+
+/** Checks one instruction, at position `at` of function `f`, against the program around it. */
+private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Problem> {
+    for r of registers(i) {
+        if r as u16 >= f.registers {
+            return Err(Problem.RegisterOutside(r));
+        }
+    }
+    match i {
+        .LoadK(_, k) => if k as i64 >= p.constants.len {
+            Err(Problem.NoConstant(k))
+        } else {
+            Ok(())
+        },
+        .Jmp(d) => lands_inside(at, d as i64, f.code.len),
+        .JmpF(_, d) => lands_inside(at, d as i64, f.code.len),
+        .Call(a, callee) => {
+            if callee as i64 >= p.functions.len {
+                return Err(Problem.NoFunction(callee));
+            }
+            let n = p.functions[callee].params;
+            // Counted in i64: a register number plus a parameter count can pass a u16's range.
+            if a as i64 + n as i64 > f.registers as i64 {
+                return Err(Problem.ArgumentsOutside(a, n));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/** Returns `JumpOutside` unless a jump at `at` moving by `d` lands on one of `len` instructions. */
+private fun lands_inside(at: i64, d: i64, len: i64): Result<(), Problem> {
+    let to = at + 1 + d;
+    if to < 0 || to >= len {
+        return Err(Problem.JumpOutside(to));
+    }
+    Ok(())
+}
+
+/** Returns whether running can never go past the last instruction. */
+private fun ends_safely(code: Instr[]): bool {
+    if code.len == 0 {
+        return false;
+    }
+    match code[code.len - 1] {
+        .Jmp(_) | .Ret(_) | .RetNil => true,
+        _ => false,
+    }
+}
+
+/** Returns every register an instruction names, read or written. */
+private fun registers(i: Instr): u8[] = match i {
+    .Move(a, b) => [a, b],
+    .LoadK(a, _) => [a],
+    .LoadNil(a) => [a],
+    .LoadBool(a, _) => [a],
+    .Add(a, b, c) => [a, b, c],
+    .Sub(a, b, c) => [a, b, c],
+    .Mul(a, b, c) => [a, b, c],
+    .Div(a, b, c) => [a, b, c],
+    .Mod(a, b, c) => [a, b, c],
+    .Neg(a, b) => [a, b],
+    .Eq(a, b, c) => [a, b, c],
+    .Lt(a, b, c) => [a, b, c],
+    .Le(a, b, c) => [a, b, c],
+    .Not(a, b) => [a, b],
+    .Jmp(_) => [],
+    .JmpF(a, _) => [a],
+    .Print(a) => [a],
+    .Call(a, _) => [a],
+    .Ret(a) => [a],
+    .RetNil => [],
+};

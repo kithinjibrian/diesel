@@ -1,0 +1,214 @@
+import diesel.value { Value };
+import diesel.program { Program, Function };
+import diesel.instr { Instr, DecodeError };
+import diesel.load { LoadError, Problem };
+
+/** Encodes a list of instructions into words. */
+fun words(is: Instr[]): u32[] = is.map(fun(i) = instr.encode(i).unwrap());
+
+/** A function with the given counts and instructions. */
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: words(is),
+};
+
+/** A program whose entry is function 0, with no constants. */
+fun with_functions(functions: Function[]): Program = Program {
+    constants: [],
+    functions: functions,
+    entry: 0,
+};
+
+/** Returns the error loading a program gives; the test fails if it loads. */
+fun error_of(p: Program): LoadError = match load.load(p) {
+    .Ok(_) => panic("the program loaded, but it should have been refused"),
+    .Err(e) => e,
+};
+
+fun square_program(): Program {
+    let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Print(0), Instr.RetNil]);
+    let square = function(1, 2, [Instr.Mul(1, 0, 0), Instr.Ret(1)]);
+    Program { constants: [Value.Int(5)], functions: [main, square], entry: 0 }
+}
+
+@test
+fun the_square_program_loads() {
+    assert(load.load(square_program()).is_ok());
+}
+
+@test
+fun a_loaded_program_keeps_what_went_in() {
+    let l = load.load(square_program()).unwrap();
+    assert_eq(l.constants(), [Value.Int(5)]);
+    assert_eq(l.entry(), 0);
+    let square = l.functions()[1];
+    assert_eq(square.params(), 1);
+    assert_eq(square.registers(), 2);
+    assert_eq(square.code(), [Instr.Mul(1, 0, 0), Instr.Ret(1)]);
+}
+
+@test
+fun an_entry_past_the_functions_is_refused() {
+    let p = Program { entry: 7, ..square_program() };
+    assert_eq(error_of(p), LoadError { function: 7, at: None, problem: Problem.NoEntry });
+}
+
+@test
+fun an_entry_with_parameters_is_refused() {
+    let p = with_functions([function(1, 1, [Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: None,
+        problem: Problem.EntryTakesParams(1),
+    });
+}
+
+@test
+fun registers_reach_256_and_no_further() {
+    assert(load.load(with_functions([function(0, 256, [Instr.RetNil])])).is_ok());
+    let p = with_functions([function(0, 257, [Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: None,
+        problem: Problem.TooManyRegisters(257),
+    });
+}
+
+@test
+fun more_parameters_than_registers_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.RetNil]), function(3, 2, [Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 1, at: None, problem: Problem.TooManyParams(3) });
+}
+
+@test
+fun a_word_that_isnt_an_instruction_is_refused() {
+    let p = with_functions([Function { params: 0, registers: 1, code: [0x00000014, 0] }]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: Some(1),
+        problem: Problem.BadWord(DecodeError.UnknownOpcode(0)),
+    });
+}
+
+@test
+fun a_register_outside_the_window_is_refused() {
+    let p = with_functions([function(0, 2, [Instr.Add(0, 1, 2), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: Some(0),
+        problem: Problem.RegisterOutside(2),
+    });
+}
+
+@test
+fun a_constant_that_doesnt_exist_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.LoadK(0, 0), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoConstant(0) });
+}
+
+@test
+fun jumps_may_land_on_the_first_and_last_instruction() {
+    // Instruction 1 jumps back to 0; instruction 0 jumps forward to 2, the last.
+    let p = with_functions([function(0, 1, [Instr.JmpF(0, 1), Instr.Jmp(-2), Instr.RetNil])]);
+    assert(load.load(p).is_ok());
+}
+
+@test
+fun a_jump_before_the_first_instruction_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.RetNil, Instr.Jmp(-3)])]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: Some(1),
+        problem: Problem.JumpOutside(-1),
+    });
+}
+
+@test
+fun a_jump_past_the_last_instruction_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.JmpF(0, 1), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.JumpOutside(2) });
+}
+
+@test
+fun a_call_to_a_function_that_doesnt_exist_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.Call(0, 5), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoFunction(5) });
+}
+
+@test
+fun a_call_needs_its_arguments_inside_the_window() {
+    let two = function(2, 2, [Instr.RetNil]);
+    // Arguments in r1 and r2 of a 3-register caller: they fit.
+    assert(
+        load.load(with_functions([function(0, 3, [Instr.Call(1, 1), Instr.RetNil]), two])).is_ok(),
+    );
+    // In a 2-register caller, r2 is outside.
+    let p = with_functions([function(0, 2, [Instr.Call(1, 1), Instr.RetNil]), two]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: Some(0),
+        problem: Problem.ArgumentsOutside(1, 2),
+    });
+}
+
+@test
+fun a_call_with_no_arguments_needs_only_its_result_register() {
+    let none = function(0, 1, [Instr.RetNil]);
+    assert(
+        load.load(with_functions([function(0, 1, [Instr.Call(0, 1), Instr.RetNil]), none])).is_ok(),
+    );
+}
+
+@test
+fun a_function_that_can_run_off_its_end_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.LoadNil(0), Instr.Print(0)])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: None, problem: Problem.FallsOffEnd });
+}
+
+@test
+fun a_function_with_no_code_is_refused() {
+    let p = with_functions([function(0, 1, [])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: None, problem: Problem.FallsOffEnd });
+}
+
+@test
+fun a_conditional_jump_last_can_fall_off_the_end() {
+    let p = with_functions([function(0, 1, [Instr.RetNil, Instr.JmpF(0, -2)])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: None, problem: Problem.FallsOffEnd });
+}
+
+@test
+fun the_first_problem_is_the_one_reported() {
+    // Instruction 0 names a missing constant, instruction 1 a register outside.
+    let p = with_functions([function(0, 1, [Instr.LoadK(0, 9), Instr.LoadNil(4), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoConstant(9) });
+}
+
+@test
+fun load_errors_read_as_a_sentence() {
+    let inside = LoadError { function: 1, at: Some(3), problem: Problem.RegisterOutside(7) };
+    assert_eq(
+        "{inside}",
+        "function 1, instruction 3: register r7 is outside the function's registers",
+    );
+    let whole = LoadError { function: 0, at: None, problem: Problem.FallsOffEnd };
+    assert("{whole}".starts_with("function 0: "));
+}
+
+@test
+fun values_print_as_print_will_write_them() {
+    assert_eq("{Value.Int(5)}", "5");
+    assert_eq("{Value.Int(-3)}", "-3");
+    assert_eq("{Value.Bool(true)}", "true");
+    assert_eq("{Value.Bool(false)}", "false");
+    assert_eq("{Value.Nil}", "nil");
+}
+
+@test
+fun a_program_holds_its_sections() {
+    let f = Function { params: 1, registers: 2, code: [0x00000113] };
+    let p = Program { constants: [Value.Int(5)], functions: [f], entry: 0 };
+    assert_eq(p.functions[0].registers, 2);
+    assert_eq(p.constants[0], Value.Int(5));
+}
