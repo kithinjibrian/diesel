@@ -1,0 +1,284 @@
+/**
+ * Turns instructions into the 32-bit words a program stores, and words
+ * back into instructions.
+ *
+ * Doesn't check that an instruction makes sense in its program, such as
+ * a register inside its function's window: that's the load-time check.
+ */
+
+/** The farthest a `JMP` reaches forwards: its distance has 24 signed bits. */
+const SJ_MAX: i32 = 8_388_607;
+/** The farthest a `JMP` reaches backwards. */
+const SJ_MIN: i32 = -8_388_608;
+
+const OP_MOVE: u8 = 1;
+const OP_LOADK: u8 = 2;
+const OP_LOADNIL: u8 = 3;
+const OP_LOADBOOL: u8 = 4;
+const OP_ADD: u8 = 5;
+const OP_SUB: u8 = 6;
+const OP_MUL: u8 = 7;
+const OP_DIV: u8 = 8;
+const OP_MOD: u8 = 9;
+const OP_NEG: u8 = 10;
+const OP_EQ: u8 = 11;
+const OP_LT: u8 = 12;
+const OP_LE: u8 = 13;
+const OP_NOT: u8 = 14;
+const OP_JMP: u8 = 15;
+const OP_JMPF: u8 = 16;
+const OP_PRINT: u8 = 17;
+const OP_CALL: u8 = 18;
+const OP_RET: u8 = 19;
+const OP_RETNIL: u8 = 20;
+
+/** One instruction, decoded: what it does and the operands it names. */
+public enum Instr {
+    /** `rA = rB` */
+    Move(u8, u8),
+    /** `rA = constant Bx` */
+    LoadK(u8, u16),
+    /** `rA = nil` */
+    LoadNil(u8),
+    /** `rA = true` or `rA = false` */
+    LoadBool(u8, bool),
+    /** `rA = rB + rC` */
+    Add(u8, u8, u8),
+    /** `rA = rB - rC` */
+    Sub(u8, u8, u8),
+    /** `rA = rB * rC` */
+    Mul(u8, u8, u8),
+    /** `rA = rB / rC`, rounded toward zero */
+    Div(u8, u8, u8),
+    /** `rA = rB % rC`, with the sign of `rB` */
+    Mod(u8, u8, u8),
+    /** `rA = -rB` */
+    Neg(u8, u8),
+    /** `rA = rB == rC`; values of different kinds are not equal */
+    Eq(u8, u8, u8),
+    /** `rA = rB < rC` */
+    Lt(u8, u8, u8),
+    /** `rA = rB <= rC` */
+    Le(u8, u8, u8),
+    /** `rA = true` when `rB` is `false` or `nil`, else `false` */
+    Not(u8, u8),
+    /** Moves `ip` by the distance, counted from the next instruction. */
+    Jmp(i32),
+    /** Moves `ip` by the distance when `rA` is `false` or `nil`. */
+    JmpF(u8, i16),
+    /** Adds the text of `rA` to the VM's output as a line. */
+    Print(u8),
+    /** Calls function `Bx` with the arguments in `rA` onwards; the result lands in `rA`. */
+    Call(u8, u16),
+    /** Returns the value of `rA` to the caller. */
+    Ret(u8),
+    /** Returns `nil` to the caller. */
+    RetNil,
+} with Eq
+
+/** Why an instruction can't be turned into a word. */
+public enum EncodeError {
+    /** A `JMP` distance that doesn't fit in 24 signed bits. */
+    JumpTooFar(i32),
+} with Eq
+
+impl Display for EncodeError {
+    fun show(self): string = match self {
+        .JumpTooFar(d) => "a jump of {d} instructions is too far: JMP reaches 8388607 either way",
+    };
+}
+
+/** Why a word isn't an instruction. */
+public enum DecodeError {
+    /** The opcode is 0 or names no instruction. */
+    UnknownOpcode(u8),
+    /** A field the instruction doesn't use isn't zero; holds the opcode. */
+    UnusedField(u8),
+    /** `LOADBOOL`'s value is neither 0 nor 1; holds the value. */
+    BadBool(u8),
+} with Eq
+
+impl Display for DecodeError {
+    fun show(self): string = match self {
+        .UnknownOpcode(op) => "opcode {op} names no instruction",
+        .UnusedField(op) => "an instruction with opcode {op} has a non-zero field it doesn't use",
+        .BadBool(v) => "LOADBOOL's value is {v}, but it must be 0 or 1",
+    };
+}
+
+/** Lays out an instruction of the ABC format: three 8-bit fields above the opcode. */
+private fun abc(
+    op: u8,
+    a: u8,
+    b: u8,
+    c: u8,
+): u32 = op as u32 | (a as u32) << 8 | (b as u32) << 16 | (c as u32) << 24;
+
+/**
+ * Lays out an instruction of the AsBx format: a register, and a signed
+ * 16-bit distance above it.
+ */
+private fun asbx(op: u8, a: u8, sbx: i16): u32 {
+    // Keeping the same 16 bits and reading them as unsigned is two's
+    // complement: -4 becomes 0xFFFC. `as` would refuse a negative number.
+    let bits = sbx.truncate<u16>() as u32;
+    op as u32 | (a as u32) << 8 | bits << 16
+}
+
+/** Lays out an instruction of the ABx format: a register, and an unsigned 16-bit number above it. */
+private fun abx(op: u8, a: u8, bx: u16): u32 = op as u32 | (a as u32) << 8 | (bx as u32) << 16;
+
+/**
+ * Lays out an instruction of the sJ format: a signed 24-bit distance
+ * above the opcode.
+ *
+ * Errors: `JumpTooFar` when the distance doesn't fit in 24 signed bits.
+ */
+private fun sj(op: u8, d: i32): Result<u32, EncodeError> {
+    if d < SJ_MIN || d > SJ_MAX {
+        return Err(EncodeError.JumpTooFar(d));
+    }
+
+    // Two's complement in 32 bits, then only the low 24 are kept: the
+    // range check above makes sure nothing else in them matters.
+    let bits = d.truncate<u32>() & 0xFF_FF_FF;
+
+    Ok(op as u32 | bits << 8)
+}
+
+/** Returns the opcode: bits 0 to 7. */
+private fun op_of(w: u32): u8 = w.truncate<u8>();
+
+/** Returns field A: bits 8 to 15. */
+private fun a_of(w: u32): u8 = (w >> 8).truncate<u8>();
+
+/** Returns field B: bits 16 to 23. */
+private fun b_of(w: u32): u8 = (w >> 16).truncate<u8>();
+
+/** Returns field C: bits 24 to 31. */
+private fun c_of(w: u32): u8 = (w >> 24).truncate<u8>();
+
+/** Returns field Bx: bits 16 to 31, unsigned. */
+private fun bx_of(w: u32): u16 = (w >> 16).truncate<u16>();
+
+/** Returns field sBx: bits 16 to 31, read as a signed number. */
+private fun sbx_of(w: u32): i16 = bx_of(w).truncate<i16>();
+
+/** Returns field sJ: bits 8 to 31, read as a signed number. */
+private fun sj_of(w: u32): i32 {
+    // sJ is the topmost field, so the word's sign bit is the field's: reading
+    // the word as signed and shifting right fills the top with copies of it.
+    w.truncate<i32>() >> 8
+}
+
+/** Returns `UnusedField` unless a field the instruction doesn't use is zero. */
+private fun unused(op: u8, field: u8): Result<(), DecodeError> = if field == 0 {
+    Ok(())
+} else {
+    Err(DecodeError.UnusedField(op))
+};
+
+/** Returns `LOADBOOL`'s value: 0 is `false` and 1 is `true`. */
+private fun boolean(b: u8): Result<bool, DecodeError> {
+    if b == 0 {
+        return Ok(false);
+    }
+    if b == 1 {
+        return Ok(true);
+    }
+    Err(DecodeError.BadBool(b))
+}
+
+/**
+ * Returns the word for an instruction, with every field it doesn't use
+ * set to zero.
+ *
+ * Errors: `JumpTooFar` when a `JMP` distance doesn't fit in 24 signed bits.
+ */
+public fun encode(i: Instr): Result<u32, EncodeError> = match i {
+    .Move(a, b) => Ok(abc(OP_MOVE, a, b, 0)),
+    .LoadK(a, k) => Ok(abx(OP_LOADK, a, k)),
+    .LoadNil(a) => Ok(abc(OP_LOADNIL, a, 0, 0)),
+    .LoadBool(a, v) => Ok(abc(OP_LOADBOOL, a, if v { 1 } else { 0 }, 0)),
+    .Add(a, b, c) => Ok(abc(OP_ADD, a, b, c)),
+    .Sub(a, b, c) => Ok(abc(OP_SUB, a, b, c)),
+    .Mul(a, b, c) => Ok(abc(OP_MUL, a, b, c)),
+    .Div(a, b, c) => Ok(abc(OP_DIV, a, b, c)),
+    .Mod(a, b, c) => Ok(abc(OP_MOD, a, b, c)),
+    .Neg(a, b) => Ok(abc(OP_NEG, a, b, 0)),
+    .Eq(a, b, c) => Ok(abc(OP_EQ, a, b, c)),
+    .Lt(a, b, c) => Ok(abc(OP_LT, a, b, c)),
+    .Le(a, b, c) => Ok(abc(OP_LE, a, b, c)),
+    .Not(a, b) => Ok(abc(OP_NOT, a, b, 0)),
+    .Jmp(d) => sj(OP_JMP, d),
+    .JmpF(a, d) => Ok(asbx(OP_JMPF, a, d)),
+    .Print(a) => Ok(abc(OP_PRINT, a, 0, 0)),
+    .Call(a, f) => Ok(abx(OP_CALL, a, f)),
+    .Ret(a) => Ok(abc(OP_RET, a, 0, 0)),
+    .RetNil => Ok(abc(OP_RETNIL, 0, 0, 0)),
+};
+
+/**
+ * Returns the instruction a word holds.
+ *
+ * Errors: `UnknownOpcode` when the opcode is 0 or names no instruction;
+ * `UnusedField` when a field the instruction doesn't use isn't zero;
+ * `BadBool` when `LOADBOOL`'s value is neither 0 nor 1.
+ */
+public fun decode(w: u32): Result<Instr, DecodeError> {
+    let a = a_of(w);
+    let b = b_of(w);
+    let c = c_of(w);
+    match op_of(w) {
+        op if op == OP_MOVE => {
+            unused(op, c)?;
+            Ok(Instr.Move(a, b))
+        }
+        op if op == OP_LOADK => Ok(Instr.LoadK(a, bx_of(w))),
+        op if op == OP_LOADNIL => {
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(Instr.LoadNil(a))
+        }
+        op if op == OP_LOADBOOL => {
+            unused(op, c)?;
+            Ok(Instr.LoadBool(a, boolean(b)?))
+        }
+        op if op == OP_ADD => Ok(Instr.Add(a, b, c)),
+        op if op == OP_SUB => Ok(Instr.Sub(a, b, c)),
+        op if op == OP_MUL => Ok(Instr.Mul(a, b, c)),
+        op if op == OP_DIV => Ok(Instr.Div(a, b, c)),
+        op if op == OP_MOD => Ok(Instr.Mod(a, b, c)),
+        op if op == OP_NEG => {
+            unused(op, c)?;
+            Ok(Instr.Neg(a, b))
+        }
+        op if op == OP_EQ => Ok(Instr.Eq(a, b, c)),
+        op if op == OP_LT => Ok(Instr.Lt(a, b, c)),
+        op if op == OP_LE => Ok(Instr.Le(a, b, c)),
+        op if op == OP_NOT => {
+            unused(op, c)?;
+            Ok(Instr.Not(a, b))
+        }
+        op if op == OP_JMP => Ok(Instr.Jmp(sj_of(w))),
+        op if op == OP_JMPF => Ok(Instr.JmpF(a, sbx_of(w))),
+        op if op == OP_PRINT => {
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(Instr.Print(a))
+        }
+        op if op == OP_CALL => Ok(Instr.Call(a, bx_of(w))),
+        op if op == OP_RET => {
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(Instr.Ret(a))
+        }
+        op if op == OP_RETNIL => {
+            unused(op, a)?;
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(Instr.RetNil)
+        }
+        op => Err(DecodeError.UnknownOpcode(op)),
+    }
+}

@@ -1,7 +1,0 @@
-// Tests for diesel. Run them with `lughac test`.
-import diesel;
-
-@test
-fun greets() {
-    assert_eq(diesel.greet("world"), "Hello, world, from diesel!");
-}
