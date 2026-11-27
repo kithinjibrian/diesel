@@ -1,4 +1,4 @@
-import diesel.host { Step, Waiting, Refusal };
+import diesel.host { Step, Waiting, Refusal, Check };
 import diesel.journal { JournalError };
 import diesel.runner { Outcome, Failure };
 import diesel.snapshot { RestoreError };
@@ -120,13 +120,45 @@ fun an_irreversible_effect_recorded_without_an_answer_is_in_doubt() {
 }
 
 @test
-fun a_saved_run_of_another_program_is_refused() {
+fun a_run_whose_past_doesnt_fit_a_changed_program_is_refused() {
     let first = waiting(host.start(refund_dasm(), "refund"));
-    let other = refund_with("500", false);
-    assert_eq(
-        answered(other, first, 0, yes()),
-        Step.Refused(Refusal.Restoring(RestoreError.OtherProgram)),
-    );
+    // The new program asks approval of 500 where the run recorded 400.
+    match answered(refund_with("500", false), first, 0, yes()) {
+        .Refused(.Diverged(d)) => {
+            assert_eq(d.seq, 0);
+            assert_eq(
+                "{Refusal.Diverged(d)}".starts_with(
+                    "this run doesn't fit the new program at effect 0",
+                ),
+                true,
+            );
+        }
+        other => panic("expected a divergence, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_run_that_fits_a_changed_program_moves_to_it() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    // Version 2 emails after the refund: the run's past fits it.
+    let v2 = refund_with("400", true);
+    assert_eq(host.check(v2, second.journal), Check.Fits(1));
+    let third = waiting(answered(v2, second, 1, yes()));
+    assert_eq(third.printed, ["true"]);
+    assert_eq(third.intent.effect, "email");
+    assert_eq(third.intent.key, "refund#2");
+    let last = ended(answered(v2, third, 2, yes()));
+    assert_eq(last.result, Ok(Value.Nil));
+}
+
+@test
+fun check_names_where_a_run_diverges() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    match host.check(refund_with("500", false), first.journal) {
+        .Diverges(d) => assert_eq(d.seq, 0),
+        other => panic("expected a divergence, got {other.debug()}"),
+    }
 }
 
 @test

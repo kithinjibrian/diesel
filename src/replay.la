@@ -1,0 +1,108 @@
+/**
+ * Replays a run's journal against a program, usually a changed one: runs
+ * it from the start, answering each effect from the journal, and either
+ * moves the run to it or says where the program and the run's past
+ * disagree.
+ *
+ * Needs only the program and the journal: the journal is the truth, and
+ * a saved run is a cache of the program it was saved from. Replaying is
+ * safe because the VM is deterministic and every outside answer comes
+ * from the journal.
+ */
+
+import journal { Journal, Entry, EntryState };
+import load { Loaded };
+import stops { Stop, RunError, Request };
+import value { Value };
+import vm { Vm };
+
+/** Where a program and a run's past disagree. */
+public struct Divergence {
+    /** The place among the run's effects. */
+    public seq: i64,
+    /** What the journal recorded there, if it holds that place. */
+    public recorded: Option<Entry>,
+    /** What the program asked there, if it asked anything. */
+    public asked: Option<Request>,
+    /** The fault the program stopped at, if it faulted. */
+    public fault: Option<RunError>,
+} with Eq
+
+impl Display for Divergence {
+    fun show(self): string {
+        let at = "at effect {self.seq}";
+        match (self.recorded, self.asked, self.fault) {
+            (_, _, .Some(f)) => "{at}: the new program stops at a fault: {f}",
+            (.Some(e), .Some(r), _) => "{at}: the run recorded {entry_call(e)}, the new program asks {request_call(r)}",
+            (.Some(e), .None, _) => "{at}: the run recorded {entry_call(e)}, but the new program ends before asking it",
+            (.None, .Some(r), _) => "{at}: the new program asks {request_call(r)} past an effect the run never had answered",
+            (.None, .None, _) => "{at}: the new program and the run's past disagree",
+        }
+    }
+}
+
+/** What replaying gives. */
+public enum Replayed {
+    /**
+     * The run moved to the program: a VM at the same point in the
+     * history, waiting at the effect the old run waited at or at a new
+     * one, or ended. Its registers come from the program's own code.
+     */
+    Moved(Vm),
+    /** The program would have done something the run didn't. */
+    Diverged(Divergence),
+}
+
+/** Replays the journal `j` against `program`. */
+public fun replay(program: Loaded, j: Journal): Replayed {
+    let mut m = Vm.new(program);
+    let mut s = m.run();
+    loop {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            .Ok(.Done(_)) => {
+                // Ending is fine only when the run's whole past was replayed.
+                if m.asked() == j.entries.len {
+                    return Replayed.Moved(m);
+                }
+                return diverged(m.asked(), j, None, None);
+            }
+            .Err(e) => {
+                return diverged(m.asked(), j, None, Some(e));
+            }
+        };
+        if r.seq >= j.entries.len {
+            // Past the run's history: every earlier effect was answered, or
+            // replay would have stopped at it.
+            return Replayed.Moved(m);
+        }
+        let e = j.entries[r.seq];
+        if e.effect != r.name || e.args != r.args {
+            return diverged(r.seq, j, Some(r), None);
+        }
+        match e.state {
+            .Done(v) => {
+                s = m.resume(v);
+            }
+            // The old run waited here: so does the moved one.
+            .Pending => {
+                return Replayed.Moved(m);
+            }
+        }
+    }
+}
+
+/** A divergence at `seq`, with what the journal holds there. */
+fun diverged(seq: i64, j: Journal, asked: Option<Request>, fault: Option<RunError>): Replayed {
+    let recorded = if seq >= 0 && seq < j.entries.len { Some(j.entries[seq]) } else { None };
+    Replayed.Diverged(Divergence { seq: seq, recorded: recorded, asked: asked, fault: fault })
+}
+
+fun entry_call(e: Entry): string = call(e.effect, e.args);
+
+fun request_call(r: Request): string = call(r.name, r.args);
+
+/** Returns an effect as `name(arg, arg)`. */
+fun call(name: string, args: Value[]): string = "{name}(" + args.map(fun(v) = "{v}").join(
+    ", ",
+) + ")";

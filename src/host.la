@@ -12,6 +12,7 @@
  */
 
 import journal { Journal, Begin, Intent, EntryState, JournalError, JournalRestoreError };
+import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot { RestoreError };
 import stops { Stop, RunError };
@@ -49,6 +50,8 @@ public enum Refusal {
     Journal(JournalError),
     /** The program didn't assemble or load. */
     Failed(Failure),
+    /** The saved run belongs to an older program, and its past doesn't fit this one. */
+    Diverged(Divergence),
 } with Eq
 
 impl Display for Refusal {
@@ -59,6 +62,7 @@ impl Display for Refusal {
         .JournalRestoring(e) => "{e}",
         .Journal(e) => "{e}",
         .Failed(f) => "{f}",
+        .Diverged(d) => "this run doesn't fit the new program {d}",
     };
 }
 
@@ -107,18 +111,29 @@ public fun answer(
             return Step.Refused(Refusal.Failed(f));
         }
     };
-    let mut machine = match snapshot.restore(loaded, saved_run) {
-        .Ok(m) => m,
-        .Err(e) => {
-            return Step.Refused(Refusal.Restoring(e));
-        }
-    };
     let mut log = match journal.restore(saved_journal) {
         .Ok(j) => j,
         .Err(e) => {
             return Step.Refused(Refusal.JournalRestoring(e));
         }
     };
+    let mut machine = match snapshot.restore(loaded, saved_run) {
+        .Ok(m) => m,
+        // The program changed since the run was saved: move the run to it by
+        // replaying its journal, if its past fits.
+        .Err(.OtherProgram) => match replay.replay(loaded, log) {
+            .Moved(m) => m,
+            .Diverged(d) => {
+                return Step.Refused(Refusal.Diverged(d));
+            }
+        },
+        .Err(e) => {
+            return Step.Refused(Refusal.Restoring(e));
+        }
+    };
+    if machine.is_finished() {
+        return Step.Refused(Refusal.NotWaiting(seq, -1));
+    }
     let already = machine.output().len;
     let mut stop: Result<Stop, RunError> = match machine.request() {
         .Some(r) => Ok(Stop.Yield(r)),
@@ -224,4 +239,40 @@ fun since(m: Vm, already: i64): string[] {
         out.push(all[i]);
     }
     out
+}
+
+/** Whether a run's past fits a program. */
+public enum Check {
+    /** It does: the run moves to the program, waiting at this effect, or at -1 when it ends. */
+    Fits(i64),
+    /** It doesn't, here. */
+    Diverges(Divergence),
+    /** The program or the journal couldn't be read. */
+    Refused(Refusal),
+} with Eq
+
+/**
+ * Says whether a run, by its saved journal, fits a program: whether
+ * answering it with that program would move it there.
+ */
+public fun check(text: string, saved_journal: u8[]): Check {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Check.Refused(Refusal.Failed(f));
+        }
+    };
+    let log = match journal.restore(saved_journal) {
+        .Ok(j) => j,
+        .Err(e) => {
+            return Check.Refused(Refusal.JournalRestoring(e));
+        }
+    };
+    match replay.replay(loaded, log) {
+        .Moved(m) => Check.Fits(match m.request() {
+            .Some(r) => r.seq,
+            .None => -1,
+        }),
+        .Diverged(d) => Check.Diverges(d),
+    }
 }

@@ -1,0 +1,181 @@
+import diesel.assembler;
+import diesel.journal { Journal, Begin, EntryState };
+import diesel.snapshot;
+import diesel.load { Loaded };
+import diesel.replay { Replayed, Divergence };
+import diesel.stops { Stop, Fault };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// A refund program, with parts a test can change: the amount it approves,
+// the amount it refunds, and what comes before and after.
+fun refund_text(before: string[], refund: string, after: string[]): string {
+    let mut lines = [
+        ".effect approve 1 change",
+        ".effect refund 2 change identity 0",
+        ".effect email 1 irreversible",
+        ".effect check 1 read",
+        ".function main 0 3",
+    ];
+    for l of before {
+        lines.push(l);
+    }
+    for l of [
+        "    LOADK  r0, 400",
+        "    EFFECT r0, approve",
+        "    JMPF   r0, done",
+        "    LOADK  r1, 8812",
+        "    LOADK  r2, " + refund,
+        "    EFFECT r1, refund",
+    ] {
+        lines.push(l);
+    }
+    for l of after {
+        lines.push(l);
+    }
+    lines.push("done:");
+    lines.push("    RETNIL");
+    lines.join("\n")
+}
+
+fun original(): string = refund_text([], "400", []);
+
+fun loaded(text: string): Loaded = load.load(assembler.assemble(text).unwrap()).unwrap();
+
+/**
+ * Runs `text` with a journal, answering `answers.len` effects with those
+ * values, and returns the run and its journal, the run waiting at the next
+ * effect, which is recorded but not answered.
+ */
+fun paused(text: string, answers: Value[]): (Vm, Journal) {
+    let mut m = Vm.new(loaded(text));
+    let mut j = Journal.new("refund");
+    let mut s = m.run();
+    for a of answers {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            other => panic("expected an effect, got {other.debug()}"),
+        };
+        match j.begin(r).unwrap() {
+            .Perform(i) => j.finish(i.seq, a).unwrap(),
+            other => panic("expected Perform, got {other.debug()}"),
+        }
+        s = m.resume(a);
+    }
+    match s {
+        .Ok(.Yield(r)) => {
+            let _ = j.begin(r).unwrap();
+        }
+        _ => {}
+    }
+    (m, j)
+}
+
+fun moved(r: Replayed): Vm = match r {
+    .Moved(m) => m,
+    .Diverged(d) => panic("expected the run to move, but {d}"),
+};
+
+fun divergence(r: Replayed): Divergence = match r {
+    .Diverged(d) => d,
+    .Moved(_) => panic("expected a divergence, but the run moved"),
+};
+
+fun yes(): Value = Value.Bool(true);
+
+@test
+fun replaying_a_runs_own_program_gives_back_the_same_run() {
+    let (m, j) = paused(original(), [yes()]);
+    let again = moved(replay.replay(loaded(original()), j));
+    assert_eq(snapshot.save(again), snapshot.save(m));
+}
+
+@test
+fun code_changed_after_the_runs_point_moves_it() {
+    let (_, j) = paused(original(), [yes()]);
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    EFFECT r1, email"]);
+    let m = moved(replay.replay(loaded(changed), j));
+    assert_eq(m.request().unwrap().name, "refund");
+    assert_eq(m.request().unwrap().seq, 1);
+}
+
+@test
+fun an_argument_changed_at_the_waiting_effect_diverges() {
+    let (_, j) = paused(original(), [yes()]);
+    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), j));
+    assert_eq(d.seq, 1);
+    assert_eq(d.recorded.unwrap().args, [Value.Int(8812), Value.Int(400)]);
+    assert_eq(d.asked.unwrap().args, [Value.Int(8812), Value.Int(40)]);
+    assert_eq(
+        "{d}",
+        "at effect 1: the run recorded refund(8812, 400), the new program asks refund(8812, 40)",
+    );
+}
+
+@test
+fun an_argument_changed_at_an_answered_effect_diverges() {
+    let (_, j) = paused(original(), [yes(), yes()]);
+    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), j));
+    assert_eq(d.seq, 1);
+    assert_eq(j.entries[1].state, EntryState.Done(yes()));
+}
+
+@test
+fun an_effect_inserted_before_the_runs_point_diverges() {
+    let (_, j) = paused(original(), [yes()]);
+    let inserted = refund_text(["    LOADK  r0, 1", "    EFFECT r0, check"], "400", []);
+    let d = divergence(replay.replay(loaded(inserted), j));
+    assert_eq(d.seq, 0);
+    assert_eq(d.asked.unwrap().name, "check");
+    assert_eq(d.recorded.unwrap().effect, "approve");
+}
+
+@test
+fun an_effect_removed_diverges() {
+    let (_, j) = paused(original(), [yes(), yes()]);
+    // No refund at all: the program ends where the run recorded a refund.
+    let removed = [
+        ".effect approve 1 change",
+        ".effect refund 2 change identity 0",
+        ".function main 0 1",
+        "    LOADK  r0, 400",
+        "    EFFECT r0, approve",
+        "    RETNIL",
+    ].join("\n");
+    let d = divergence(replay.replay(loaded(removed), j));
+    assert_eq(d.seq, 1);
+    assert(d.asked.is_none());
+    assert_eq(
+        "{d}",
+        "at effect 1: the run recorded refund(8812, 400), but the new program ends before asking it",
+    );
+}
+
+@test
+fun new_code_that_faults_during_replay_diverges() {
+    let (_, j) = paused(original(), [yes()]);
+    let faulty = refund_text(["    LOADBOOL r0, true", "    ADD r0, r0, r0"], "400", []);
+    let d = divergence(replay.replay(loaded(faulty), j));
+    assert_eq(d.seq, 0);
+    assert_eq(d.fault.unwrap().fault, Fault.NotAnInt("ADD", 0, Value.Bool(true)));
+}
+
+@test
+fun a_journal_ending_in_an_answered_effect_moves_to_the_next_new_one() {
+    let (_, j) = paused(original(), [yes()]);
+    // Answer the refund, as a host would, before the run asked anything else.
+    let mut answered = j;
+    answered.finish(1, yes()).unwrap();
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    EFFECT r1, email"]);
+    let m = moved(replay.replay(loaded(changed), answered));
+    assert_eq(m.request().unwrap().name, "email");
+    assert_eq(m.request().unwrap().seq, 2);
+}
+
+@test
+fun a_program_that_ends_with_history_left_diverges() {
+    let (_, j) = paused(original(), [yes()]);
+    let ends = ".effect approve 1 change\n.function main 0 1\n    RETNIL";
+    let d = divergence(replay.replay(loaded(ends), j));
+    assert_eq(d.seq, 0);
+}

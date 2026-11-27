@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## Replay moves a paused run to changed code, or says where they disagree
+
+- `replay.replay(program, journal)` runs a program from its start, answering each effect from the
+  run's journal. If every effect it asks matches what the run recorded, the run moves to the
+  program, its state computed by the new code; otherwise it names the effect where they disagree:
+  `at effect 1: the run recorded refund(8812, 400), the new program asks refund(8812, 40)`.
+- `lughac run examples/host.la -- check PROGRAM RUN` says whether a run fits a new version, and
+  `answer` with a changed program moves a run that fits and refuses one that doesn't.
+- Examples: `refund_then_email.dasm` (adds an email after the refund: runs fit it) and
+  `refund_forty.dasm` (refunds 40: a run that recorded 400 doesn't).
+- Replaying a run's own program gives back the same run, byte for byte.
+
 ## The example host keeps a journal, and an answer names its effect
 
 - `lughac run examples/host.la -- start PROGRAM RUN` and `answer PROGRAM RUN SEQ VALUE` keep

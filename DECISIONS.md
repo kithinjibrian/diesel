@@ -676,3 +676,27 @@ rule caught a journal from another run paired with a run file, which the earlier
 
 **Rules out, for now:** locks between two hosts answering at once, atomic file writes, and the
 journal naming the program or run it belongs to.
+
+### 23. A run moves to changed code by replaying its journal
+
+**Decision:** `replay.replay(program, journal)` runs the program from its start and, at each
+effect it asks, compares it with the journal's entry at that place. The same effect with the same
+arguments, answered, resumes with the recorded answer; the same, unanswered, or a new effect past
+the journal's end, stops there: the run has moved, and the VM is the new program's run at the same
+point. Anything else diverges, and the divergence names the place, what was recorded and what the
+program asked, or the fault it stopped at.
+
+A host restoring a saved run against a program whose fingerprint differs replays the journal
+instead of refusing: a run that fits moves and is answered as usual; one that diverges is refused
+and stays on its old program. A host can check whether a run fits a program without answering it.
+
+**Why:** It is the split the durability study arrived at: snapshots for crashes, replay for change.
+The journal is the truth, so replay needs nothing but the new program and the journal; the old
+saved run is a cache of the old program. Because the VM is deterministic and every outside answer
+comes from the journal, replaying a run's own program reproduces it exactly, and replaying a
+changed one recomputes the run's state with the new code, so a fitting run needs no hand-written
+state migration. A run that diverges has done, or was about to do, something the new code
+wouldn't: that is exactly the run a person must look at.
+
+**Rules out, for now:** declarations that a known difference in history is harmless, position
+maps, state migration by hand, and compensation for what a diverged run already did.
