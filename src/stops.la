@@ -82,6 +82,10 @@ public struct Request {
     public kind: EffectKind,
     /** For an irreversible effect, what happens when its reply is unknown. */
     public doubt: Doubt,
+    /** For a `read`, the seconds it may wait; 0 for no limit. */
+    public timeout: i64,
+    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
+    public keys: i64,
     /** The arguments, in order. */
     public args: Value[],
     /** The values of the arguments that identify this use, in declared order; empty when none do. */

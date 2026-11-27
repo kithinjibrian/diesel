@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## The journal knows the time: waits time out, and forgotten keys aren't sent again
+
+- The host's clock, in seconds since 1970, is passed to every journal call and recorded: each
+  entry keeps when it was first sent. Nothing in the VM reads a clock.
+- `timeout N UNIT` on a `read` effect makes it a wait that gives up: past its deadline it resumes
+  the program with `refused: timed out`, and an answer that comes later is taken as timed out,
+  the journal deciding which came first. `load` refuses a timeout on a write.
+- `keys N UNIT` on a `set` or `change` effect says how long the other side remembers its key: a
+  retry after that isn't sent but put in doubt, since the other side would take the key as new
+  and could pay twice. `load` refuses it on any other kind.
+- `lughac run examples/host.la -- tick PROGRAM RUN` lets time pass; `DIESEL_NOW` sets the time for
+  a demonstration. `examples/approval.dasm` waits three days for a manager.
+- The simulator has a clock and two-day outages, and its world forgets keys after their lifetime,
+  as Stripe does; a journal that resends a forgotten key is caught. Journals are format 4.
+
 ## An effect's reply is done, not done or unknown
 
 - A host tells the journal what the world replied: `Done(value)`, `NotDone(reason)` or `Unknown`.

@@ -56,9 +56,9 @@ fun paused(text: string, answers: Value[]): (Vm, Journal) {
             .Ok(.Yield(r)) => r,
             other => panic("expected an effect, got {other.debug()}"),
         };
-        match j.begin(r).unwrap() {
+        match j.begin(r, 0).unwrap() {
             .Perform(i) => {
-                let _ = j.finish(i.seq, Reply.Done(a)).unwrap();
+                let _ = j.finish(i.seq, Reply.Done(a), 0).unwrap();
             }
             other => panic("expected Perform, got {other.debug()}"),
         }
@@ -66,7 +66,7 @@ fun paused(text: string, answers: Value[]): (Vm, Journal) {
     }
     match s {
         .Ok(.Yield(r)) => {
-            let _ = j.begin(r).unwrap();
+            let _ = j.begin(r, 0).unwrap();
         }
         _ => {}
     }
@@ -169,7 +169,7 @@ fun a_journal_ending_in_an_answered_effect_moves_to_the_next_new_one() {
     let (_, j) = paused(original(), [yes()]);
     // Answer the refund, as a host would, before the run asked anything else.
     let mut answered = j;
-    let _ = answered.finish(1, Reply.Done(yes())).unwrap();
+    let _ = answered.finish(1, Reply.Done(yes()), 0).unwrap();
     let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    EFFECT r1, email"]);
     let m = moved(replay.replay(loaded(changed), answered));
     assert_eq(m.request().unwrap().name, "email");
@@ -188,7 +188,7 @@ fun a_program_that_ends_with_history_left_diverges() {
 fun a_run_whose_every_effect_was_answered_ends_on_replay() {
     let (_, j) = paused(original(), [yes()]);
     let mut done = j;
-    let _ = done.finish(1, Reply.Done(yes())).unwrap();
+    let _ = done.finish(1, Reply.Done(yes()), 0).unwrap();
     match replay.replay(loaded(original()), done) {
         .Ended(m, v) => {
             assert_eq(v, Value.Nil);

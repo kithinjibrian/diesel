@@ -72,6 +72,10 @@ public struct Effect {
     public identity: u16[],
     /** For an irreversible effect, what happens when its reply is unknown; `Ask` for any other. */
     public doubt: Doubt,
+    /** For a `read`, the seconds it may wait before it gives up; 0 for no limit. */
+    public timeout: i64,
+    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
+    public keys: i64,
 } with Eq
 
 /** A whole program: its sections. */

@@ -365,6 +365,8 @@ impl Vm {
             name: effect.name,
             kind: effect.kind,
             doubt: effect.doubt,
+            timeout: effect.timeout,
+            keys: effect.keys,
             args: args,
             identity: identity,
         }

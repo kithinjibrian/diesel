@@ -123,7 +123,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
             fell = here && point == Point.BeforeRecording;
         }
         if !fell {
-            let begun = log.begin(r).unwrap();
+            let begun = log.begin(r, 0).unwrap();
             disk.journal = log.save();
             match begun {
                 .Answered(v) => {
@@ -132,7 +132,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                 .InDoubt(e) => {
                     // The host's account of what happened: here, that it didn't.
                     doubts.push(e.effect);
-                    let _ = log.finish(r.seq, Reply.Done(answer)).unwrap();
+                    let _ = log.finish(r.seq, Reply.Done(answer), 0).unwrap();
                     disk.journal = log.save();
                 }
                 .Perform(i) => {
@@ -142,7 +142,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                         fell = here && point == Point.BeforeFinishing;
                     }
                     if !fell {
-                        let _ = log.finish(i.seq, Reply.Done(answer)).unwrap();
+                        let _ = log.finish(i.seq, Reply.Done(answer), 0).unwrap();
                         disk.journal = log.save();
                         fell = here && point == Point.BeforeResuming;
                     }

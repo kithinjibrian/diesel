@@ -345,6 +345,8 @@ fun an_effect_prints_by_name() {
                 params: 1,
                 kind: EffectKind.Change,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 identity: [],
             },
         ],

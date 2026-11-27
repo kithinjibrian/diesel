@@ -111,6 +111,10 @@ public enum Problem {
     ReadWithIdentity(string),
     /** A doubt policy on an effect that isn't irreversible, which is sent again instead; holds its name. */
     DoubtOnKeyed(string),
+    /** A timeout on an effect that isn't a read, which may have happened when it "times out"; holds its name. */
+    TimeoutOnWrite(string),
+    /** A key lifetime on an effect that isn't a `set` or `change`; holds its name. */
+    KeysOnUnkeyed(string),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -136,6 +140,8 @@ impl Display for Problem {
         .IdentityTwice(name, p) => "effect {name} names argument {p} twice in its identity",
         .ReadWithIdentity(name) => "effect {name} is a read, which needs no identity",
         .DoubtOnKeyed(name) => "effect {name} isn't irreversible, so it is sent again when in doubt and takes no doubt policy",
+        .TimeoutOnWrite(name) => "effect {name} isn't a read, so it can't time out: a write that times out may have happened",
+        .KeysOnUnkeyed(name) => "effect {name} isn't a set or a change, so it has no key to remember",
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -232,6 +238,12 @@ private fun check_identity(e: Effect): Result<(), Problem> {
     }
     if e.kind != EffectKind.Irreversible && e.doubt != Doubt.Ask {
         return Err(Problem.DoubtOnKeyed(e.name));
+    }
+    if e.kind != EffectKind.Read && e.timeout != 0 {
+        return Err(Problem.TimeoutOnWrite(e.name));
+    }
+    if e.kind != EffectKind.Set && e.kind != EffectKind.Change && e.keys != 0 {
+        return Err(Problem.KeysOnUnkeyed(e.name));
     }
     let mut named: Set<u16> = Set {};
     for p of e.identity {

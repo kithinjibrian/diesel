@@ -29,6 +29,8 @@ fun req(
     name: name,
     kind: kind,
     doubt: doubt,
+    timeout: 0,
+    keys: 0,
     args: args,
     identity: identity,
 };
@@ -59,34 +61,34 @@ fun performed(b: Begin): Intent = match b {
 @test
 fun a_done_reply_resumes_with_its_value() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)).unwrap());
-    assert_eq(j.finish(i.seq, Reply.Done(int(7))), Ok(After.Resume(int(7))));
+    let i = performed(j.begin(refund(0), 0).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Done(int(7)), 0), Ok(After.Resume(int(7))));
     assert_eq(j.entries[0].state, EntryState.Done(int(7)));
 }
 
 @test
 fun a_not_done_reply_resumes_with_a_refusal_and_is_never_sent_again() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)).unwrap());
+    let i = performed(j.begin(refund(0), 0).unwrap());
     let refusal = Value.Refused("card expired");
-    assert_eq(j.finish(i.seq, Reply.NotDone("card expired")), Ok(After.Resume(refusal)));
+    assert_eq(j.finish(i.seq, Reply.NotDone("card expired"), 0), Ok(After.Resume(refusal)));
     // After a crash, the same effect is answered from the journal: refused.
-    assert_eq(j.begin(refund(0)), Ok(Begin.Answered(refusal)));
+    assert_eq(j.begin(refund(0), 0), Ok(Begin.Answered(refusal)));
 }
 
 @test
 fun an_unknown_keyed_reply_is_sent_again_with_what_was_recorded() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)).unwrap());
-    assert_eq(j.finish(i.seq, Reply.Unknown), Ok(After.SendAgain(i)));
+    let i = performed(j.begin(refund(0), 0).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Unknown, 0), Ok(After.SendAgain(i)));
     assert_eq(j.entries[0].state, EntryState.Pending);
 }
 
 @test
 fun an_unknown_irreversible_reply_asks_a_person_by_default() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(email(0, Doubt.Ask)).unwrap());
-    match j.finish(i.seq, Reply.Unknown) {
+    let i = performed(j.begin(email(0, Doubt.Ask), 0).unwrap());
+    match j.finish(i.seq, Reply.Unknown, 0) {
         .Ok(.InDoubt(e)) => assert_eq(e.effect, "email"),
         other => panic("expected InDoubt, got {other.debug()}"),
     }
@@ -95,37 +97,37 @@ fun an_unknown_irreversible_reply_asks_a_person_by_default() {
 @test
 fun an_unknown_irreversible_reply_under_skip_is_taken_as_not_sent() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(email(0, Doubt.Skip)).unwrap());
+    let i = performed(j.begin(email(0, Doubt.Skip), 0).unwrap());
     let refusal = Value.Refused("in doubt");
-    assert_eq(j.finish(i.seq, Reply.Unknown), Ok(After.Resume(refusal)));
+    assert_eq(j.finish(i.seq, Reply.Unknown, 0), Ok(After.Resume(refusal)));
     assert_eq(j.entries[0].state, EntryState.Refused("in doubt"));
 }
 
 @test
 fun a_crash_with_a_skip_effect_pending_takes_it_as_not_sent() {
     let mut j = Journal.new("r");
-    let _ = j.begin(email(0, Doubt.Skip));
-    assert_eq(j.begin(email(0, Doubt.Skip)), Ok(Begin.Answered(Value.Refused("in doubt"))));
+    let _ = j.begin(email(0, Doubt.Skip), 0);
+    assert_eq(j.begin(email(0, Doubt.Skip), 0), Ok(Begin.Answered(Value.Refused("in doubt"))));
 }
 
 @test
 fun a_refused_identity_may_be_tried_again_with_a_new_key() {
     let mut j = Journal.new("r");
-    let first = performed(j.begin(refund(0)).unwrap());
+    let first = performed(j.begin(refund(0), 0).unwrap());
     assert_eq(first.key, "refund/8812");
-    let _ = j.finish(first.seq, Reply.NotDone("card expired"));
-    let second = performed(j.begin(refund(1)).unwrap());
+    let _ = j.finish(first.seq, Reply.NotDone("card expired"), 0);
+    let second = performed(j.begin(refund(1), 0).unwrap());
     assert_eq(second.key, "refund/8812~1");
-    let _ = j.finish(second.seq, Reply.Done(yes()));
+    let _ = j.finish(second.seq, Reply.Done(yes()), 0);
     // Once done, the identity is answered from the journal, as before.
-    assert_eq(j.begin(refund(2)), Ok(Begin.Answered(yes())));
+    assert_eq(j.begin(refund(2), 0), Ok(Begin.Answered(yes())));
 }
 
 @test
 fun refusals_survive_saving_the_journal() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(email(0, Doubt.Skip)).unwrap());
-    let _ = j.finish(i.seq, Reply.NotDone("bounced"));
+    let i = performed(j.begin(email(0, Doubt.Skip), 0).unwrap());
+    let _ = j.finish(i.seq, Reply.NotDone("bounced"), 0);
     assert_eq(journal.restore(j.save()), Ok(j));
 }
 

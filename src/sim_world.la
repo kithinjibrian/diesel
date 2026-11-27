@@ -13,6 +13,10 @@ import value { Value };
 
 /** The world: its reply to each key, how many times each was really done, and its kind and name. */
 struct World {
+    /** The world's clock, in seconds since 1970. */
+    now: i64,
+    /** When each key was first seen, to forget it after its effect's key lifetime. */
+    first_seen: Map<string, i64>,
     replies: Map<string, Reply>,
     done: Map<string, i64>,
     kinds: Map<string, EffectKind>,
@@ -27,13 +31,26 @@ struct World {
 fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     w.kinds[i.key] = i.kind;
     w.names[i.key] = i.effect;
-    if i.kind != EffectKind.Irreversible {
+    // A wait's answer comes an hour later.
+    if i.timeout > 0 {
+        w.now += 3_600;
+    }
+    // A key is remembered for its effect's lifetime, as the other side would; after
+    // that it is new, and the effect would be done again.
+    let remembered = match w.first_seen.get(i.key) {
+        .Some(t) => i.keys == 0 || w.now <= t + i.keys,
+        .None => false,
+    };
+    if i.kind != EffectKind.Irreversible && remembered {
         match w.replies.get(i.key) {
             .Some(r) => {
                 return r;
             }
             .None => {}
         }
+    }
+    if !remembered {
+        w.first_seen[i.key] = w.now;
     }
     if c.refuse.has(i.effect) {
         let r = Reply.NotDone("refused by the world");

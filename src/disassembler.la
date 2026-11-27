@@ -41,7 +41,9 @@ public fun disassemble(p: Program): Result<string, LoadError> {
         } else {
             " identity " + e.identity.map(fun(p) = "{p}").join(" ")
         };
-        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{identity}\n";
+        let timeout = if e.timeout > 0 { " timeout " + duration(e.timeout) } else { "" };
+        let keys = if e.keys > 0 { " keys " + duration(e.keys) } else { "" };
+        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{identity}\n";
     }
     if effects.len > 0 {
         text = text + "\n";
@@ -168,6 +170,17 @@ fun constant(v: Value): string = match v {
     }
     _ => "{v}",
 };
+
+/** Returns seconds in the largest unit that divides them: `3 days`, `90 minutes`. */
+fun duration(seconds: i64): string {
+    let units = [(86_400, "days"), (3_600, "hours"), (60, "minutes")];
+    for (size, name) of units {
+        if seconds % size == 0 {
+            return "{seconds / size} {name}";
+        }
+    }
+    "{seconds} seconds"
+}
 
 /** Returns a register as the text writes it. */
 fun reg(r: u8): string = "r{r}";

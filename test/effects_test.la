@@ -32,6 +32,8 @@ fun approve(): Effect = Effect {
     params: 1,
     kind: EffectKind.Change,
     doubt: Doubt.Ask,
+    timeout: 0,
+    keys: 0,
     identity: [],
 };
 
@@ -47,6 +49,8 @@ fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
         name: name,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         args: args,
         identity: [],
     }),
@@ -91,6 +95,8 @@ fun arguments_arrive_in_order_whatever_their_number() {
         params: 0,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let quote = Effect {
@@ -98,6 +104,8 @@ fun arguments_arrive_in_order_whatever_their_number() {
         params: 3,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let main = function(0, 4, [
@@ -239,6 +247,8 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         params: 0,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let stock = Effect {
@@ -246,6 +256,8 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         params: 0,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let record = Effect {
@@ -253,6 +265,8 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         params: 1,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let main = function(0, 3, [
@@ -276,6 +290,8 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
         params: 3,
         kind: EffectKind.Irreversible,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [2, 0],
     };
     let main = function(0, 3, [
@@ -295,6 +311,8 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
                 name: "email",
                 kind: EffectKind.Irreversible,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 args: [int(7), int(8), int(9)],
                 identity: [int(9), int(7)],
             }),

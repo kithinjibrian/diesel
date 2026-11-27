@@ -8,7 +8,7 @@
  */
 
 import std.crypto;
-import bytes { put_u16, put_len, put_value, put_text };
+import bytes { put_u16, put_len, put_i64, put_value, put_text };
 import program { Program, EffectKind, Doubt };
 
 /** Returns the program's fingerprint: 32 bytes. */
@@ -36,6 +36,8 @@ fun encoded(p: Program): u8[] {
         put_u16(mut out, e.params);
         out.push(kind_code(e.kind));
         out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
+        put_i64(mut out, e.timeout);
+        put_i64(mut out, e.keys);
         put_len(mut out, e.identity.len);
         for i of e.identity {
             put_u16(mut out, i);

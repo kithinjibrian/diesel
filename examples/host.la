@@ -8,6 +8,7 @@
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ refused REASON
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ unknown
  *     lughac run examples/host.la -- check PROGRAM RUN
+ *     lughac run examples/host.la -- tick PROGRAM RUN
  *
  * `start` runs the program until an effect waits, records it in the
  * journal and saves `RUN.journal`, then `RUN.run`, and exits. `answer`
@@ -15,7 +16,11 @@
  * nil, an integer or "text"); `refused` with a reason; or `unknown`, which
  * leaves a keyed effect waiting to be sent again with the same key and an
  * irreversible one to its doubt policy. It then carries on the same way; answering an effect twice is refused. When the
- * run ends, both files are removed. If PROGRAM has changed since the run
+ * run ends, both files are removed. `tick` lets time pass: a wait past
+ * its deadline times out and the run goes on.
+ *
+ * The time is the system clock's, in seconds since 1970, or the value of
+ * DIESEL_NOW when it is set, so a demonstration can skip days. If PROGRAM has changed since the run
  * was saved, `answer` moves the run to it by replaying its journal, and
  * refuses when the run's past doesn't fit; `check` says which, and
  * changes nothing.
@@ -31,14 +36,25 @@ import diesel.journal { Reply };
 import diesel.runner { Outcome };
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN";
 
-fun main(args: string[], console: Console, fs: Fs): i32 {
+fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
+    let now = match env.get("DIESEL_NOW") {
+        .Some(t) => match parse_i64(t) {
+            .Some(n) => n,
+            .None => {
+                console.eprintln("DIESEL_NOW must be seconds since 1970");
+                return 2;
+            }
+        },
+        .None => clock.now_ms() / 1000,
+    };
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
     let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
     let checking = args.len == 4 && args[1] == "check";
-    if !starting && !answering && !checking {
+    let ticking = args.len == 4 && args[1] == "tick";
+    if !starting && !answering && !checking && !ticking {
         console.eprintln(USAGE);
         return 2;
     }
@@ -56,7 +72,19 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
         return check(console, dir, text, run, journal_file);
     }
     let step = if starting {
-        host.start(text, run)
+        host.start(text, run, now)
+    } else if ticking {
+        let (saved_run, saved_journal) = match (
+            dir.read_bytes(run_file),
+            dir.read_bytes(journal_file),
+        ) {
+            (.Ok(r), .Ok(j)) => (r, j),
+            _ => {
+                console.eprintln("{run}: its run and journal files can't be read");
+                return 2;
+            }
+        };
+        host.tick(text, saved_run, saved_journal, now)
     } else {
         let reply = if args.len == 7 && args[5] == "refused" {
             Some(Reply.NotDone(args[6]))
@@ -90,7 +118,10 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
                 return 2;
             }
         };
-        host.answer(text, saved_run, saved_journal, seq, given)
+        if host.late(saved_journal, seq, now) {
+            console.println("effect {seq} came after its deadline; the run took it as timed out");
+        }
+        host.answer(text, saved_run, saved_journal, seq, given, now)
     };
     match step {
         .Waiting(w) => {
@@ -174,7 +205,11 @@ fun ended(
 fun waits(w: Waiting): string {
     let i = w.intent;
     let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
-    let doubt = if w.in_doubt { " (in doubt: it may have happened before a crash)" } else { "" };
+    let doubt = if w.in_doubt {
+        " (in doubt: it may have happened; check before answering)"
+    } else {
+        ""
+    };
     "effect {i.seq} waits: {call}, key {i.key}{doubt}"
 }
 

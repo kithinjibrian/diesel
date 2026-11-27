@@ -1,7 +1,8 @@
 /**
  * Reads a `.effect` line on its own: `.effect NAME PARAMS KIND`, then, in
- * any order, at most one each of `doubt ask` or `doubt skip`, and
- * `identity` with argument positions.
+ * any order, at most one each of `doubt ask` or `doubt skip`, `timeout N
+ * UNIT`, `keys N UNIT`, and `identity` with argument positions. `UNIT` is
+ * `seconds`, `minutes`, `hours` or `days`.
  *
  * Doesn't know about other effects or the program being read: the reader
  * checks for duplicates, and `load` checks that the positions and the
@@ -38,6 +39,8 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
     let kind = effect_kind(tokens[start + 3], line)?;
     let mut identity: Option<u16[]> = None;
     let mut doubt: Option<Doubt> = None;
+    let mut timeout: Option<i64> = None;
+    let mut keys: Option<i64> = None;
     let mut at = start + 4;
     while at < end {
         let t = tokens[at];
@@ -51,9 +54,23 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                 doubt = Some(doubt_at(tokens, at + 1, end, line)?);
                 at += 2;
             }
+            .Name(word) if word == "timeout" && timeout.is_none() => {
+                timeout = Some(duration_at(tokens, at + 1, end, line)?);
+                at += 3;
+            }
+            .Name(word) if word == "keys" && keys.is_none() => {
+                keys = Some(duration_at(tokens, at + 1, end, line)?);
+                at += 3;
+            }
             k => {
                 return Err(
-                    fail(t, AsmProblem.Expected("identity, doubt, or the end of the line", "{k}")),
+                    fail(
+                        t,
+                        AsmProblem.Expected(
+                            "identity, doubt, timeout, keys, or the end of the line",
+                            "{k}",
+                        ),
+                    ),
                 );
             }
         }
@@ -65,6 +82,8 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
         kind: kind,
         identity: identity.unwrap_or([]),
         doubt: doubt.unwrap_or(Doubt.Ask),
+        timeout: timeout.unwrap_or(0),
+        keys: keys.unwrap_or(0),
     };
     Ok((e, token))
 }
@@ -89,6 +108,44 @@ fun doubt_at(tokens: Token[], at: i64, end: i64, line: Token): Result<Doubt, Asm
         .Name(word) if word == "ask" => Ok(Doubt.Ask),
         .Name(word) if word == "skip" => Ok(Doubt.Skip),
         k => Err(fail(t, AsmProblem.Expected("ask or skip", "{k}"))),
+    }
+}
+
+/** Returns the seconds a `N UNIT` duration at `at` stands for; `N` must be above 0. */
+fun duration_at(tokens: Token[], at: i64, end: i64, line: Token): Result<i64, AsmError> {
+    if at + 1 >= end {
+        return Err(fail(line, AsmProblem.BadEffectLine));
+    }
+    let n = match tokens[at].kind {
+        .Int(n, false) if n > 0 => n,
+        k => {
+            return Err(
+                fail(
+                    tokens[at],
+                    AsmProblem.Expected("a number of seconds, minutes, hours or days", "{k}"),
+                ),
+            );
+        }
+    };
+    let size = match tokens[at + 1].kind {
+        .Name(u) if u == "seconds" => 1,
+        .Name(u) if u == "minutes" => 60,
+        .Name(u) if u == "hours" => 3_600,
+        .Name(u) if u == "days" => 86_400,
+        k => {
+            return Err(
+                fail(tokens[at + 1], AsmProblem.Expected("seconds, minutes, hours or days", "{k}")),
+            );
+        }
+    };
+    match n.checked_mul(size) {
+        .Some(s) => Ok(s),
+        .None => Err(
+            fail(
+                tokens[at],
+                AsmProblem.Expected("a duration that fits in 64 bits", "{tokens[at].kind}"),
+            ),
+        ),
     }
 }
 

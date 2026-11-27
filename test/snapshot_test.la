@@ -19,6 +19,8 @@ fun approve(): Effect = Effect {
     params: 1,
     kind: EffectKind.Change,
     doubt: Doubt.Ask,
+    timeout: 0,
+    keys: 0,
     identity: [],
 };
 
@@ -104,6 +106,8 @@ fun a_waiting_run_saves_restores_and_carries_on() {
                 name: "approve",
                 kind: EffectKind.Change,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 args: [int(500)],
                 identity: [],
             }),

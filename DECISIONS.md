@@ -783,3 +783,30 @@ simulator, given unknown replies, catches a journal that takes them as not done.
 
 **Rules out, for now:** mapping raw service replies to the three (an adapter's job), retry limits
 and key lifetimes (they need a clock), and compensation as a doubt policy.
+
+### 27. The host's clock is recorded in the journal; waits time out and keys expire
+
+**Decision:** The host passes its time, in whole seconds since 1970 (UTC), to every journal call
+that records something, and each entry keeps when it was first sent. Nothing in the VM reads a
+clock; a program that needs the time asks for it as a `read` effect.
+
+Two declarations follow the kind:
+- `timeout N UNIT` on a `read` effect: past `sent_at + timeout`, the wait is recorded refused,
+  `timed out`, and the run resumes with that refusal; an answer recorded after the deadline is
+  taken the same way. `host.tick` expires a passed deadline. On any other kind it is refused.
+- `keys N UNIT` on a `set` or `change` effect: a retry, after an unknown reply or a crash, later
+  than `sent_at + keys` isn't sent; the effect is in doubt. On any other kind it is refused.
+
+`UNIT` is `seconds`, `minutes`, `hours` or `days`. Both are in the fingerprint and the journal
+(format 4).
+
+**Why:** Agents wait days, so time is part of every durable run. One clock, the host's, recorded
+in the journal, means every recovery sees the same times and the journal alone decides whether an
+answer beat its deadline. A timeout belongs only on a wait for the world, a read: a write that
+"times out" may have happened, which is an unknown reply. Past a key's lifetime the other side
+treats it as new, so a resend could do the effect twice: the first thought experiment's double
+refund after a two-day outage, which the simulator now reproduces against a journal that ignores
+lifetimes, and doesn't against this one.
+
+**Rules out, for now:** freshness of the facts a decision rests on, timers a program sets itself,
+clock skew between hosts, calendars and time zones.

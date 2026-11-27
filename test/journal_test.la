@@ -27,6 +27,8 @@ fun req(
     name: name,
     kind: kind,
     doubt: Doubt.Ask,
+    timeout: 0,
+    keys: 0,
     args: args,
     identity: identity,
 };
@@ -46,10 +48,10 @@ fun performed(b: Result<Begin, JournalError>): Intent = match b {
 @test
 fun keys_come_from_identity_or_from_the_run_and_place() {
     let mut j = Journal.new("refund-8812");
-    let first = performed(j.begin(email(0)));
+    let first = performed(j.begin(email(0), 0));
     assert_eq(first.key, "refund-8812#0");
-    let _ = j.finish(first.seq, Reply.Done(Value.Bool(true))).unwrap();
-    let second = performed(j.begin(refund(1)));
+    let _ = j.finish(first.seq, Reply.Done(Value.Bool(true)), 0).unwrap();
+    let second = performed(j.begin(refund(1), 0));
     assert_eq(second.key, "refund/8812");
     assert_eq(second.args, [int(8812), int(400)]);
     assert_eq(second.seq, 1);
@@ -58,17 +60,17 @@ fun keys_come_from_identity_or_from_the_run_and_place() {
 @test
 fun a_finished_effect_is_answered_from_the_journal() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)));
-    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
-    assert_eq(j.begin(refund(0)), Ok(Begin.Answered(Value.Bool(true))));
+    let i = performed(j.begin(refund(0), 0));
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true)), 0).unwrap();
+    assert_eq(j.begin(refund(0), 0), Ok(Begin.Answered(Value.Bool(true))));
 }
 
 @test
 fun a_pending_change_is_sent_again_with_what_was_recorded() {
     let mut j = Journal.new("r");
-    let first = performed(j.begin(refund(0)));
+    let first = performed(j.begin(refund(0), 0));
     // A crash: the same request again, from the restored run.
-    let again = performed(j.begin(refund(0)));
+    let again = performed(j.begin(refund(0), 0));
     assert_eq(again, first);
     assert_eq(j.entries.len, 1);
 }
@@ -76,8 +78,8 @@ fun a_pending_change_is_sent_again_with_what_was_recorded() {
 @test
 fun a_pending_irreversible_effect_is_in_doubt() {
     let mut j = Journal.new("r");
-    let _ = j.begin(email(0));
-    match j.begin(email(0)) {
+    let _ = j.begin(email(0), 0);
+    match j.begin(email(0), 0) {
         .Ok(.InDoubt(e)) => {
             assert_eq(e.effect, "email");
             assert_eq(e.state, EntryState.Pending);
@@ -89,10 +91,10 @@ fun a_pending_irreversible_effect_is_in_doubt() {
 @test
 fun an_identity_already_done_is_answered_without_sending() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)));
-    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
+    let i = performed(j.begin(refund(0), 0));
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true)), 0).unwrap();
     // A second decision to refund the same order, later in the run.
-    assert_eq(j.begin(refund(1)), Ok(Begin.Answered(Value.Bool(true))));
+    assert_eq(j.begin(refund(1), 0), Ok(Begin.Answered(Value.Bool(true))));
     assert_eq(j.entries.len, 2);
     assert_eq(j.entries[1].state, EntryState.Done(Value.Bool(true)));
 }
@@ -100,9 +102,9 @@ fun an_identity_already_done_is_answered_without_sending() {
 @test
 fun a_different_request_at_a_recorded_place_has_diverged() {
     let mut j = Journal.new("r");
-    let _ = j.begin(refund(0));
+    let _ = j.begin(refund(0), 0);
     let other = req(0, "refund", EffectKind.Change, [int(8812), int(500)], [int(8812)]);
-    let e = j.begin(other);
+    let e = j.begin(other, 0);
     assert_eq(e, Err(JournalError.Diverged(0)));
     assert_eq("{JournalError.Diverged(0)}", "effect 0 isn't the one the journal recorded there");
 }
@@ -110,32 +112,32 @@ fun a_different_request_at_a_recorded_place_has_diverged() {
 @test
 fun a_run_ahead_of_its_journal_is_a_gap() {
     let mut j = Journal.new("r");
-    assert_eq(j.begin(refund(2)), Err(JournalError.Gap(2, 0)));
+    assert_eq(j.begin(refund(2), 0), Err(JournalError.Gap(2, 0)));
     assert_eq("{JournalError.Gap(2, 0)}", "the run asks effect 2, but the journal holds only 0");
 }
 
 @test
 fun finishing_twice_or_nothing_is_refused() {
     let mut j = Journal.new("r");
-    let i = performed(j.begin(refund(0)));
-    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
-    assert_eq(j.finish(0, Reply.Done(Value.Bool(true))), Err(JournalError.NotPending(0)));
-    assert_eq(j.finish(5, Reply.Done(Value.Nil)), Err(JournalError.NotPending(5)));
+    let i = performed(j.begin(refund(0), 0));
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true)), 0).unwrap();
+    assert_eq(j.finish(0, Reply.Done(Value.Bool(true)), 0), Err(JournalError.NotPending(0)));
+    assert_eq(j.finish(5, Reply.Done(Value.Nil), 0), Err(JournalError.NotPending(5)));
 }
 
 @test
 fun a_journal_saves_and_restores() {
     let mut j = Journal.new("refund-8812");
-    let i = performed(j.begin(refund(0)));
-    let _ = j.finish(i.seq, Reply.Done(int(42))).unwrap();
-    let _ = j.begin(email(1));
+    let i = performed(j.begin(refund(0), 0));
+    let _ = j.finish(i.seq, Reply.Done(int(42)), 0).unwrap();
+    let _ = j.begin(email(1), 0);
     assert_eq(journal.restore(j.save()), Ok(j));
 }
 
 @test
 fun bytes_that_arent_a_journal_are_refused() {
     let mut j = Journal.new("r");
-    let _ = j.begin(refund(0));
+    let _ = j.begin(refund(0), 0);
     let b = j.save();
     let mut wrong = b;
     wrong[0] = 0;
@@ -165,8 +167,8 @@ fun bytes_that_arent_a_journal_are_refused() {
 @test
 fun a_run_past_an_unanswered_effect_is_refused() {
     let mut j = Journal.new("r");
-    let _ = j.begin(refund(0));
-    assert_eq(j.begin(email(1)), Err(JournalError.Unanswered(0)));
+    let _ = j.begin(refund(0), 0);
+    assert_eq(j.begin(email(1), 0), Err(JournalError.Unanswered(0)));
     assert_eq(
         "{JournalError.Unanswered(0)}",
         "the run is past effect 0, whose answer the journal never recorded",

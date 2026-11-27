@@ -250,6 +250,8 @@ fun approve(): Effect = Effect {
     params: 1,
     kind: EffectKind.Change,
     doubt: Doubt.Ask,
+    timeout: 0,
+    keys: 0,
     identity: [],
 };
 
@@ -264,6 +266,8 @@ fun a_program_with_effects_loads_and_keeps_them() {
                 params: 0,
                 kind: EffectKind.Change,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 identity: [],
             },
         ],
@@ -285,6 +289,8 @@ fun effect_arguments_past_the_window_are_refused() {
         params: 3,
         kind: EffectKind.Change,
         doubt: Doubt.Ask,
+        timeout: 0,
+        keys: 0,
         identity: [],
     };
     let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
@@ -300,7 +306,15 @@ fun an_effect_with_no_name_is_refused() {
     let p = with_effects(
         [
             approve(),
-            Effect { name: "", params: 0, kind: EffectKind.Change, doubt: Doubt.Ask, identity: [] },
+            Effect {
+                name: "",
+                params: 0,
+                kind: EffectKind.Change,
+                doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
+                identity: [],
+            },
         ],
         [function(0, 1, [Instr.RetNil])],
     );
@@ -332,6 +346,8 @@ fun effects_are_checked_before_the_entry() {
                     params: 0,
                     kind: EffectKind.Change,
                     doubt: Doubt.Ask,
+                    timeout: 0,
+                    keys: 0,
                     identity: [],
                 },
             ],
@@ -349,6 +365,8 @@ fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effe
     params: params,
     kind: kind,
     doubt: Doubt.Ask,
+    timeout: 0,
+    keys: 0,
     identity: identity,
 };
 

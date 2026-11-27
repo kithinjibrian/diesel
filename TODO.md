@@ -5,9 +5,8 @@ What's next, in order. Each becomes a PRP when it's started.
 The thin slice that proves diesel's purpose (decision 15) is done. Next is the core: the rest of
 what makes the durability guarantees complete, each tested in the simulator as it lands.
 
-1. **Time:** the clock as an effect; durable timers and timeouts on waits; key lifetimes, so a
-   retry past the other side's memory isn't sent; freshness checked by the runtime when it
-   records an intent.
+1. **Freshness:** journaled observations record their age, effects declare how old their inputs
+   may be, and the runtime checks it, with the real time, when it records an intent.
 2. **One run, one host:** leases and fencing, so two hosts can't answer the same run; the
    simulator races two hosts.
 3. **Repairing runs that diverge:** compensating effects for what a run already did, rehearsed

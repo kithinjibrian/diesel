@@ -36,6 +36,8 @@ public struct Config {
     public torn_run: f64,
     /** The chance that a saved run file is lost. */
     public lost_run: f64,
+    /** The chance that a crash is followed by an outage of two days. */
+    public outage: f64,
     /** The most faults in one run, so every run ends. */
     public max_faults: i64,
 }
@@ -49,6 +51,7 @@ public fun every_fault(): Config = Config {
     lost_reply: 0.1,
     torn_run: 0.05,
     lost_run: 0.05,
+    outage: 0.05,
     max_faults: 8,
 };
 
@@ -61,6 +64,7 @@ public fun no_faults(c: Config): Config = Config {
     lost_reply: 0.0,
     torn_run: 0.0,
     lost_run: 0.0,
+    outage: 0.0,
     max_faults: 0,
 };
 
@@ -81,6 +85,7 @@ public struct Report {
     public lost_replies: i64,
     public torn_runs: i64,
     public lost_runs: i64,
+    public outages: i64,
     public ending: Ending,
     /** How many times the world really did each effect, by key. */
     public performed: Map<string, i64>,
@@ -92,6 +97,8 @@ public struct Report {
     public doubts: string[],
     /** The keys of irreversible effects taken as not sent under `doubt skip`. */
     public skipped: string[],
+    /** The keys of waits that timed out. */
+    public timed_out: string[],
     /** What happened, in order. */
     public trace: string[],
     /** The rules this run broke; empty when it broke none. */
@@ -105,6 +112,7 @@ public struct Summary {
     public lost_replies: i64,
     public torn_runs: i64,
     public lost_runs: i64,
+    public outages: i64,
     /** The first run that broke a rule, if one did. */
     public first_broken: Option<Report>,
 }
@@ -117,6 +125,7 @@ public fun explore(text: string, seeds: i64, config: Config): Summary {
         lost_replies: 0,
         torn_runs: 0,
         lost_runs: 0,
+        outages: 0,
         first_broken: None,
     };
     for n in 0..seeds {
@@ -125,6 +134,7 @@ public fun explore(text: string, seeds: i64, config: Config): Summary {
         s.lost_replies += r.lost_replies;
         s.torn_runs += r.torn_runs;
         s.lost_runs += r.lost_runs;
+        s.outages += r.outages;
         if r.broken.len > 0 && s.first_broken.is_none() {
             s.first_broken = Some(r);
         }
@@ -158,12 +168,14 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     lost_replies: 0,
     torn_runs: 0,
     lost_runs: 0,
+    outages: 0,
     ending: ending,
     performed: Map {},
     kinds: Map {},
     names: Map {},
     doubts: [],
     skipped: [],
+    timed_out: [],
     trace: [],
     broken: [],
 };
@@ -178,7 +190,14 @@ struct Disk {
 fun once(prog: Loaded, seed: u64, config: Config): Report {
     let mut dice = Dice { rng: random.seeded(seed), used: 0, max: config.max_faults };
     let mut report = simulated(seed, Ending.Stuck("not yet run"));
-    let mut world = World { replies: Map {}, done: Map {}, kinds: Map {}, names: Map {} };
+    let mut world = World {
+        now: 1_700_000_000,
+        first_seen: Map {},
+        replies: Map {},
+        done: Map {},
+        kinds: Map {},
+        names: Map {},
+    };
     let mut disk = Disk { run: None, journal: None };
     let mut machine = Vm.new(prog);
     let mut log = Journal.new("sim");
@@ -222,7 +241,8 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
             }
         }
         if crashed_at.is_none() {
-            let begun = match log.begin(r) {
+            world.now += 1;
+            let begun = match log.begin(r, world.now) {
                 .Ok(b) => b,
                 .Err(e) => {
                     report.ending = Ending.Stuck("{e}");
@@ -267,7 +287,7 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
                                 crashed_at = Some("before recording the reply");
                                 break;
                             }
-                            match log.finish(intent.seq, reply).unwrap() {
+                            match log.finish(intent.seq, reply, world.now).unwrap() {
                                 .Resume(v) => {
                                     answer = v;
                                     disk.journal = Some(log.save());
@@ -311,6 +331,11 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
                     report.crashes += 1;
                 }
                 report.trace.push("{at}: crash: {why}");
+                if dice.roll(config.outage) {
+                    report.outages += 1;
+                    world.now += 2 * 86_400;
+                    report.trace.push("{at}: an outage of two days");
+                }
                 match recover(prog, disk, mut report) {
                     .Ok((m, j)) => {
                         machine = m;
@@ -333,6 +358,9 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
         if e.state == EntryState.Refused("in doubt") {
             report.skipped.push(e.key);
             report.doubts.push("{e.effect} ({e.key})");
+        }
+        if e.state == EntryState.Refused("timed out") {
+            report.timed_out.push(e.key);
         }
     }
     report.performed = world.done;
@@ -367,7 +395,7 @@ fun resolve(
             really_do(mut world, journal.intent(seq, e), config)
         }
     };
-    match log.finish(seq, reply).unwrap() {
+    match log.finish(seq, reply, world.now).unwrap() {
         .Resume(v) => v,
         // A done or not-done reply always resumes.
         _ => Value.Nil,
@@ -423,9 +451,10 @@ fun broken(r: Report, plain: Report): string[] {
             out.push("{shown(r, key)} was performed {n} times");
         }
     }
-    // A run that took an effect as not sent under `doubt skip` was told so,
-    // and may rightly go another way than a run with no faults.
-    if r.skipped.len > 0 {
+    // A run that took an effect as not sent under `doubt skip`, or whose wait
+    // timed out after an outage, was told so, and may rightly go another way
+    // than a run with no faults.
+    if r.skipped.len > 0 || r.timed_out.len > 0 {
         return out;
     }
     if r.ending != plain.ending {

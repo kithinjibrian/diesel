@@ -53,9 +53,19 @@ fun effect_lines_build_the_effects_section_in_order() {
             params: 1,
             kind: EffectKind.Change,
             doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
             identity: [],
         },
-        Effect { name: "now", params: 0, kind: EffectKind.Change, doubt: Doubt.Ask, identity: [] },
+        Effect {
+            name: "now",
+            params: 0,
+            kind: EffectKind.Change,
+            doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
+            identity: [],
+        },
     ]);
     let code = p.functions[0].code;
     assert_eq(instr.decode(code[0]), Ok(Instr.Effect(0, 1)));
@@ -174,6 +184,8 @@ fun the_approve_program_runs_and_yields() {
                 name: "approve",
                 kind: EffectKind.Change,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 args: [Value.Int(500)],
                 identity: [],
             }),
@@ -232,13 +244,31 @@ fun objective_source(): string[] = [
 fun each_kind_and_identity_reads() {
     let p = assembled(objective_source());
     assert_eq(p.effects, [
-        Effect { name: "quote", params: 1, kind: EffectKind.Read, doubt: Doubt.Ask, identity: [] },
-        Effect { name: "status", params: 2, kind: EffectKind.Set, doubt: Doubt.Ask, identity: [] },
+        Effect {
+            name: "quote",
+            params: 1,
+            kind: EffectKind.Read,
+            doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
+            identity: [],
+        },
+        Effect {
+            name: "status",
+            params: 2,
+            kind: EffectKind.Set,
+            doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
+            identity: [],
+        },
         Effect {
             name: "refund",
             params: 2,
             kind: EffectKind.Change,
             doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
             identity: [0],
         },
         Effect {
@@ -246,6 +276,8 @@ fun each_kind_and_identity_reads() {
             params: 2,
             kind: EffectKind.Irreversible,
             doubt: Doubt.Ask,
+            timeout: 0,
+            keys: 0,
             identity: [0, 1],
         },
     ]);
@@ -263,6 +295,8 @@ fun the_objective_program_yields_its_kind_and_identity() {
                 name: "refund",
                 kind: EffectKind.Change,
                 doubt: Doubt.Ask,
+                timeout: 0,
+                keys: 0,
                 args: [Value.Int(8812), Value.Int(40)],
                 identity: [Value.Int(8812)],
             }),
@@ -298,6 +332,9 @@ fun identity_needs_positions() {
     let e2 = error_of([".effect refund 2 change by 0"]);
     assert_eq(
         e2.problem,
-        AsmProblem.Expected("identity, doubt, or the end of the line", "the name \"by\""),
+        AsmProblem.Expected(
+            "identity, doubt, timeout, keys, or the end of the line",
+            "the name \"by\"",
+        ),
     );
 }

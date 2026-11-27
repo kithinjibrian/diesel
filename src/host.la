@@ -89,7 +89,7 @@ public enum Step {
  * Assembles, loads and runs a program under the run name `run`, which
  * names its journal's keys, until it ends or an effect waits.
  */
-public fun start(text: string, run: string): Step {
+public fun start(text: string, run: string, now: i64): Step {
     let loaded = match runner.prepared(text) {
         .Ok(l) => l,
         .Err(f) => {
@@ -98,7 +98,7 @@ public fun start(text: string, run: string): Step {
     };
     let mut machine = Vm.new(loaded);
     let stop = machine.run();
-    go(machine, Journal.new(run), 0, stop)
+    go(machine, Journal.new(run), 0, stop, now)
 }
 
 /**
@@ -113,40 +113,14 @@ public fun answer(
     saved_journal: u8[],
     seq: i64,
     given: Reply,
+    now: i64,
 ): Step {
-    let loaded = match runner.prepared(text) {
-        .Ok(l) => l,
-        .Err(f) => {
-            return Step.Refused(Refusal.Failed(f));
+    let (mut machine, mut log) = match restored(text, saved_run, saved_journal) {
+        .Ok(both) => both,
+        .Err(step) => {
+            return step;
         }
     };
-    let mut log = match journal.restore(saved_journal) {
-        .Ok(j) => j,
-        .Err(e) => {
-            return Step.Refused(Refusal.JournalRestoring(e));
-        }
-    };
-    let mut machine = match snapshot.restore(loaded, saved_run) {
-        .Ok(m) => m,
-        // The program changed since the run was saved: move the run to it by
-        // replaying its journal, if its past fits.
-        .Err(.OtherProgram) => match replay.replay(loaded, log) {
-            .Moved(m) => m,
-            // Every effect was answered already: replaying finished the run.
-            .Ended(m, v) => {
-                return Step.Ended(Outcome { output: since(m, m.output().len), result: Ok(v) });
-            }
-            .Diverged(d) => {
-                return Step.Refused(Refusal.Diverged(d));
-            }
-        },
-        .Err(e) => {
-            return Step.Refused(Refusal.Restoring(e));
-        }
-    };
-    if machine.is_finished() {
-        return Step.Refused(Refusal.NotWaiting(seq, -1));
-    }
     let already = machine.output().len;
     let mut stop: Result<Stop, RunError> = match machine.request() {
         .Some(r) => Ok(Stop.Yield(r)),
@@ -157,10 +131,10 @@ public fun answer(
             .Ok(.Yield(r)) => r,
             // Catching up ended the run: there is nothing left to answer.
             _ => {
-                return go(machine, log, already, stop);
+                return go(machine, log, already, stop, now);
             }
         };
-        match log.begin(r) {
+        match log.begin(r, now) {
             .Err(e) => {
                 return Step.Refused(Refusal.Journal(e));
             }
@@ -179,10 +153,10 @@ public fun answer(
                         },
                     );
                 }
-                return match log.finish(seq, given) {
+                return match log.finish(seq, given, now) {
                     .Ok(.Resume(v)) => {
                         let next = machine.resume(v);
-                        go(machine, log, already, next)
+                        go(machine, log, already, next, now)
                     }
                     // Unknown: the run stays where it is, and the effect waits again.
                     .Ok(.SendAgain(i)) => waiting(machine, log, already, i, false),
@@ -201,10 +175,88 @@ public fun answer(
 }
 
 /**
+ * Restores a run and its journal: the run from its file, or, when the
+ * program has changed, by replaying the journal against it. Gives the step
+ * to return instead when that can't be done, or when the run has ended.
+ */
+fun restored(text: string, saved_run: u8[], saved_journal: u8[]): Result<(Vm, Journal), Step> {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Err(Step.Refused(Refusal.Failed(f)));
+        }
+    };
+    let log = match journal.restore(saved_journal) {
+        .Ok(j) => j,
+        .Err(e) => {
+            return Err(Step.Refused(Refusal.JournalRestoring(e)));
+        }
+    };
+    let machine = match snapshot.restore(loaded, saved_run) {
+        .Ok(m) => m,
+        // The program changed since the run was saved: move the run to it by
+        // replaying its journal, if its past fits.
+        .Err(.OtherProgram) => match replay.replay(loaded, log) {
+            .Moved(m) => m,
+            // Every effect was answered already: replaying finished the run.
+            .Ended(m, v) => {
+                return Err(Step.Ended(Outcome { output: since(m, m.output().len), result: Ok(v) }));
+            }
+            .Diverged(d) => {
+                return Err(Step.Refused(Refusal.Diverged(d)));
+            }
+        },
+        .Err(e) => {
+            return Err(Step.Refused(Refusal.Restoring(e)));
+        }
+    };
+    if machine.is_finished() {
+        return Err(Step.Refused(Refusal.NotWaiting(-1, -1)));
+    }
+    Ok((machine, log))
+}
+
+/**
+ * Lets time pass for a saved run: if the wait it is in has passed its
+ * deadline, it times out and the run goes on; otherwise nothing changes.
+ */
+public fun tick(text: string, saved_run: u8[], saved_journal: u8[], now: i64): Step {
+    let (mut machine, mut log) = match restored(text, saved_run, saved_journal) {
+        .Ok(both) => both,
+        .Err(step) => {
+            return step;
+        }
+    };
+    let already = machine.output().len;
+    let r = match machine.request() {
+        .Some(r) => r,
+        .None => {
+            return Step.Refused(Refusal.NotWaiting(-1, -1));
+        }
+    };
+    match log.expire(r.seq, now) {
+        .Some(.Resume(v)) => {
+            let next = machine.resume(v);
+            go(machine, log, already, next, now)
+        }
+        // Not due: the run waits as it was, at the effect the journal holds.
+        _ => go(machine, log, already, Ok(Stop.Yield(r)), now),
+    }
+}
+
+/** Returns whether effect `seq` of a saved journal is a wait whose deadline has passed at `now`. */
+public fun late(saved_journal: u8[], seq: i64, now: i64): bool = match journal.restore(
+    saved_journal,
+) {
+    .Ok(j) => seq >= 0 && seq < j.entries.len && j.entries[seq].state == EntryState.Pending && j.entries[seq].timeout > 0 && now > j.entries[seq].sent_at + j.entries[seq].timeout,
+    .Err(_) => false,
+};
+
+/**
  * Runs on from where `stop` left the run, answering from the journal what
  * it can, until an effect waits or the run ends.
  */
-fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>): Step {
+fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>, now: i64): Step {
     let mut m = machine;
     let mut j = log;
     let mut s = stop;
@@ -219,7 +271,7 @@ fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>): S
                     result: Err(Failure.Running(e)),
                 });
             }
-            .Ok(.Yield(r)) => match j.begin(r) {
+            .Ok(.Yield(r)) => match j.begin(r, now) {
                 .Err(e) => {
                     return Step.Refused(Refusal.Journal(e));
                 }

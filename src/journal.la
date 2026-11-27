@@ -9,7 +9,7 @@
  * capabilities: a host saves the journal's bytes where it keeps its runs.
  */
 
-import bytes { Reader, ReadError, put_len, put_value, put_text };
+import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text };
 import program { EffectKind, Doubt };
 import stops { Request };
 import value { Value };
@@ -17,7 +17,7 @@ import value { Value };
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 /** Where one effect has got to. */
 public enum EntryState {
@@ -57,6 +57,12 @@ public struct Entry {
     public kind: EffectKind,
     /** For an irreversible effect, what happens when its reply is unknown. */
     public doubt: Doubt,
+    /** For a `read`, the seconds it may wait; 0 for no limit. */
+    public timeout: i64,
+    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
+    public keys: i64,
+    /** When it was first recorded, by the host's clock, in seconds since 1970; retries keep it. */
+    public sent_at: i64,
     /** The arguments it was asked with, kept so a retry sends exactly these. */
     public args: Value[],
     /** The key it is sent with, made when it was recorded and never again. */
@@ -73,6 +79,10 @@ public struct Intent {
     public kind: EffectKind,
     public args: Value[],
     public key: string,
+    /** For a `read`, the seconds it may wait; 0 for no limit. */
+    public timeout: i64,
+    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
+    public keys: i64,
 } with Eq
 
 /** What a host may do with an effect the run asks for. */
@@ -127,7 +137,7 @@ impl Journal {
      * answered; `Diverged` when the request isn't the effect recorded at
      * its place.
      */
-    public fun begin(mut self, r: Request): Result<Begin, JournalError> {
+    public fun begin(mut self, r: Request, now: i64): Result<Begin, JournalError> {
         let len = self.entries.len;
         if r.seq > len || r.seq < 0 {
             return Err(JournalError.Gap(r.seq, len));
@@ -141,13 +151,10 @@ impl Journal {
                 .Done(v) => Begin.Answered(v),
                 .Refused(why) => Begin.Answered(Value.Refused(why)),
                 // Recorded but not answered: the host crashed after recording it.
-                .Pending => if e.kind != EffectKind.Irreversible {
-                    Begin.Perform(intent(r.seq, e))
-                } else if e.doubt == Doubt.Skip {
-                    self.entries[r.seq].state = EntryState.Refused(IN_DOUBT);
-                    Begin.Answered(Value.Refused(IN_DOUBT))
-                } else {
-                    Begin.InDoubt(e)
+                .Pending => match self.unanswered(r.seq, now) {
+                    .Resume(v) => Begin.Answered(v),
+                    .SendAgain(i) => Begin.Perform(i),
+                    .InDoubt(d) => Begin.InDoubt(d),
                 },
             });
         }
@@ -169,6 +176,9 @@ impl Journal {
                             effect: r.name,
                             kind: r.kind,
                             doubt: r.doubt,
+                            timeout: r.timeout,
+                            keys: r.keys,
+                            sent_at: now,
                             args: r.args,
                             key: key,
                             state: EntryState.Done(v),
@@ -183,6 +193,9 @@ impl Journal {
             effect: r.name,
             kind: r.kind,
             doubt: r.doubt,
+            timeout: r.timeout,
+            keys: r.keys,
+            sent_at: now,
             args: r.args,
             key: key,
             state: EntryState.Pending,
@@ -198,11 +211,18 @@ impl Journal {
      *
      * Errors: `NotPending` when there is no such effect or it was answered.
      */
-    public fun finish(mut self, seq: i64, reply: Reply): Result<After, JournalError> {
+    public fun finish(mut self, seq: i64, reply: Reply, now: i64): Result<After, JournalError> {
         if seq < 0 || seq >= self.entries.len || self.entries[seq].state != EntryState.Pending {
             return Err(JournalError.NotPending(seq));
         }
-        let e = self.entries[seq];
+        // The journal decides whether an answer came too late, so every
+        // recovery of the run sees the same outcome.
+        match self.expire(seq, now) {
+            .Some(after) => {
+                return Ok(after);
+            }
+            .None => {}
+        }
         match reply {
             .Done(v) => {
                 self.entries[seq].state = EntryState.Done(v);
@@ -213,15 +233,54 @@ impl Journal {
                 Ok(After.Resume(Value.Refused(why)))
             }
             // Unknown is never taken as not done: a keyed effect goes again with its key.
-            .Unknown => if e.kind != EffectKind.Irreversible {
-                Ok(After.SendAgain(intent(seq, e)))
-            } else if e.doubt == Doubt.Skip {
-                self.entries[seq].state = EntryState.Refused(IN_DOUBT);
-                Ok(After.Resume(Value.Refused(IN_DOUBT)))
-            } else {
-                Ok(After.InDoubt(e))
-            },
+            .Unknown => Ok(self.unanswered(seq, now)),
         }
+    }
+
+    /**
+     * Records a wait past its deadline as timed out, and returns how the
+     * run resumes; `None` when effect `seq` isn't a pending wait whose
+     * deadline has passed.
+     */
+    public fun expire(mut self, seq: i64, now: i64): Option<After> {
+        if seq < 0 || seq >= self.entries.len {
+            return None;
+        }
+        let e = self.entries[seq];
+        if e.state != EntryState.Pending || e.timeout == 0 || now <= e.sent_at + e.timeout {
+            return None;
+        }
+        self.entries[seq].state = EntryState.Refused(TIMED_OUT);
+        Some(After.Resume(Value.Refused(TIMED_OUT)))
+    }
+
+    /**
+     * Says what to do with effect `seq`, recorded but without an answer,
+     * at `now`: a wait past its deadline times out; a keyed effect goes
+     * again with its key while the other side still remembers it, and is
+     * in doubt after; an irreversible one follows its doubt policy.
+     */
+    fun unanswered(mut self, seq: i64, now: i64): After {
+        match self.expire(seq, now) {
+            .Some(after) => {
+                return after;
+            }
+            .None => {}
+        }
+        let e = self.entries[seq];
+        if e.kind == EffectKind.Irreversible {
+            if e.doubt == Doubt.Skip {
+                self.entries[seq].state = EntryState.Refused(IN_DOUBT);
+                return After.Resume(Value.Refused(IN_DOUBT));
+            }
+            return After.InDoubt(e);
+        }
+        // Past the key's lifetime the other side would take it as new: sending
+        // it could do it twice.
+        if e.keys > 0 && now > e.sent_at + e.keys {
+            return After.InDoubt(e);
+        }
+        After.SendAgain(intent(seq, e))
     }
 
     /**
@@ -252,6 +311,9 @@ impl Journal {
             put_text(mut out, e.effect);
             out.push(kind_code(e.kind));
             out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
+            put_i64(mut out, e.timeout);
+            put_i64(mut out, e.keys);
+            put_i64(mut out, e.sent_at);
             put_len(mut out, e.args.len);
             for v of e.args {
                 put_value(mut out, v);
@@ -275,6 +337,9 @@ impl Journal {
 
 /** The reason recorded for an irreversible effect taken as not sent under `doubt skip`. */
 const IN_DOUBT: string = "in doubt";
+
+/** The reason recorded for a wait whose deadline passed. */
+const TIMED_OUT: string = "timed out";
 
 fun is_refused(e: Entry): bool = match e.state {
     .Refused(_) => true,
@@ -300,6 +365,8 @@ fun intent(seq: i64, e: Entry): Intent = Intent {
     kind: e.kind,
     args: e.args,
     key: e.key,
+    timeout: e.timeout,
+    keys: e.keys,
 };
 
 /** Why bytes can't become a journal. */
@@ -360,6 +427,9 @@ public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
                 return Err(JournalRestoreError.BadTag("an effect's doubt policy", t));
             }
         };
+        let timeout = read(r.int())?;
+        let keys = read(r.int())?;
+        let sent_at = read(r.int())?;
         let mut args: Value[] = [];
         for _ in 0..read(r.len())? {
             args.push(read(r.value())?);
@@ -377,6 +447,9 @@ public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
             effect: effect,
             kind: kind,
             doubt: doubt,
+            timeout: timeout,
+            keys: keys,
+            sent_at: sent_at,
             args: args,
             key: key,
             state: state,

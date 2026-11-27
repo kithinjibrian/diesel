@@ -55,7 +55,7 @@ fun a_program_builds_a_message_and_sends_it() {
     assert_eq(r.args, [str("ann@example.com"), str("Refunded $400")]);
     assert_eq(r.identity, [str("ann@example.com")]);
     let mut j = Journal.new("r");
-    match j.begin(r).unwrap() {
+    match j.begin(r, 0).unwrap() {
         .Perform(i) => assert_eq(i.key, "email/ann@example.com"),
         other => panic("expected Perform, got {other.debug()}"),
     }
@@ -225,7 +225,7 @@ fun strings_survive_saving_a_run_and_a_journal() {
         other => panic("expected an effect, got {other.debug()}"),
     };
     let mut j = Journal.new("r");
-    let _ = j.begin(r).unwrap();
+    let _ = j.begin(r, 0).unwrap();
     assert_eq(journal.restore(j.save()), Ok(j));
     let mut again = snapshot.restore(l, snapshot.save(m).unwrap()).unwrap();
     assert_eq(again.resume(str("!")), Ok(Stop.Done(str("kept!"))));

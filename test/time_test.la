@@ -1,0 +1,154 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.journal { Journal, Begin, Intent, EntryState, Reply, After };
+import diesel.load { Problem };
+import diesel.program { EffectKind, Doubt };
+import diesel.stops { Request };
+import diesel.value { Value };
+
+// Time: waits that time out, and keys the other side forgets.
+
+const T: i64 = 1_700_000_000;
+const DAY: i64 = 86_400;
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun yes(): Value = Value.Bool(true);
+
+fun wait_req(seq: i64): Request = Request {
+    seq: seq,
+    effect: 0,
+    name: "decision",
+    kind: EffectKind.Read,
+    doubt: Doubt.Ask,
+    timeout: 3 * DAY,
+    keys: 0,
+    args: [int(8812)],
+    identity: [],
+};
+
+fun refund_req(seq: i64): Request = Request {
+    seq: seq,
+    effect: 1,
+    name: "refund",
+    kind: EffectKind.Change,
+    doubt: Doubt.Ask,
+    timeout: 0,
+    keys: DAY,
+    args: [int(8812), int(400)],
+    identity: [int(8812)],
+};
+
+fun performed(b: Begin): Intent = match b {
+    .Perform(i) => i,
+    other => panic("expected Perform, got {other.debug()}"),
+};
+
+fun timed_out(): Value = Value.Refused("timed out");
+
+@test
+fun a_wait_answered_in_time_resumes_with_the_answer() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(wait_req(0), T).unwrap());
+    assert_eq(j.entries[0].sent_at, T);
+    assert_eq(j.finish(i.seq, Reply.Done(yes()), T + 2 * DAY), Ok(After.Resume(yes())));
+}
+
+@test
+fun a_wait_past_its_deadline_times_out() {
+    let mut j = Journal.new("r");
+    let _ = j.begin(wait_req(0), T);
+    assert_eq(j.expire(0, T + 3 * DAY), None);
+    assert_eq(j.expire(0, T + 3 * DAY + 1), Some(After.Resume(timed_out())));
+    assert_eq(j.entries[0].state, EntryState.Refused("timed out"));
+    // Expiring twice does nothing more.
+    assert_eq(j.expire(0, T + 4 * DAY), None);
+}
+
+@test
+fun an_answer_after_the_deadline_is_taken_as_timed_out() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(wait_req(0), T).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Done(yes()), T + 4 * DAY), Ok(After.Resume(timed_out())));
+    assert_eq(j.entries[0].state, EntryState.Refused("timed out"));
+}
+
+@test
+fun a_keyed_retry_within_its_lifetime_is_sent_again() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(refund_req(0), T).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Unknown, T + DAY - 1), Ok(After.SendAgain(i)));
+    // After a crash, too.
+    assert_eq(j.begin(refund_req(0), T + DAY), Ok(Begin.Perform(i)));
+}
+
+@test
+fun a_keyed_retry_past_its_lifetime_is_in_doubt() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(refund_req(0), T).unwrap());
+    match j.finish(i.seq, Reply.Unknown, T + 2 * DAY) {
+        .Ok(.InDoubt(e)) => assert_eq(e.key, "refund/8812"),
+        other => panic("expected InDoubt, got {other.debug()}"),
+    }
+    match j.begin(refund_req(0), T + 2 * DAY) {
+        .Ok(.InDoubt(_)) => {}
+        other => panic("expected InDoubt after a crash, got {other.debug()}"),
+    }
+}
+
+@test
+fun times_survive_saving_the_journal() {
+    let mut j = Journal.new("r");
+    let _ = j.begin(wait_req(0), T);
+    assert_eq(journal.restore(j.save()), Ok(j));
+}
+
+// Declarations.
+
+fun load_problem(effect_line: string): Problem {
+    let p = assembler.assemble(effect_line + "\n.function main 0 1\n    RETNIL").unwrap();
+    match load.load(p) {
+        .Err(e) => e.problem,
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+@test
+fun a_timeout_on_a_write_is_refused() {
+    assert_eq(
+        load_problem(".effect refund 2 change timeout 1 days"),
+        Problem.TimeoutOnWrite("refund"),
+    );
+}
+
+@test
+fun a_key_lifetime_on_an_unkeyed_effect_is_refused() {
+    assert_eq(load_problem(".effect quote 1 read keys 1 hours"), Problem.KeysOnUnkeyed("quote"));
+    assert_eq(
+        load_problem(".effect email 1 irreversible keys 1 hours"),
+        Problem.KeysOnUnkeyed("email"),
+    );
+}
+
+@test
+fun durations_read_in_each_unit_and_print_back() {
+    let text = [
+        ".effect a 0 read timeout 90 seconds",
+        ".effect b 0 read timeout 90 minutes",
+        ".effect c 0 change keys 24 hours",
+        ".effect d 1 change keys 2 days identity 0",
+        "",
+        ".function main 0 1",
+        "    RETNIL",
+    ].join("\n");
+    let p = assembler.assemble(text).unwrap();
+    assert_eq(p.effects.map(fun(e) = e.timeout), [90, 5_400, 0, 0]);
+    assert_eq(p.effects.map(fun(e) = e.keys), [0, 0, 86_400, 172_800]);
+    let printed = disassembler.disassemble(p).unwrap();
+    assert(
+        printed.starts_with(
+            ".effect a 0 read timeout 90 seconds\n.effect b 0 read timeout 90 minutes\n.effect c 0 change keys 1 days\n.effect d 1 change keys 2 days identity 0\n",
+        ),
+    );
+    assert_eq(assembler.assemble(printed), Ok(p));
+}
