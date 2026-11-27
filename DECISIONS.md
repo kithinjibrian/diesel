@@ -20,6 +20,23 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
+### Waiting for several effects at once, under one deadline
+
+Found in round 4 of the experiments: a program waits for one effect at a time, and each wait has
+its own timeout, so asking three suppliers for quotes and taking the best within one hour can only
+be approximated by splitting the hour into fixed shares in advance. Every agent did that, and
+missed a cheaper quote every time. Options: an effect that asks several at once and answers with
+all that came by a deadline; a way to wait for the first of several; deadlines that several waits
+share (an absolute time rather than a length); or a clock read, letting a program work out what is
+left. Each touches the journal (several effects pending at once), replay and the simulator.
+
+---
+
+## DEFERRED
+
+Questions set aside on purpose, each with why and what would bring it back. Nothing is built on
+them until they are reopened.
+
 ### Whether taint can be cleared by checking against trusted data
 
 Found in round 6 of the experiments: a program that checks an order number from an untrusted email
@@ -30,15 +47,11 @@ value is compared with, or found in, an answer that isn't tainted; effects that 
 argument rather than their answer; or narrowing provenance to freshness and leaving untrusted
 text to programs and people, since no agent in six rounds let untrusted text steer an effect.
 
-### Waiting for several effects at once, under one deadline
+**Deferred, not open:** six rounds of experiments found no agent letting untrusted text or a stale
+fact steer an effect, so nothing yet shows that clearing taint, or provenance itself, is worth
+more work. The machinery stays as it is, failing safe; this comes back when a task shows agents
+slipping.
 
-Found in round 4 of the experiments: a program waits for one effect at a time, and each wait has
-its own timeout, so asking three suppliers for quotes and taking the best within one hour can only
-be approximated by splitting the hour into fixed shares in advance. Every agent did that, and
-missed a cheaper quote every time. Options: an effect that asks several at once and answers with
-all that came by a deadline; a way to wait for the first of several; deadlines that several waits
-share (an absolute time rather than a length); or a clock read, letting a program work out what is
-left. Each touches the journal (several effects pending at once), replay and the simulator.
 
 ---
 
