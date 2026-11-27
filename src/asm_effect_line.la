@@ -2,8 +2,9 @@
  * Reads a `.effect` line on its own: `.effect NAME PARAMS KIND`, then, in
  * any order, at most one each of `doubt ask` or `doubt skip`, `timeout N
  * UNIT`, `keys N UNIT`, and `identity` with argument positions, and any
- * number of `fresh NAME N UNIT` and `fresh N UNIT`. `UNIT` is `seconds`,
- * `minutes`, `hours` or `days`.
+ * number of `fresh NAME N UNIT` and `fresh N UNIT`, and the words
+ * `untrusted`, `vouches` and `trusted`. `UNIT` is `seconds`, `minutes`,
+ * `hours` or `days`.
  *
  * Doesn't know about other effects or the program being read: the reader
  * checks for duplicates, and `load` checks that the positions and the
@@ -43,6 +44,9 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
     let mut timeout: Option<i64> = None;
     let mut keys: Option<i64> = None;
     let mut fresh: Fresh[] = [];
+    let mut untrusted = false;
+    let mut vouches = false;
+    let mut trusted = false;
     let mut at = start + 4;
     while at < end {
         let t = tokens[at];
@@ -72,6 +76,18 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                 fresh.push(Fresh { effect: named, within: duration_at(tokens, from, end, line)? });
                 at = from + 2;
             }
+            .Name(word) if word == "untrusted" && !untrusted => {
+                untrusted = true;
+                at += 1;
+            }
+            .Name(word) if word == "vouches" && !vouches => {
+                vouches = true;
+                at += 1;
+            }
+            .Name(word) if word == "trusted" && !trusted => {
+                trusted = true;
+                at += 1;
+            }
             .Name(word) if word == "keys" && keys.is_none() => {
                 keys = Some(duration_at(tokens, at + 1, end, line)?);
                 at += 3;
@@ -81,7 +97,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                     fail(
                         t,
                         AsmProblem.Expected(
-                            "identity, doubt, timeout, keys, or the end of the line",
+                            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, or the end of the line",
                             "{k}",
                         ),
                     ),
@@ -99,6 +115,9 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
         timeout: timeout.unwrap_or(0),
         keys: keys.unwrap_or(0),
         fresh: fresh,
+        untrusted: untrusted,
+        vouches: vouches,
+        trusted: trusted,
     };
     Ok((e, token))
 }

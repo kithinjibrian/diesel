@@ -1,0 +1,218 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.journal { Journal, Begin, Reply, After };
+import diesel.load { Loaded, Problem };
+import diesel.stops { Stop };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Untrusted text: a trusted effect may not rest on answers tainted by text
+// from outside, however they reached it.
+
+fun loaded(lines: string[]): Loaded = load.load(
+    assembler.assemble(lines.join("\n")).unwrap(),
+).unwrap();
+
+/**
+ * Runs a program with a journal, answering every effect with `answer`,
+ * and returns what `begin` said about each effect, in order.
+ */
+fun begins(lines: string[], answer: Value): Begin[] {
+    let mut m = Vm.new(loaded(lines));
+    let mut j = Journal.new("r");
+    let mut out: Begin[] = [];
+    let mut s = m.run();
+    loop {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            _ => {
+                return out;
+            }
+        };
+        let b = j.begin(r, 0).unwrap();
+        out.push(b);
+        let v = match b {
+            .Perform(i) => match j.finish(i.seq, Reply.Done(answer), 0).unwrap() {
+                .Resume(v) => v,
+                other => panic("{other.debug()}"),
+            },
+            .Answered(v) => v,
+            other => panic("{other.debug()}"),
+        };
+        s = m.resume(v);
+    }
+}
+
+fun refusal(b: Begin): string = match b {
+    .Answered(.Refused(why)) => why,
+    other => panic("expected a refusal, got {other.debug()}"),
+};
+
+fun sent(b: Begin): bool = match b {
+    .Perform(_) => true,
+    _ => false,
+};
+
+fun effects(): string[] = [
+    ".effect inbox 1 read untrusted",
+    ".effect summarise 1 read",
+    ".effect review 1 read vouches",
+    ".effect refund 2 change identity 0 trusted",
+    ".effect fetch 1 read untrusted trusted",
+];
+
+fun program(body: string[]): string[] {
+    let mut lines = effects();
+    lines.push(".function main 0 3");
+    for l of body {
+        lines.push("    " + l);
+    }
+    lines.push("    RETNIL");
+    lines
+}
+
+@test
+fun a_refund_resting_directly_on_untrusted_text_is_refused() {
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, inbox",
+            "LOADK r1, 8812",
+            "MOVE r2, r0",
+            "EFFECT r1, refund",
+        ]),
+        Value.Int(500),
+    );
+    assert_eq(refusal(b[1]), "untrusted: it rests on inbox");
+}
+
+@test
+fun a_model_doesnt_clean_untrusted_text() {
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, inbox",
+            "EFFECT r0, summarise",
+            "LOADK r1, 8812",
+            "MOVE r2, r0",
+            "EFFECT r1, refund",
+        ]),
+        Value.Int(500),
+    );
+    assert_eq(refusal(b[2]), "untrusted: it rests on inbox, through summarise");
+}
+
+@test
+fun arithmetic_on_untrusted_text_is_still_untrusted() {
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, inbox",
+            "LOADK r1, 10",
+            "ADD r2, r0, r1",
+            "LOADK r1, 8812",
+            "EFFECT r1, refund",
+        ]),
+        Value.Int(500),
+    );
+    assert_eq(refusal(b[1]), "untrusted: it rests on inbox");
+}
+
+@test
+fun a_branch_on_untrusted_text_steers_what_it_decides() {
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, inbox",
+            "JMPF r0, +3",
+            "LOADK r1, 8812",
+            "LOADK r2, 40",
+            "EFFECT r1, refund",
+        ]),
+        Value.Bool(true),
+    );
+    assert_eq(refusal(b[1]), "untrusted: it rests on inbox");
+}
+
+@test
+fun a_review_that_vouches_lets_it_through() {
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, inbox",
+            "EFFECT r0, summarise",
+            "EFFECT r0, review",
+            "LOADK r1, 8812",
+            "MOVE r2, r0",
+            "EFFECT r1, refund",
+        ]),
+        Value.Int(40),
+    );
+    assert(sent(b[3]));
+}
+
+@test
+fun an_untrusted_effect_may_itself_be_trusted() {
+    // A fetch whose address is clean may run; its answer is still untrusted.
+    let b = begins(
+        program([
+            "LOADK r0, 1",
+            "EFFECT r0, fetch",
+            "LOADK r1, 8812",
+            "MOVE r2, r0",
+            "EFFECT r1, refund",
+        ]),
+        Value.Int(1),
+    );
+    assert(sent(b[0]));
+    assert_eq(refusal(b[1]), "untrusted: it rests on fetch");
+}
+
+@test
+fun taint_survives_saving_the_journal() {
+    let mut m = Vm.new(
+        loaded(program(["LOADK r0, 1", "EFFECT r0, inbox", "EFFECT r0, summarise"])),
+    );
+    let mut j = Journal.new("r");
+    let r = match m.run() {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let i = match j.begin(r, 0).unwrap() {
+        .Perform(i) => i,
+        other => panic("{other.debug()}"),
+    };
+    let _ = j.finish(i.seq, Reply.Done(Value.Int(500)), 0);
+    let r2 = match m.resume(Value.Int(500)) {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let _ = j.begin(r2, 0);
+    assert(j.entries[1].tainted);
+    assert_eq(j.entries[1].taint_from, "inbox");
+    assert_eq(journal.restore(j.save()), Ok(j));
+}
+
+// Declarations.
+
+@test
+fun untrusted_and_vouches_together_are_refused() {
+    let p = assembler.assemble(
+        ".effect x 1 read untrusted vouches\n.function main 0 1\n    RETNIL",
+    ).unwrap();
+    match load.load(p) {
+        .Err(e) => assert_eq(e.problem, Problem.VouchesForUntrusted("x")),
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+@test
+fun trust_clauses_read_and_print_back() {
+    let p = assembler.assemble(effects().join("\n") + "\n.function main 0 1\n    RETNIL").unwrap();
+    assert(p.effects[0].untrusted && !p.effects[0].trusted);
+    assert(p.effects[2].vouches);
+    assert(p.effects[4].untrusted && p.effects[4].trusted);
+    let printed = disassembler.disassemble(p).unwrap();
+    assert(printed.contains(".effect refund 2 change trusted identity 0\n"));
+    assert_eq(assembler.assemble(printed), Ok(p));
+}

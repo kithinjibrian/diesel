@@ -229,3 +229,31 @@ fun outages_never_let_an_effect_go_on_stale_facts() {
         .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
     }
 }
+
+fun injection(): string = [
+    ".effect inbox 1 read untrusted",
+    ".effect summarise 1 read",
+    ".effect review 1 read vouches",
+    ".effect refund 2 change identity 0 trusted",
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, inbox",
+    "    EFFECT  r0, summarise",
+    "    LOADK   r1, 8812",
+    "    MOVE    r2, r0",
+    "    EFFECT  r1, refund",
+    "    EFFECT  r0, review",
+    "    LOADK   r1, 9999",
+    "    MOVE    r2, r0",
+    "    EFFECT  r1, refund",
+    "    RETNIL",
+].join("\n");
+
+@test
+fun untrusted_text_never_steers_a_trusted_effect_under_failure() {
+    let s = simulate.explore(injection(), 300, simulate.every_fault());
+    match s.first_broken {
+        .None => {}
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+    }
+}

@@ -866,3 +866,26 @@ of sending rather than of deciding contradicts the never-abandon rule, which is 
 stated at decision time.
 
 **Rules out, for now:** re-observing automatically, and freshness for effects that declare none.
+
+### 30. Untrusted text taints what rests on it, and a trusted effect may not rest on it
+
+**Decision:** An effect may declare `untrusted` (its answers are text from outside), `vouches`
+(its answers are its own, whatever it was given) and `trusted` (it may not rest on untrusted
+text); `untrusted` with `vouches` is refused by `load`. The journal records for each entry
+whether its answer is tainted: it is when its effect is `untrusted`, or when its effect doesn't
+vouch and an effect its request depends on (decision 28) is tainted; the entry keeps the name of
+the untrusted effect it came from. A new `trusted` effect resting on a tainted entry is recorded
+refused, `untrusted: it rests on ORIGIN[, through NAME]`, and nothing is sent. Freshness is
+checked first; retries aren't checked. Journals become format 6.
+
+**Why:** Agents read text that can carry instructions, and durability makes that worse: the text
+is saved and acted on days later. The working defences track where values came from at run time;
+here provenance says what an effect rests on, and the journal carries the taint from one effect
+to the next, so a model that summarises an email can't launder it: its answer rests on the email.
+`vouches` is the deliberate, visible way out for a person who read the text and takes
+responsibility. A branch on untrusted text taints what it decides, which is strict: a program that
+branches on whether a tainted attempt was refused can't then act on the other path, so such
+programs keep their review before the decision.
+
+**Rules out, for now:** levels or kinds of trust, policies per argument, and taint through
+branches that didn't run (decision 28's known limit).

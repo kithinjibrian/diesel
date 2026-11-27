@@ -13,7 +13,9 @@
  * - `snapshot` saves a run as bytes and restores it, checked, using the
  *   formats of `bytes` and the program's `fingerprint`;
  * - `journal` records a run's effects before and after they are performed,
- *   and says what a host may do after a crash; `journal_bytes` saves it;
+ *   and says what a host may do after a crash; `journal_bytes` saves it,
+ *   and `journal_checks` refuses effects resting on stale facts or
+ *   untrusted text;
  * - `host` keeps a run and its journal together for a host: starting a
  *   program, and carrying a saved run on with an answer;
  * - `replay` replays a run's journal against a changed program, moving the

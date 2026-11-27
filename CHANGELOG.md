@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## Text from outside can't steer an effect that must not be steered
+
+- Effects declare their trust: `untrusted` for answers that are text from outside (an inbox, a
+  web page), `vouches` for answers that are their own whatever they were given (a person
+  reviewing), and `trusted` for effects that may not rest on untrusted text (a refund).
+- The journal records whether each answer is tainted: an untrusted effect's is, and so is any
+  answer resting on a tainted one, unless its effect vouches. A model's summary of an email is
+  tainted; so is anything computed from it, or decided by a branch on it.
+- A trusted effect resting on a tainted answer isn't sent: the program gets
+  `refused: untrusted: it rests on inbox, through summarise`.
+- `examples/injection.dasm` refuses a refund for the amount a model read in an email;
+  `examples/injection_reviewed.dasm` lets it through after a person reviews it.
+- The simulator reckons taint on its own and catches a journal that skips the check. Journals are
+  format 6; the journal's checks moved into `journal_checks`.
+
 ## An effect isn't sent on facts older than it allows
 
 - `fresh NAME N UNIT` says how old what an effect rests on from effect `NAME` may be; `fresh N

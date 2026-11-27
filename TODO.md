@@ -5,11 +5,9 @@ What's next, in order. Each becomes a PRP when it's started.
 The thin slice that proves diesel's purpose (decision 15) is done. Next is the core: the rest of
 what makes the durability guarantees complete, each tested in the simulator as it lands.
 
-1. **Untrusted text:** using provenance, answers from outside text are marked untrusted, and an
-   effect that may not rest on them is refused.
-2. **One run, one host:** leases and fencing, so two hosts can't answer the same run; the
+1. **One run, one host:** leases and fencing, so two hosts can't answer the same run; the
    simulator races two hosts.
-3. **Repairing runs that diverge:** compensating effects for what a run already did, rehearsed
+2. **Repairing runs that diverge:** compensating effects for what a run already did, rehearsed
    and approved; the example host falls back to replay for a run file it can't read.
 
 After the core: **records** as values, then **a front end** for a language that targets diesel,

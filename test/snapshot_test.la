@@ -22,6 +22,9 @@ fun approve(): Effect = Effect {
     timeout: 0,
     keys: 0,
     fresh: [],
+    untrusted: false,
+    vouches: false,
+    trusted: false,
     identity: [],
 };
 
@@ -110,6 +113,9 @@ fun a_waiting_run_saves_restores_and_carries_on() {
                 timeout: 0,
                 keys: 0,
                 fresh: [],
+                untrusted: false,
+                vouches: false,
+                trusted: false,
                 args: [int(500)],
                 identity: [],
                 depends: [],

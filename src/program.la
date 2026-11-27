@@ -88,6 +88,12 @@ public struct Effect {
     public keys: i64,
     /** How old what it rests on may be; none means no limit. */
     public fresh: Fresh[],
+    /** Whether its answers are text from outside, which can't be trusted. */
+    public untrusted: bool,
+    /** Whether its answers are its own, whatever it was given: a person reviewing vouches. */
+    public vouches: bool,
+    /** Whether it may not rest on untrusted text. */
+    public trusted: bool,
 } with Eq
 
 /** A whole program: its sections. */

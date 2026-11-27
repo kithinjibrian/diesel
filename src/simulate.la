@@ -100,7 +100,10 @@ public struct Report {
     public skipped: string[],
     /** The keys of waits that timed out, and of effects refused as stale. */
     public timed_out: string[],
-    /** Effects first sent while something they rest on was staler than they allow. */
+    /**
+     * Effects decided on facts staler than they allow, or, if trusted,
+     * resting on untrusted text.
+     */
     public stale_sends: string[],
     /** What happened, in order. */
     public trace: string[],
@@ -203,6 +206,8 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
         sent: Set {},
         decided: Map {},
         stale_sends: [],
+        tainted: Map {},
+        steered_sends: [],
         done: Map {},
         kinds: Map {},
         names: Map {},
@@ -384,6 +389,9 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
         }
     }
     report.stale_sends = world.stale_sends;
+    for x of world.steered_sends {
+        report.stale_sends.push(x);
+    }
     report.performed = world.done;
     report.kinds = world.kinds;
     report.names = world.names;

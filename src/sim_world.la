@@ -32,6 +32,10 @@ struct World {
     decided: Map<i64, i64>,
     /** Effects first sent while something they rest on was staler than they allow. */
     stale_sends: string[],
+    /** Whether each effect's answer is tainted by untrusted text, by the world's own reckoning. */
+    tainted: Map<i64, bool>,
+    /** Trusted effects first sent resting on tainted text. */
+    steered_sends: string[],
     done: Map<string, i64>,
     kinds: Map<string, EffectKind>,
     names: Map<string, string>,
@@ -48,6 +52,7 @@ fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     w.seq_names[i.seq] = i.effect;
     if w.sent.insert(i.seq) {
         check_fresh(mut w, i);
+        check_taint(mut w, i);
     }
     reply(mut w, i, c, mut dice)
 }
@@ -87,6 +92,18 @@ fun check_fresh(mut w: World, i: Intent) {
             );
         }
     }
+}
+
+/**
+ * Works out, independently of the journal, whether an effect's answer is
+ * tainted, and notes a trusted effect sent resting on tainted text.
+ */
+fun check_taint(mut w: World, i: Intent) {
+    let rests_on_taint = i.depends.iter().any(fun(d) = w.tainted.get(d).unwrap_or(false));
+    if i.trusted && rests_on_taint {
+        w.steered_sends.push("{i.effect} (key {i.key}) was decided resting on untrusted text");
+    }
+    w.tainted[i.seq] = i.untrusted || !i.vouches && rests_on_taint;
 }
 
 /** The world's reply to an intent. */

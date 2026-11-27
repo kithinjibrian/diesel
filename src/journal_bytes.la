@@ -11,7 +11,7 @@ import value { Value };
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -32,6 +32,10 @@ fun encode(j: Journal): u8[] {
             put_text(mut out, f.effect);
             put_i64(mut out, f.within);
         }
+        for b of [e.untrusted, e.vouches, e.trusted, e.tainted] {
+            out.push(if b { 1 } else { 0 });
+        }
+        put_text(mut out, e.taint_from);
         put_len(mut out, e.depends.len);
         for d of e.depends {
             put_i64(mut out, d);
@@ -96,6 +100,17 @@ fun decode(saved: u8[]): Result<Journal, JournalRestoreError> {
             let named = read(r.text())?;
             fresh.push(Fresh { effect: named, within: read(r.int())? });
         }
+        let mut flags: bool[] = [];
+        for _ in 0..4 {
+            flags.push(match read(r.byte())? {
+                0 => false,
+                1 => true,
+                t => {
+                    return Err(JournalRestoreError.BadTag("an entry's trust", t));
+                }
+            });
+        }
+        let taint_from = read(r.text())?;
         let mut depends: i64[] = [];
         for _ in 0..read(r.len())? {
             depends.push(read(r.int())?);
@@ -123,6 +138,11 @@ fun decode(saved: u8[]): Result<Journal, JournalRestoreError> {
             answered_at: answered_at,
             fresh: fresh,
             depends: depends,
+            untrusted: flags[0],
+            vouches: flags[1],
+            trusted: flags[2],
+            tainted: flags[3],
+            taint_from: taint_from,
             args: args,
             key: key,
             state: state,

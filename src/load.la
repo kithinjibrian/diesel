@@ -127,6 +127,8 @@ public enum Problem {
     FreshSelf(string),
     /** Two `fresh` clauses of one effect name the same effect, or both are catch-alls. */
     FreshTwice(string, string),
+    /** An effect both `untrusted` and `vouches`: its answers can't be both outside text and its own. */
+    VouchesForUntrusted(string),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -156,6 +158,7 @@ impl Display for Problem {
         .KeysOnUnkeyed(name) => "effect {name} isn't a set or a change, so it has no key to remember",
         .FreshUnknown(name, named) => "effect {name} rests on effect {named}, which doesn't exist",
         .FreshSelf(name) => "effect {name} can't rest on itself",
+        .VouchesForUntrusted(name) => "effect {name} can't both be untrusted and vouch for its answers",
         .FreshTwice(name, named) => if named == "" {
             "effect {name} has two catch-all fresh clauses"
         } else {
@@ -283,6 +286,9 @@ private fun check_identity(e: Effect): Result<(), Problem> {
     }
     if e.kind != EffectKind.Set && e.kind != EffectKind.Change && e.keys != 0 {
         return Err(Problem.KeysOnUnkeyed(e.name));
+    }
+    if e.untrusted && e.vouches {
+        return Err(Problem.VouchesForUntrusted(e.name));
     }
     let mut named: Set<u16> = Set {};
     for p of e.identity {

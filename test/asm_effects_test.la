@@ -56,6 +56,9 @@ fun effect_lines_build_the_effects_section_in_order() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [],
         },
         Effect {
@@ -66,6 +69,9 @@ fun effect_lines_build_the_effects_section_in_order() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [],
         },
     ]);
@@ -189,6 +195,9 @@ fun the_approve_program_runs_and_yields() {
                 timeout: 0,
                 keys: 0,
                 fresh: [],
+                untrusted: false,
+                vouches: false,
+                trusted: false,
                 args: [Value.Int(500)],
                 identity: [],
                 depends: [],
@@ -256,6 +265,9 @@ fun each_kind_and_identity_reads() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [],
         },
         Effect {
@@ -266,6 +278,9 @@ fun each_kind_and_identity_reads() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [],
         },
         Effect {
@@ -276,6 +291,9 @@ fun each_kind_and_identity_reads() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [0],
         },
         Effect {
@@ -286,6 +304,9 @@ fun each_kind_and_identity_reads() {
             timeout: 0,
             keys: 0,
             fresh: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
             identity: [0, 1],
         },
     ]);
@@ -306,6 +327,9 @@ fun the_objective_program_yields_its_kind_and_identity() {
                 timeout: 0,
                 keys: 0,
                 fresh: [],
+                untrusted: false,
+                vouches: false,
+                trusted: false,
                 args: [Value.Int(8812), Value.Int(40)],
                 identity: [Value.Int(8812)],
                 depends: [],
@@ -343,7 +367,7 @@ fun identity_needs_positions() {
     assert_eq(
         e2.problem,
         AsmProblem.Expected(
-            "identity, doubt, timeout, keys, or the end of the line",
+            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, or the end of the line",
             "the name \"by\"",
         ),
     );
