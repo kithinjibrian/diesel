@@ -1,0 +1,89 @@
+/**
+ * Where a function's branches meet again: for each `JMPF`, the first
+ * instruction every path from it must reach, its immediate
+ * post-dominator. Computed once, when a program is loaded.
+ *
+ * A branch on a value decides exactly the instructions that run before
+ * its paths meet, so that is where the value's influence through the
+ * branch ends.
+ */
+
+import instr { Instr };
+
+/**
+ * Returns, for each instruction of `code`, where its paths meet again if
+ * it is a `JMPF`, and -1 otherwise. `code.len` stands for the function's
+ * end, reached by returning.
+ */
+fun meeting_points(code: Instr[]): i64[] {
+    let n = code.len;
+    let exit = n;
+    let mut succ: i64[][] = [];
+    for at in 0..n {
+        succ.push(successors(at, code[at], n));
+    }
+    // pdom[v][w]: whether w post-dominates v. Every path from v to the end
+    // passes w. The end post-dominates only itself; everything else starts
+    // as everything and shrinks to the answer.
+    let mut pdom: bool[][] = [];
+    for v in 0..n + 1 {
+        pdom.push([v != exit; n + 1]);
+    }
+    pdom[exit][exit] = true;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for v in 0..n {
+            let mut next = [true; n + 1];
+            for s of succ[v] {
+                for w in 0..n + 1 {
+                    next[w] = next[w] && pdom[s][w];
+                }
+            }
+            next[v] = true;
+            if next != pdom[v] {
+                pdom[v] = next;
+                changed = true;
+            }
+        }
+    }
+    let mut meets = [-1; n];
+    for v in 0..n {
+        match code[v] {
+            .JmpF(_, _) => {
+                meets[v] = immediate(pdom, v, n);
+            }
+            _ => {}
+        }
+    }
+    meets
+}
+
+/** Returns where control can go after the instruction at `at`: the end is `n`. */
+fun successors(at: i64, i: Instr, n: i64): i64[] = match i {
+    .Jmp(d) => [at + 1 + d as i64],
+    .JmpF(_, d) => [at + 1, at + 1 + d as i64],
+    .Ret(_) | .RetNil => [n],
+    // `load` makes every function end in a jump or a return, so `at + 1` exists.
+    _ => [at + 1],
+};
+
+/**
+ * Returns `v`'s immediate post-dominator: of the instructions that
+ * post-dominate it, the nearest, which is the one post-dominated by all
+ * the others, so the one with the most post-dominators of its own.
+ */
+fun immediate(pdom: bool[][], v: i64, n: i64): i64 {
+    let mut best = n;
+    let mut most = -1;
+    for w in 0..n + 1 {
+        if w != v && pdom[v][w] {
+            let count = pdom[w].iter().filter(fun(b) = b).count();
+            if count > most {
+                most = count;
+                best = w;
+            }
+        }
+    }
+    best
+}

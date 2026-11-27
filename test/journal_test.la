@@ -31,6 +31,7 @@ fun req(
     keys: 0,
     args: args,
     identity: identity,
+    depends: [],
 };
 
 fun refund(seq: i64): Request = req(seq, "refund", EffectKind.Change, [int(8812), int(400)], [

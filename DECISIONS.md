@@ -810,3 +810,34 @@ lifetimes, and doesn't against this one.
 
 **Rules out, for now:** freshness of the facts a decision rests on, timers a program sets itself,
 clock skew between hosts, calendars and time zones.
+
+### 28. Every value carries the set of effects it depends on, through branches until they meet
+
+**Decision:** The VM keeps a label beside every register: the set of effects, by their place in
+the run (`Request.seq`), whose answers its value depends on. An answer is labelled with its own
+effect; every other instruction that writes a register gives it the union of the labels of the
+registers it read; constants and fresh registers have none.
+
+A `JMPF` on a labelled value adds that label to the frame's branch label until the two paths meet
+again, at the branch's immediate post-dominator, which `load` computes for every `JMPF`. Every
+register written under a branch label, and every answer, is joined with it. A branch meeting where
+the innermost open one does joins it instead of stacking. A callee starts under its caller's
+branch label; its return value carries the callee's.
+
+A request's `depends` is the union of its arguments' labels and the branch label: what the effect
+rests on. Labels and open branches are saved with runs (format 5) and checked on restore; replay
+reproduces them exactly. Nothing is refused because of a label yet: freshness and untrusted text
+come next.
+
+**Why:** Chosen over declaring each effect's dependencies, so a dependency can't be forgotten, and
+because the same labels serve untrusted text. Branches must count, since the inputs that matter,
+like a manager's decision, often decide whether an effect runs rather than being its arguments;
+ending a branch's influence where its paths meet keeps one early decision from tainting the rest
+of the run. Labels are effect numbers, not times, so the VM still has no clock; the journal knows
+when each was answered.
+
+**Known limit:** a register written only on a branch that didn't run keeps its old label, though
+its value still depends on the branch's condition. Full information-flow control refuses such
+writes; that is left for when a policy needs it.
+
+**Rules out, for now:** any policy on labels, and labels with times or names in them.

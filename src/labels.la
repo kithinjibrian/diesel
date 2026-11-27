@@ -1,0 +1,173 @@
+/**
+ * Provenance: for every register, the set of effects whose answers its
+ * value depends on, and for every frame, the branches that decided where
+ * it is. A label is a set of effect numbers (the places in the run that
+ * `Request.seq` gives), kept in ascending order.
+ *
+ * A value written by an instruction depends on what the instruction read
+ * and on the branch label: the labels of the conditions of every `JMPF`
+ * whose paths haven't met again yet. That is how a refund that only runs
+ * because a decision said yes comes to depend on the decision. The VM
+ * calls the tracker; the tracker holds no values and no clock.
+ */
+
+import instr { Instr };
+
+/** A branch whose paths haven't met yet: where they meet, and its condition's label. */
+struct Scope {
+    until: i64,
+    label: i64[],
+}
+
+/** One frame's branch label: what it was called under, and its open branches. */
+struct Flow {
+    inherited: i64[],
+    scopes: Scope[],
+}
+
+/** The labels of a whole run, kept beside the VM's registers and frames. */
+struct Tracker {
+    /** One label per register of the stack, in the same order. */
+    labels: i64[][],
+    /** One flow per frame, the running one last. */
+    flows: Flow[],
+    /** The branch label when the waiting effect was asked, for its answer. */
+    pending: i64[],
+}
+
+impl Tracker {
+    /** A run about to start, with `registers` registers in its entry frame, every one unlabelled. */
+    fun new(registers: i64): Self = Self {
+        labels: [[]; registers],
+        flows: [Flow { inherited: [], scopes: [] }],
+        pending: [],
+    };
+
+    /** Returns the running frame's branch label. */
+    fun branch(self): i64[] {
+        let f = self.flows[self.flows.len - 1];
+        let mut out = f.inherited;
+        for s of f.scopes {
+            out = union(out, s.label);
+        }
+        out
+    }
+
+    /** Closes the running frame's branches whose paths meet at `ip`, the next instruction. */
+    fun reach(mut self, ip: i64) {
+        let top = self.flows.len - 1;
+        let open = self.flows[top].scopes;
+        if open.iter().any(fun(s) = s.until == ip) {
+            self.flows[top].scopes = open.filter(fun(s) = s.until != ip);
+        }
+    }
+
+    /** Labels register `at` as written from registers `from`, under the branch label. */
+    fun write(mut self, at: i64, from: i64[]) {
+        let mut l = self.branch();
+        for r of from {
+            l = union(l, self.labels[r]);
+        }
+        self.labels[at] = l;
+    }
+
+    /**
+     * Opens a branch on register `cond` until `until`. A condition with no
+     * label decides nothing about effects; a branch meeting where the
+     * innermost one does joins it, so a loop doesn't grow the scopes.
+     */
+    fun branch_on(mut self, cond: i64, until: i64) {
+        let l = self.labels[cond];
+        if l.len == 0 {
+            return;
+        }
+        let top = self.flows.len - 1;
+        let n = self.flows[top].scopes.len;
+        if n > 0 && self.flows[top].scopes[n - 1].until == until {
+            self.flows[top].scopes[n - 1].label = union(self.flows[top].scopes[n - 1].label, l);
+        } else {
+            self.flows[top].scopes.push(Scope { until: until, label: l });
+        }
+    }
+
+    /** A call: the callee's registers, its arguments' labels copied, and the caller's branch label. */
+    fun call(mut self, args: i64, n: i64, registers: i64) {
+        let inherited = self.branch();
+        for i in 0..registers {
+            let l = if i < n { self.labels[args + i] } else { [] };
+            self.labels.push(l);
+        }
+        self.flows.push(Flow { inherited: inherited, scopes: [] });
+    }
+
+    /**
+     * A return: the value's label (none for `RETNIL`) joined with the
+     * callee's branch label lands on the caller's register `result`.
+     */
+    fun ret(mut self, value: Option<i64>, registers: i64, result: i64) {
+        let mut l = self.branch();
+        match value {
+            .Some(r) => {
+                l = union(l, self.labels[r]);
+            }
+            .None => {}
+        }
+        let _ = self.flows.pop();
+        for _ in 0..registers {
+            let _ = self.labels.pop();
+        }
+        self.labels[result] = union(l, self.branch());
+    }
+
+    /** An effect asked with `n` arguments from `args`: returns what it depends on. */
+    fun ask(mut self, args: i64, n: i64): i64[] {
+        let b = self.branch();
+        self.pending = b;
+        let mut l = b;
+        for i in 0..n {
+            l = union(l, self.labels[args + i]);
+        }
+        l
+    }
+
+    /** The answer to effect `seq` lands on register `at`. */
+    fun answer(mut self, at: i64, seq: i64) {
+        self.labels[at] = union([seq], self.pending);
+    }
+}
+
+/** Returns two ascending sets joined, ascending, without repeats. */
+fun union(a: i64[], b: i64[]): i64[] {
+    let mut out: i64[] = [];
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.len || j < b.len {
+        let next = if j >= b.len || i < a.len && a[i] <= b[j] { a[i] } else { b[j] };
+        if i < a.len && a[i] == next {
+            i += 1;
+        }
+        if j < b.len && b[j] == next {
+            j += 1;
+        }
+        out.push(next);
+    }
+    out
+}
+
+/**
+ * Returns the register an ordinary instruction writes and those it reads;
+ * `None` for those the VM handles itself: jumps, calls, returns, effects,
+ * and `PRINT`, which writes no register.
+ */
+fun data(i: Instr): Option<(u8, u8[])> = match i {
+    .Move(a, b) => Some((a, [b])),
+    .LoadK(a, _) => Some((a, [])),
+    .LoadNil(a) => Some((a, [])),
+    .LoadBool(a, _) => Some((a, [])),
+    .Add(a, b, c) | .Sub(a, b, c) | .Mul(a, b, c) | .Div(a, b, c) | .Mod(a, b, c) => Some(
+        (a, [b, c]),
+    ),
+    .Eq(a, b, c) | .Lt(a, b, c) | .Le(a, b, c) | .Concat(a, b, c) => Some((a, [b, c])),
+    .Neg(a, b) | .Not(a, b) | .Len(a, b) | .Str(a, b) | .Refused(a, b) => Some((a, [b])),
+    _ => None,
+};

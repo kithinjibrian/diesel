@@ -13,9 +13,11 @@
 import value { Value };
 import load { Loaded };
 import program { EffectKind };
-import stops { RunError, Fault, Stop, Request };
+import stops { RunError, Fault, Stop, Request, Frame };
 import instr { Instr };
+import labels { Tracker };
 import text;
+import numbers;
 
 /** What running one instruction leads to: the next one, the end, or a wait for an effect. */
 enum Step {
@@ -26,18 +28,6 @@ enum Step {
 
 /** How many frames a VM allows unless it is told otherwise, the entry's included. */
 const FRAME_LIMIT: i64 = 10_000;
-
-/** One function running: which, where it is, and where its registers start. */
-struct Frame {
-    /** The number of the function running. */
-    function: u16,
-    /** The position of the next instruction to run. */
-    ip: i64,
-    /** Where the function's window of registers starts in the stack. */
-    base: i64,
-    /** The caller's register waiting for this call's result; the entry's frame never uses it. */
-    result: u8,
-}
 
 /** The machine: a loaded program and everything it changes as it runs. */
 public struct Vm {
@@ -59,6 +49,8 @@ public struct Vm {
     private asked: i64,
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
+    /** Which effects every register's value depends on, and each frame's branches. */
+    private tracker: Tracker,
 }
 
 impl Vm {
@@ -84,6 +76,7 @@ impl Vm {
             waiting: None,
             asked: 0,
             finished: false,
+            tracker: Tracker.new(entry.registers() as i64),
         }
     }
 
@@ -99,6 +92,7 @@ impl Vm {
         output: string[],
         asked: i64,
         waiting: bool,
+        tracker: Tracker,
     ): Self {
         let mut machine = Self {
             program: l,
@@ -109,8 +103,11 @@ impl Vm {
             waiting: None,
             asked: asked,
             finished: false,
+            tracker: tracker,
         };
         if waiting {
+            // Nothing has run since the effect was asked, so its branch label is the one now.
+            machine.tracker.pending = machine.tracker.branch();
             // `snapshot` checked that the top frame is just after an `EFFECT`.
             let top = frames[frames.len - 1];
             match l.functions()[top.function].code()[top.ip - 1] {
@@ -132,6 +129,9 @@ impl Vm {
 
     /** Returns how many effects the run has asked, the waiting one included. */
     fun asked(self): i64 = self.asked;
+
+    /** Returns the labels of every register and the frames' branches, for `snapshot` to save. */
+    fun tracker(self): Tracker = self.tracker;
 
     /** Returns the program this VM runs. */
     fun program(self): Loaded = self.program;
@@ -185,8 +185,9 @@ impl Vm {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((at, _)) => {
+            .Some((at, r)) => {
                 self.stack[at] = answer;
+                self.tracker.answer(at, r.seq);
                 self.waiting = None;
             }
             .None => {
@@ -207,13 +208,27 @@ impl Vm {
         loop {
             let top = self.frames.len - 1;
             let frame = self.frames[top];
-            let i = self.program.functions()[frame.function].code()[frame.ip];
+            let f = self.program.functions()[frame.function];
+            let i = f.code()[frame.ip];
+            self.tracker.reach(frame.ip);
             // Move on before running the instruction: a jump's distance counts
             // from the instruction after it, and a resumed effect carries on
             // after its own instruction.
             self.frames[top].ip = frame.ip + 1;
             match self.step(i) {
-                .Ok(.Next) => {}
+                .Ok(.Next) => match i {
+                    .JmpF(a, _) => self.tracker.branch_on(
+                        frame.base + a as i64,
+                        f.meets()[frame.ip],
+                    ),
+                    _ => match labels.data(i) {
+                        .Some((a, reads)) => self.tracker.write(
+                            frame.base + a as i64,
+                            reads.map(fun(r) = frame.base + r as i64),
+                        ),
+                        .None => {}
+                    },
+                },
                 .Ok(.Done(v)) => {
                     self.finished = true;
                     return Ok(Stop.Done(v));
@@ -249,38 +264,52 @@ impl Vm {
                 self.set(a, Value.Bool(v));
             }
             .Add(a, b, c) => {
-                self.arith("ADD", a, b, c, fun(x, y) = x.checked_add(y))?;
+                self.set(
+                    a,
+                    numbers.arith(
+                        "ADD",
+                        b,
+                        self.get(b),
+                        c,
+                        self.get(c),
+                        fun(x, y) = x.checked_add(y),
+                    )?,
+                );
             }
             .Sub(a, b, c) => {
-                self.arith("SUB", a, b, c, fun(x, y) = x.checked_sub(y))?;
+                self.set(
+                    a,
+                    numbers.arith(
+                        "SUB",
+                        b,
+                        self.get(b),
+                        c,
+                        self.get(c),
+                        fun(x, y) = x.checked_sub(y),
+                    )?,
+                );
             }
             .Mul(a, b, c) => {
-                self.arith("MUL", a, b, c, fun(x, y) = x.checked_mul(y))?;
+                self.set(
+                    a,
+                    numbers.arith(
+                        "MUL",
+                        b,
+                        self.get(b),
+                        c,
+                        self.get(c),
+                        fun(x, y) = x.checked_mul(y),
+                    )?,
+                );
             }
             .Div(a, b, c) => {
-                if self.int("DIV", c)? == 0 {
-                    return Err(Fault.DivisionByZero("DIV"));
-                }
-                self.arith("DIV", a, b, c, fun(x, y) = x.checked_div(y))?;
+                self.set(a, numbers.div(b, self.get(b), c, self.get(c))?);
             }
             .Mod(a, b, c) => {
-                let x = self.int("MOD", b)?;
-                let y = self.int("MOD", c)?;
-                if y == 0 {
-                    return Err(Fault.DivisionByZero("MOD"));
-                }
-                // The smallest int % -1 overflows in Lugha, though the answer is 0;
-                // anything % -1 is 0.
-                self.set(a, Value.Int(if y == -1 { 0 } else { x % y }));
+                self.set(a, numbers.modulo(b, self.get(b), c, self.get(c))?);
             }
             .Neg(a, b) => {
-                let x = self.int("NEG", b)?;
-                match 0.checked_sub(x) {
-                    .Some(n) => self.set(a, Value.Int(n)),
-                    .None => {
-                        return Err(Fault.Overflow("NEG"));
-                    }
-                }
+                self.set(a, numbers.neg(b, self.get(b))?);
             }
             .Eq(a, b, c) => {
                 self.set(a, Value.Bool(self.get(b) == self.get(c)));
@@ -325,10 +354,10 @@ impl Vm {
                 self.call(a, callee)?;
             }
             .Ret(a) => {
-                return Ok(self.ret(self.get(a)));
+                return Ok(self.ret(self.get(a), Some(a)));
             }
             .RetNil => {
-                return Ok(self.ret(Value.Nil));
+                return Ok(self.ret(Value.Nil, None));
             }
             .Effect(a, e) => {
                 return Ok(Step.Yield(self.ask(a, e)));
@@ -343,6 +372,7 @@ impl Vm {
      * for the answer.
      */
     fun ask(mut self, a: u8, e: u16): Request {
+        self.tracker.pending = self.tracker.branch();
         let r = self.request_for(a, e, self.asked);
         self.asked += 1;
         self.waiting = Some((self.base() + a as i64, r));
@@ -359,6 +389,10 @@ impl Vm {
         }
         // `load` checked that every identity position is an argument.
         let identity = effect.identity.map(fun(p) = args[p as i64]);
+        let mut depends = self.tracker.branch();
+        for i in 0..effect.params as i64 {
+            depends = labels.union(depends, self.tracker.labels[self.base() + a as i64 + i]);
+        }
         Request {
             seq: seq,
             effect: e,
@@ -369,6 +403,7 @@ impl Vm {
             keys: effect.keys,
             args: args,
             identity: identity,
+            depends: depends,
         }
     }
 
@@ -396,6 +431,7 @@ impl Vm {
         for i in 0..f.params() as i64 {
             self.stack[base + i] = self.stack[caller.base + a as i64 + i];
         }
+        self.tracker.call(caller.base + a as i64, f.params() as i64, f.registers() as i64);
         self.frames.push(Frame { function: callee, ip: 0, base: base, result: a });
         Ok(())
     }
@@ -405,11 +441,18 @@ impl Vm {
      * program is done; from any other, its frame and window go, and `v`
      * lands in the caller's register that was waiting for it.
      */
-    fun ret(mut self, v: Value): Step {
+    fun ret(mut self, v: Value, from: Option<u8>): Step {
         if self.frames.len == 1 {
             return Step.Done(v);
         }
         let callee = self.frames[self.frames.len - 1];
+        let caller = self.frames[self.frames.len - 2];
+        let registers = self.program.functions()[callee.function].registers() as i64;
+        self.tracker.ret(
+            from.map(fun(r) = callee.base + r as i64),
+            registers,
+            caller.base + callee.result as i64,
+        );
         let _ = self.frames.pop();
         // Lugha arrays have no truncate, so the window goes one register at a time.
         for _ in 0..self.program.functions()[callee.function].registers() as i64 {
@@ -430,32 +473,6 @@ impl Vm {
     fun set(mut self, r: u8, v: Value) {
         let at = self.base() + r as i64;
         self.stack[at] = v;
-    }
-
-    /** Returns register `r` as an int, or `NotAnInt` naming the instruction that needed it. */
-    fun int(self, name: string, r: u8): Result<i64, Fault> = match self.get(r) {
-        .Int(n) => Ok(n),
-        v => Err(Fault.NotAnInt(name, r, v)),
-    };
-
-    /** Sets `rA` to `op` of the ints in `rB` and `rC`, or gives `Overflow` when `op` has no answer. */
-    fun arith(
-        mut self,
-        name: string,
-        a: u8,
-        b: u8,
-        c: u8,
-        op: fun(i64, i64): Option<i64>,
-    ): Result<(), Fault> {
-        let x = self.int(name, b)?;
-        let y = self.int(name, c)?;
-        match op(x, y) {
-            .Some(n) => {
-                self.set(a, Value.Int(n));
-                Ok(())
-            }
-            .None => Err(Fault.Overflow(name)),
-        }
     }
 
     /** Moves the running function's `ip` by a distance. */

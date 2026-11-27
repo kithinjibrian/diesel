@@ -3,11 +3,13 @@
  *
  * Its modules live beside this file in `src/`:
  * - `instr` encodes instructions into 32-bit words and decodes them;
- * - `value` holds what a register can hold, and `text` does the work of
- *   the string instructions;
+ * - `value` holds what a register can hold; `text` and `numbers` do the work
+ *   of the string and integer instructions;
  * - `program` lays a program out as its sections;
- * - `load` checks a program before it runs;
- * - `vm` runs a loaded program, and `stops` holds what running gives back;
+ * - `load` checks a program before it runs, with `flow` finding where each
+ *   branch's paths meet;
+ * - `vm` runs a loaded program, `stops` holds what running gives back, and
+ *   `labels` tracks which effects each value depends on;
  * - `snapshot` saves a run as bytes and restores it, checked, using the
  *   formats of `bytes` and the program's `fingerprint`;
  * - `journal` records a run's effects before and after they are performed,

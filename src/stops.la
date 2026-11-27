@@ -90,4 +90,22 @@ public struct Request {
     public args: Value[],
     /** The values of the arguments that identify this use, in declared order; empty when none do. */
     public identity: Value[],
+    /**
+     * The effects, by place in the run, whose answers this one rests on:
+     * through its arguments, and through the branches that led to it.
+     * Ascending.
+     */
+    public depends: i64[],
 } with Eq
+
+/** One function running: which, where it is, and where its registers start. */
+struct Frame {
+    /** The number of the function running. */
+    function: u16,
+    /** The position of the next instruction to run. */
+    ip: i64,
+    /** Where the function's window of registers starts in the stack. */
+    base: i64,
+    /** The caller's register waiting for this call's result; the entry's frame never uses it. */
+    result: u8,
+}

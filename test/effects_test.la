@@ -53,6 +53,7 @@ fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
         keys: 0,
         args: args,
         identity: [],
+        depends: [],
     }),
 );
 
@@ -315,6 +316,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
                 keys: 0,
                 args: [int(7), int(8), int(9)],
                 identity: [int(9), int(7)],
+                depends: [],
             }),
         ),
     );

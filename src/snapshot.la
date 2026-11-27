@@ -12,14 +12,15 @@ import bytes { Reader, ReadError, put_u16, put_len, put_i64, put_value, put_text
 import instr { Instr };
 import load { Loaded };
 import value { Value };
-import vm { Vm, Frame };
+import vm { Vm };
+import labels { Tracker, Flow, Scope };
 import text;
-import stops { Fault };
+import stops { Fault, Frame };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -94,7 +95,36 @@ public fun save(machine: Vm): Result<u8[], Fault> {
     for line of output {
         put_text(mut out, line);
     }
+    let t = machine.tracker();
+    for l of t.labels {
+        put_label(mut out, l);
+    }
+    for f of t.flows {
+        put_label(mut out, f.inherited);
+        put_len(mut out, f.scopes.len);
+        for sc of f.scopes {
+            put_i64(mut out, sc.until);
+            put_label(mut out, sc.label);
+        }
+    }
     Ok(out)
+}
+
+/** Adds a label: how many effect numbers, then each. */
+fun put_label(mut out: u8[], l: i64[]) {
+    put_len(mut out, l.len);
+    for n of l {
+        put_i64(mut out, n);
+    }
+}
+
+/** Reads a label written by `put_label`. */
+fun read_label(mut r: Reader): Result<i64[], RestoreError> {
+    let mut l: i64[] = [];
+    for _ in 0..read(r.len())? {
+        l.push(read(r.int())?);
+    }
+    Ok(l)
 }
 
 /**
@@ -137,11 +167,29 @@ public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
     for _ in 0..read(r.len())? {
         output.push(read(r.text())?);
     }
+    // One label per register, then one flow per frame: their counts come
+    // from the registers and frames just read.
+    let mut marks: i64[][] = [];
+    for _ in 0..stack.len {
+        marks.push(read_label(mut r)?);
+    }
+    let mut flows: Flow[] = [];
+    for _ in 0..frames.len {
+        let inherited = read_label(mut r)?;
+        let mut scopes: Scope[] = [];
+        for _ in 0..read(r.len())? {
+            let until = read(r.int())?;
+            scopes.push(Scope { until: until, label: read_label(mut r)? });
+        }
+        flows.push(Flow { inherited: inherited, scopes: scopes });
+    }
     if r.left() > 0 {
         return Err(RestoreError.TrailingBytes(r.left()));
     }
     check(program, state, limit, asked, frames, stack, output)?;
-    Ok(Vm.from_saved(program, limit, frames, stack, output, asked, state == WAITING))
+    let tracker = Tracker { labels: marks, flows: flows, pending: [] };
+    check_labels(program, asked, frames, tracker)?;
+    Ok(Vm.from_saved(program, limit, frames, stack, output, asked, state == WAITING, tracker))
 }
 
 /** A reading error, as a restore error. */
@@ -228,6 +276,46 @@ fun check(
         .Some(.Effect(_, _)) => Ok(()),
         _ => Err(impossible("a waiting run isn't just after an EFFECT")),
     }
+}
+
+/**
+ * Checks a run's labels: every label names only effects the run has
+ * asked, in ascending order, and every open branch meets inside its
+ * frame's function and has a label.
+ */
+fun check_labels(
+    program: Loaded,
+    asked: i64,
+    frames: Frame[],
+    t: Tracker,
+): Result<(), RestoreError> {
+    let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
+    let sound = fun(l: i64[]): bool {
+        for i in 0..l.len {
+            if l[i] < 0 || l[i] >= asked || i > 0 && l[i] <= l[i - 1] {
+                return false;
+            }
+        }
+        true
+    };
+    for l of t.labels {
+        if !sound(l) {
+            return Err(impossible("a register depends on an effect the run never asked"));
+        }
+    }
+    for k in 0..frames.len {
+        let f = t.flows[k];
+        let len = program.functions()[frames[k].function].code().len;
+        if !sound(f.inherited) {
+            return Err(impossible("frame {k} was called under an effect the run never asked"));
+        }
+        for sc of f.scopes {
+            if sc.until < 0 || sc.until > len || sc.label.len == 0 || !sound(sc.label) {
+                return Err(impossible("frame {k} has a branch that can't be"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /** Returns the instruction just before a frame's `ip`: the one it is paused after, if there is one. */

@@ -110,6 +110,7 @@ fun a_waiting_run_saves_restores_and_carries_on() {
                 keys: 0,
                 args: [int(500)],
                 identity: [],
+                depends: [],
             }),
         ),
     );

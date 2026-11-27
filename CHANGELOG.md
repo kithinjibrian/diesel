@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## Every value remembers which effects it came from
+
+- The VM labels every register with the effects whose answers its value depends on: an answer is
+  labelled with its own effect, and an instruction's result with the labels of what it read.
+- Branches count too: after `JMPF` on a labelled value, everything written until the two paths
+  meet again carries the condition's label, so a refund that only runs because a decision said
+  yes depends on the decision. Where the paths meet is found once, when the program loads.
+- A request says what its effect rests on: `Request.depends`, the effects behind its arguments
+  and the branches that led to it.
+- Labels are saved with runs (format 5) and checked on restore, and replay reproduces them.
+- Known limit: a register written only on a branch that didn't run keeps its old label.
+- Integer arithmetic moved into `numbers`, and the frame record into `stops`.
+
 ## The journal knows the time: waits time out, and forgotten keys aren't sent again
 
 - The host's clock, in seconds since 1970, is passed to every journal call and recorded: each
