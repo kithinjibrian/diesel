@@ -347,6 +347,7 @@ fun an_effect_prints_by_name() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 identity: [],
             },
         ],

@@ -43,7 +43,12 @@ public fun disassemble(p: Program): Result<string, LoadError> {
         };
         let timeout = if e.timeout > 0 { " timeout " + duration(e.timeout) } else { "" };
         let keys = if e.keys > 0 { " keys " + duration(e.keys) } else { "" };
-        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{identity}\n";
+        let mut fresh = "";
+        for f of e.fresh {
+            let named = if f.effect == "" { "" } else { f.effect + " " };
+            fresh = fresh + " fresh " + named + duration(f.within);
+        }
+        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{fresh}{identity}\n";
     }
     if effects.len > 0 {
         text = text + "\n";

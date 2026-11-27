@@ -1,8 +1,9 @@
 /**
  * Reads a `.effect` line on its own: `.effect NAME PARAMS KIND`, then, in
  * any order, at most one each of `doubt ask` or `doubt skip`, `timeout N
- * UNIT`, `keys N UNIT`, and `identity` with argument positions. `UNIT` is
- * `seconds`, `minutes`, `hours` or `days`.
+ * UNIT`, `keys N UNIT`, and `identity` with argument positions, and any
+ * number of `fresh NAME N UNIT` and `fresh N UNIT`. `UNIT` is `seconds`,
+ * `minutes`, `hours` or `days`.
  *
  * Doesn't know about other effects or the program being read: the reader
  * checks for duplicates, and `load` checks that the positions and the
@@ -12,7 +13,7 @@
 import asm_error { AsmError, AsmProblem };
 import asm_lexer { Token, Kind };
 import asm_operands { count_at, check_name, fail };
-import program { Effect, EffectKind, Doubt };
+import program { Effect, EffectKind, Doubt, Fresh };
 
 /**
  * Returns the effect a `.effect` line declares, the tokens from `start` up
@@ -41,6 +42,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
     let mut doubt: Option<Doubt> = None;
     let mut timeout: Option<i64> = None;
     let mut keys: Option<i64> = None;
+    let mut fresh: Fresh[] = [];
     let mut at = start + 4;
     while at < end {
         let t = tokens[at];
@@ -57,6 +59,18 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
             .Name(word) if word == "timeout" && timeout.is_none() => {
                 timeout = Some(duration_at(tokens, at + 1, end, line)?);
                 at += 3;
+            }
+            .Name(word) if word == "fresh" => {
+                // `fresh NAME N UNIT` names the effect; `fresh N UNIT` covers anything else.
+                if at + 1 >= end {
+                    return Err(fail(line, AsmProblem.BadEffectLine));
+                }
+                let (named, from) = match tokens[at + 1].kind {
+                    .Name(n) => (n, at + 2),
+                    _ => ("", at + 1),
+                };
+                fresh.push(Fresh { effect: named, within: duration_at(tokens, from, end, line)? });
+                at = from + 2;
             }
             .Name(word) if word == "keys" && keys.is_none() => {
                 keys = Some(duration_at(tokens, at + 1, end, line)?);
@@ -84,6 +98,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
         doubt: doubt.unwrap_or(Doubt.Ask),
         timeout: timeout.unwrap_or(0),
         keys: keys.unwrap_or(0),
+        fresh: fresh,
     };
     Ok((e, token))
 }

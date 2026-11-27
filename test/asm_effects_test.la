@@ -55,6 +55,7 @@ fun effect_lines_build_the_effects_section_in_order() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [],
         },
         Effect {
@@ -64,6 +65,7 @@ fun effect_lines_build_the_effects_section_in_order() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [],
         },
     ]);
@@ -186,6 +188,7 @@ fun the_approve_program_runs_and_yields() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 args: [Value.Int(500)],
                 identity: [],
                 depends: [],
@@ -252,6 +255,7 @@ fun each_kind_and_identity_reads() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [],
         },
         Effect {
@@ -261,6 +265,7 @@ fun each_kind_and_identity_reads() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [],
         },
         Effect {
@@ -270,6 +275,7 @@ fun each_kind_and_identity_reads() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [0],
         },
         Effect {
@@ -279,6 +285,7 @@ fun each_kind_and_identity_reads() {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [0, 1],
         },
     ]);
@@ -298,6 +305,7 @@ fun the_objective_program_yields_its_kind_and_identity() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 args: [Value.Int(8812), Value.Int(40)],
                 identity: [Value.Int(8812)],
                 depends: [],

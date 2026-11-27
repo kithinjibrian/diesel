@@ -18,6 +18,7 @@ import snapshot;
 import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
+import sim_rules;
 import sim_world { World, Dice, respond, really_do, checked, shown_reply };
 
 /** How a simulation answers effects, and how often each fault happens. */
@@ -97,8 +98,10 @@ public struct Report {
     public doubts: string[],
     /** The keys of irreversible effects taken as not sent under `doubt skip`. */
     public skipped: string[],
-    /** The keys of waits that timed out. */
+    /** The keys of waits that timed out, and of effects refused as stale. */
     public timed_out: string[],
+    /** Effects first sent while something they rest on was staler than they allow. */
+    public stale_sends: string[],
     /** What happened, in order. */
     public trace: string[],
     /** The rules this run broke; empty when it broke none. */
@@ -157,7 +160,7 @@ public fun run(text: string, seed: u64, config: Config): Report {
     };
     let plain = once(loaded, seed, no_faults(config));
     let mut r = once(loaded, seed, config);
-    r.broken = broken(r, plain);
+    r.broken = sim_rules.broken(r, plain);
     r
 }
 
@@ -176,6 +179,7 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     doubts: [],
     skipped: [],
     timed_out: [],
+    stale_sends: [],
     trace: [],
     broken: [],
 };
@@ -194,6 +198,11 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
         now: 1_700_000_000,
         first_seen: Map {},
         replies: Map {},
+        answered: Map {},
+        seq_names: Map {},
+        sent: Set {},
+        decided: Map {},
+        stale_sends: [],
         done: Map {},
         kinds: Map {},
         names: Map {},
@@ -251,6 +260,12 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
             };
             disk.journal = Some(log.save());
             match begun {
+                .Perform(i) if !world.decided.has(i.seq) => {
+                    world.decided[i.seq] = world.now;
+                }
+                _ => {}
+            }
+            match begun {
                 .Answered(v) => {
                     report.trace.push("{at}: answered from the journal");
                     answer = v;
@@ -290,6 +305,7 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
                             match log.finish(intent.seq, reply, world.now).unwrap() {
                                 .Resume(v) => {
                                     answer = v;
+                                    world.answered[intent.seq] = world.now;
                                     disk.journal = Some(log.save());
                                     if dice.roll(config.crash) {
                                         crashed_at = Some("before resuming");
@@ -362,7 +378,12 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
         if e.state == EntryState.Refused("timed out") {
             report.timed_out.push(e.key);
         }
+        match e.state {
+            .Refused(why) if why.starts_with("stale:") => report.timed_out.push(e.key),
+            _ => {}
+        }
     }
+    report.stale_sends = world.stale_sends;
     report.performed = world.done;
     report.kinds = world.kinds;
     report.names = world.names;
@@ -438,46 +459,3 @@ fun recover(prog: Loaded, disk: Disk, mut report: Report): Result<(Vm, Journal),
         },
     }
 }
-
-/** The rules a run broke, judged against the same program run with no faults. */
-fun broken(r: Report, plain: Report): string[] {
-    let mut out: string[] = [];
-    for (key, n) of r.performed {
-        let once_only = match r.kinds.get(key) {
-            .Some(.Read) => false,
-            _ => true,
-        };
-        if once_only && n > 1 {
-            out.push("{shown(r, key)} was performed {n} times");
-        }
-    }
-    // A run that took an effect as not sent under `doubt skip`, or whose wait
-    // timed out after an outage, was told so, and may rightly go another way
-    // than a run with no faults.
-    if r.skipped.len > 0 || r.timed_out.len > 0 {
-        return out;
-    }
-    if r.ending != plain.ending {
-        out.push(
-            "the run ended as {r.ending.debug()}, but with no faults it ends as {plain.ending.debug()}",
-        );
-    }
-    for (key, n) of plain.performed {
-        if n > 0 && r.performed.get(key).unwrap_or(0) == 0 {
-            out.push(
-                "{shown(plain, key)} was never performed, though a run with no faults performs it",
-            );
-        }
-    }
-    for (key, n) of r.performed {
-        if n > 0 && plain.performed.get(key).unwrap_or(0) == 0 {
-            out.push(
-                "{shown(r, key)} was performed, though a run with no faults never performs it",
-            );
-        }
-    }
-    out
-}
-
-/** Returns a key as `effect (key K)`. */
-fun shown(r: Report, key: string): string = "{r.names.get(key).unwrap_or("an effect")} (key {key})";

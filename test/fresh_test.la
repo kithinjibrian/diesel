@@ -1,0 +1,178 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.journal { Journal, Begin, Reply, After, EntryState };
+import diesel.load { Loaded, Problem };
+import diesel.program { Fresh };
+import diesel.stops { Stop, Request };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Freshness: an effect isn't sent on what it rests on when that is older
+// than it allows, checked by the journal with the host's time.
+
+const T: i64 = 1_700_000_000;
+const HOUR: i64 = 3_600;
+const DAY: i64 = 86_400;
+
+fun loaded(lines: string[]): Loaded = load.load(
+    assembler.assemble(lines.join("\n")).unwrap(),
+).unwrap();
+
+/** A refund that rests on an order through its argument and on a decision through a branch. */
+fun refund_program(clauses: string): string[] = [
+    ".effect order 1 read",
+    ".effect decision 1 read",
+    ".effect refund 2 change identity 0" + clauses,
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, order",
+    "    LOADK   r1, 1",
+    "    EFFECT  r1, decision",
+    "    JMPF    r1, +3",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "    RET     r0",
+    "    RETNIL",
+];
+
+/**
+ * Runs the refund program, answering the order at `order_at` and the
+ * decision at `decision_at`, and returns what `begin` says about the
+ * refund at `refund_at`.
+ */
+fun refund_at(clauses: string, order_at: i64, decision_at: i64, refund_at: i64): Begin {
+    let mut m = Vm.new(loaded(refund_program(clauses)));
+    let mut j = Journal.new("r");
+    let mut s = m.run();
+    for at of [order_at, decision_at] {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            other => panic("expected an effect, got {other.debug()}"),
+        };
+        match j.begin(r, at).unwrap() {
+            .Perform(i) => {
+                let _ = j.finish(i.seq, Reply.Done(Value.Bool(true)), at).unwrap();
+            }
+            other => panic("expected Perform, got {other.debug()}"),
+        }
+        s = m.resume(Value.Bool(true));
+    }
+    match s {
+        .Ok(.Yield(r)) => j.begin(r, refund_at).unwrap(),
+        other => panic("expected the refund, got {other.debug()}"),
+    }
+}
+
+fun sent(b: Begin): bool = match b {
+    .Perform(_) => true,
+    _ => false,
+};
+
+fun refused(b: Begin): string = match b {
+    .Answered(.Refused(why)) => why,
+    other => panic("expected a refusal, got {other.debug()}"),
+};
+
+@test
+fun facts_fresh_enough_let_it_go() {
+    assert(sent(refund_at(" fresh order 1 hours fresh decision 7 days", T, T, T + HOUR)));
+}
+
+@test
+fun a_fact_older_than_its_limit_stops_it() {
+    let why = refused(refund_at(" fresh order 1 hours", T, T + 2 * DAY, T + 2 * DAY));
+    assert_eq(why, "stale: order was observed 2 days ago");
+}
+
+@test
+fun the_catch_all_covers_what_has_no_limit_of_its_own() {
+    let why = refused(refund_at(" fresh order 3 days fresh 1 days", T, T, T + 2 * DAY));
+    assert_eq(why, "stale: decision was observed 2 days ago");
+}
+
+@test
+fun a_fact_it_rests_on_only_through_a_branch_counts() {
+    // The decision isn't an argument of the refund; the branch on it is.
+    let why = refused(refund_at(" fresh decision 1 hours", T, T, T + 3 * HOUR));
+    assert_eq(why, "stale: decision was observed 3 hours ago");
+}
+
+@test
+fun without_fresh_clauses_nothing_is_stale() {
+    assert(sent(refund_at("", T, T, T + 365 * DAY)));
+}
+
+@test
+fun a_retry_is_never_checked() {
+    let mut m = Vm.new(loaded(refund_program(" fresh order 1 hours")));
+    let mut j = Journal.new("r");
+    let mut s = m.run();
+    for _ in 0..2 {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            other => panic("{other.debug()}"),
+        };
+        let i = match j.begin(r, T).unwrap() {
+            .Perform(i) => i,
+            other => panic("{other.debug()}"),
+        };
+        let _ = j.finish(i.seq, Reply.Done(Value.Bool(true)), T);
+        s = m.resume(Value.Bool(true));
+    }
+    let r = match s {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let first = match j.begin(r, T).unwrap() {
+        .Perform(i) => i,
+        other => panic("{other.debug()}"),
+    };
+    // Its reply is unknown two days later, and again after a crash: sent again, never stale.
+    assert_eq(j.finish(first.seq, Reply.Unknown, T + 2 * DAY), Ok(After.SendAgain(first)));
+    assert_eq(j.begin(r, T + 2 * DAY), Ok(Begin.Perform(first)));
+}
+
+@test
+fun ages_read_in_the_largest_whole_unit() {
+    let cases = [(5, "5 seconds"), (90, "1 minute"), (2 * HOUR, "2 hours"), (DAY + 5, "1 day")];
+    for (secs, text) of cases {
+        let why = refused(refund_at(" fresh order 1 seconds", T, T, T + secs));
+        assert_eq(why, "stale: order was observed {text} ago");
+    }
+}
+
+// Declarations.
+
+fun problem(clauses: string): Problem {
+    match load.load(assembler.assemble(refund_program(clauses).join("\n")).unwrap()) {
+        .Err(e) => e.problem,
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+@test
+fun fresh_clauses_that_cant_be_are_refused() {
+    assert_eq(problem(" fresh invoice 1 hours"), Problem.FreshUnknown("refund", "invoice"));
+    assert_eq(problem(" fresh refund 1 hours"), Problem.FreshSelf("refund"));
+    assert_eq(
+        problem(" fresh order 1 hours fresh order 2 hours"),
+        Problem.FreshTwice("refund", "order"),
+    );
+    assert_eq(problem(" fresh 1 hours fresh 2 hours"), Problem.FreshTwice("refund", ""));
+}
+
+@test
+fun fresh_clauses_read_and_print_back() {
+    let p = assembler.assemble(
+        refund_program(" fresh order 1 hours fresh 7 days").join("\n"),
+    ).unwrap();
+    assert_eq(p.effects[2].fresh, [
+        Fresh { effect: "order", within: HOUR },
+        Fresh { effect: "", within: 7 * DAY },
+    ]);
+    let printed = disassembler.disassemble(p).unwrap();
+    assert(
+        printed.contains(".effect refund 2 change fresh order 1 hours fresh 7 days identity 0\n"),
+    );
+    assert_eq(assembler.assemble(printed), Ok(p));
+}

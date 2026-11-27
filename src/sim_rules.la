@@ -1,0 +1,49 @@
+/**
+ * The simulator's rules: what a simulated run must have done, judged
+ * against the same program run with no faults. Used only by `simulate`.
+ */
+
+import simulate { Report };
+
+/** The rules a run broke, judged against the same program run with no faults. */
+fun broken(r: Report, plain: Report): string[] {
+    let mut out: string[] = r.stale_sends;
+    for (key, n) of r.performed {
+        let once_only = match r.kinds.get(key) {
+            .Some(.Read) => false,
+            _ => true,
+        };
+        if once_only && n > 1 {
+            out.push("{shown(r, key)} was performed {n} times");
+        }
+    }
+    // A run that took an effect as not sent under `doubt skip`, whose wait
+    // timed out, or whose effect was refused as stale after an outage, was
+    // told so, and may rightly go another way than a run with no faults.
+    if r.skipped.len > 0 || r.timed_out.len > 0 {
+        return out;
+    }
+    if r.ending != plain.ending {
+        out.push(
+            "the run ended as {r.ending.debug()}, but with no faults it ends as {plain.ending.debug()}",
+        );
+    }
+    for (key, n) of plain.performed {
+        if n > 0 && r.performed.get(key).unwrap_or(0) == 0 {
+            out.push(
+                "{shown(plain, key)} was never performed, though a run with no faults performs it",
+            );
+        }
+    }
+    for (key, n) of r.performed {
+        if n > 0 && plain.performed.get(key).unwrap_or(0) == 0 {
+            out.push(
+                "{shown(r, key)} was performed, though a run with no faults never performs it",
+            );
+        }
+    }
+    out
+}
+
+/** Returns a key as `effect (key K)`. */
+fun shown(r: Report, key: string): string = "{r.names.get(key).unwrap_or("an effect")} (key {key})";

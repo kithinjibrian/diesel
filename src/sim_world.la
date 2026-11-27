@@ -18,6 +18,20 @@ struct World {
     /** When each key was first seen, to forget it after its effect's key lifetime. */
     first_seen: Map<string, i64>,
     replies: Map<string, Reply>,
+    /**
+     * When each answer was delivered to the run, by the effect's place: what
+     * the program actually saw, not when the world replied, since a lost
+     * reply is never seen.
+     */
+    answered: Map<i64, i64>,
+    /** The name of the effect at each place. */
+    seq_names: Map<i64, string>,
+    /** The places of effects already sent once. */
+    sent: Set<i64>,
+    /** When each effect's intent was first recorded: when it was decided. */
+    decided: Map<i64, i64>,
+    /** Effects first sent while something they rest on was staler than they allow. */
+    stale_sends: string[],
     done: Map<string, i64>,
     kinds: Map<string, EffectKind>,
     names: Map<string, string>,
@@ -31,6 +45,52 @@ struct World {
 fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     w.kinds[i.key] = i.kind;
     w.names[i.key] = i.effect;
+    w.seq_names[i.seq] = i.effect;
+    if w.sent.insert(i.seq) {
+        check_fresh(mut w, i);
+    }
+    reply(mut w, i, c, mut dice)
+}
+
+/**
+ * Notes an effect sent for the first time while something it rests on was
+ * last answered longer ago than it allows, by the world's own record.
+ */
+fun check_fresh(mut w: World, i: Intent) {
+    // The newest answer of each effect it rests on counts, as for the journal.
+    let mut newest: Map<string, i64> = Map {};
+    for d of i.depends {
+        let name = w.seq_names.get(d).unwrap_or("");
+        match w.answered.get(d) {
+            .Some(t) if t > newest.get(name).unwrap_or(-1) => {
+                newest[name] = t;
+            }
+            _ => {}
+        }
+    }
+    for (name, t) of newest {
+        let named = i.fresh.iter().filter(fun(f) = f.effect == name).collect();
+        let any = i.fresh.iter().filter(fun(f) = f.effect == "").collect();
+        let limit = if named.len > 0 {
+            named[0].within
+        } else if any.len > 0 {
+            any[0].within
+        } else {
+            -1
+        };
+        // Judged when it was decided, its intent recorded: a crash before
+        // sending it means it goes later, unchecked, because it may have gone.
+        let at = w.decided.get(i.seq).unwrap_or(w.now);
+        if limit >= 0 && at - t > limit {
+            w.stale_sends.push(
+                "{i.effect} (key {i.key}) was decided on {name}, {at - t} seconds old, past its limit of {limit}",
+            );
+        }
+    }
+}
+
+/** The world's reply to an intent. */
+fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     // A wait's answer comes an hour later.
     if i.timeout > 0 {
         w.now += 3_600;
@@ -41,7 +101,8 @@ fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
         .Some(t) => i.keys == 0 || w.now <= t + i.keys,
         .None => false,
     };
-    if i.kind != EffectKind.Irreversible && remembered {
+    // A read is asked afresh every time; a keyed write the other side remembers.
+    if i.kind != EffectKind.Irreversible && i.kind != EffectKind.Read && remembered {
         match w.replies.get(i.key) {
             .Some(r) => {
                 return r;

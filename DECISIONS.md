@@ -841,3 +841,28 @@ its value still depends on the branch's condition. Full information-flow control
 writes; that is left for when a policy needs it.
 
 **Rules out, for now:** any policy on labels, and labels with times or names in them.
+
+### 29. An effect declares how old the facts it rests on may be; the journal checks when it decides
+
+**Decision:** An effect may declare `fresh NAME N UNIT`, once per named effect, and `fresh N
+UNIT`, once, for anything else. When the journal records a new effect, it takes the effects its
+request depends on (decision 28), and for each named effect the newest answer among them; if
+that answer is older at the host's time than the limit for its name, or the catch-all, the new
+effect is recorded refused with the reason `stale: NAME was observed AGE ago` and the run resumes
+with that refusal. Nothing is sent. Entries record when they were answered.
+
+A retry of an effect already recorded is never checked: after a crash or an unknown reply it may
+already have happened, and refusing it could abandon it. So an effect decided on fresh facts can
+still go out later, after a crash before it was sent: freshness is judged when the decision is
+made, the intent recorded.
+
+**Why:** During recovery a program is rightly handed its own past, so only the journal, which
+knows when each answer was recorded and what time it is, can tell that Monday's facts are being
+used on Thursday. Provenance supplies what an effect rests on, so a dependency through a branch
+is checked without being named in the program's arguments. Only the newest answer of each effect
+counts: a program that looked again, in a loop that stays inside the branch of the first look,
+must be able to succeed. The simulator, given outages, found that judging staleness at the moment
+of sending rather than of deciding contradicts the never-abandon rule, which is why the rule is
+stated at decision time.
+
+**Rules out, for now:** re-observing automatically, and freshness for effects that declare none.

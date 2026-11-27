@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## An effect isn't sent on facts older than it allows
+
+- `fresh NAME N UNIT` says how old what an effect rests on from effect `NAME` may be; `fresh N
+  UNIT` covers anything else. What it rests on comes from provenance, branches included.
+- When the journal records a new effect, it looks up when each effect it rests on was last
+  answered; if the newest answer of one is too old at the host's time, nothing is sent and the
+  program gets `refused: stale: decision was observed 8 days ago`, to look again. A retry of an
+  effect already recorded is never checked, since it may already have happened.
+- Entries record when they were answered. `examples/fresh_refund.dasm` asks again after an
+  eight-day gap and then refunds, under a new attempt key.
+- The simulator checks that no effect is decided on facts older than it allows; a journal that
+  skips the check is caught. Journals are format 5; the journal's bytes and the simulator's rules
+  moved into modules of their own.
+
 ## Every value remembers which effects it came from
 
 - The VM labels every register with the effects whose answers its value depends on: an answer is

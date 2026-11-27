@@ -21,6 +21,7 @@ fun approve(): Effect = Effect {
     doubt: Doubt.Ask,
     timeout: 0,
     keys: 0,
+    fresh: [],
     identity: [],
 };
 
@@ -108,6 +109,7 @@ fun a_waiting_run_saves_restores_and_carries_on() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 args: [int(500)],
                 identity: [],
                 depends: [],

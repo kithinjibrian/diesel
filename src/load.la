@@ -8,7 +8,7 @@
  */
 
 import value { Value };
-import program { Program, Function, Effect, EffectKind, Doubt };
+import program { Program, Function, Effect, EffectKind, Doubt, Fresh };
 import asm_names { is_name };
 import fingerprint;
 import text;
@@ -121,6 +121,12 @@ public enum Problem {
     TimeoutOnWrite(string),
     /** A key lifetime on an effect that isn't a `set` or `change`; holds its name. */
     KeysOnUnkeyed(string),
+    /** A `fresh` clause names an effect that doesn't exist: the effect, and the name. */
+    FreshUnknown(string, string),
+    /** An effect's `fresh` clause names the effect itself. */
+    FreshSelf(string),
+    /** Two `fresh` clauses of one effect name the same effect, or both are catch-alls. */
+    FreshTwice(string, string),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -148,6 +154,13 @@ impl Display for Problem {
         .DoubtOnKeyed(name) => "effect {name} isn't irreversible, so it is sent again when in doubt and takes no doubt policy",
         .TimeoutOnWrite(name) => "effect {name} isn't a read, so it can't time out: a write that times out may have happened",
         .KeysOnUnkeyed(name) => "effect {name} isn't a set or a change, so it has no key to remember",
+        .FreshUnknown(name, named) => "effect {name} rests on effect {named}, which doesn't exist",
+        .FreshSelf(name) => "effect {name} can't rest on itself",
+        .FreshTwice(name, named) => if named == "" {
+            "effect {name} has two catch-all fresh clauses"
+        } else {
+            "effect {name} has two fresh clauses for {named}"
+        },
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -233,6 +246,26 @@ private fun check_effects(effects: Effect[]): Result<(), Problem> {
             return Err(Problem.EffectNamedTwice(e.name));
         }
         check_identity(e)?;
+    }
+    for e of effects {
+        check_fresh(e, effects)?;
+    }
+    Ok(())
+}
+
+/** Checks that an effect's `fresh` clauses name other effects that exist, each once. */
+private fun check_fresh(e: Effect, effects: Effect[]): Result<(), Problem> {
+    let mut named: Set<string> = Set {};
+    for f of e.fresh {
+        if f.effect == e.name {
+            return Err(Problem.FreshSelf(e.name));
+        }
+        if f.effect != "" && !effects.iter().any(fun(o) = o.name == f.effect) {
+            return Err(Problem.FreshUnknown(e.name, f.effect));
+        }
+        if !named.insert(f.effect) {
+            return Err(Problem.FreshTwice(e.name, f.effect));
+        }
     }
     Ok(())
 }

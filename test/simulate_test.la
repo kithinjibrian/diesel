@@ -193,3 +193,39 @@ fun outages_never_repeat_a_forgotten_key_or_keep_a_wait_past_its_deadline() {
         .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
     }
 }
+
+fun fresh_refund(): string = [
+    ".effect decision 1 read timeout 3 days",
+    ".effect order 1 read",
+    ".effect refund 2 change identity 0 fresh decision 1 days fresh order 1 hours",
+    ".function main 0 4",
+    "ask:",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, decision",
+    "    REFUSED r1, r0",
+    "    JMPF    r1, +1",
+    "    JMP     out",
+    "    JMPF    r0, out",
+    "    LOADK   r1, 8812",
+    "    EFFECT  r1, order",
+    "    JMPF    r1, out",
+    "    LOADK   r2, 8812",
+    "    LOADK   r3, 400",
+    "    EFFECT  r2, refund",
+    "    REFUSED r3, r2",
+    "    JMPF    r3, out",
+    "    JMP     ask",
+    "out:",
+    "    RETNIL",
+].join("\n");
+
+@test
+fun outages_never_let_an_effect_go_on_stale_facts() {
+    let c = Config { outage: 0.5, ..simulate.every_fault() };
+    let s = simulate.explore(fresh_refund(), 300, c);
+    assert(s.outages > 0);
+    match s.first_broken {
+        .None => {}
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+    }
+}

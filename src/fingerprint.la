@@ -38,6 +38,11 @@ fun encoded(p: Program): u8[] {
         out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
         put_i64(mut out, e.timeout);
         put_i64(mut out, e.keys);
+        put_len(mut out, e.fresh.len);
+        for f of e.fresh {
+            put_text(mut out, f.effect);
+            put_i64(mut out, f.within);
+        }
         put_len(mut out, e.identity.len);
         for i of e.identity {
             put_u16(mut out, i);

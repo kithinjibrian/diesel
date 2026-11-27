@@ -24,6 +24,7 @@ fun base(): Program = Program {
             doubt: Doubt.Ask,
             timeout: 0,
             keys: 0,
+            fresh: [],
             identity: [0],
         },
     ],
@@ -61,7 +62,16 @@ fun what_decides_a_run_changes_the_fingerprint() {
         },
         Program { functions: [f[0], function(1, 2, [Instr.Ret(0)])], ..p },
         Program {
-            effects: [Effect { kind: EffectKind.Set, doubt: Doubt.Ask, timeout: 0, keys: 0, ..e }],
+            effects: [
+                Effect {
+                    kind: EffectKind.Set,
+                    doubt: Doubt.Ask,
+                    timeout: 0,
+                    keys: 0,
+                    fresh: [],
+                    ..e,
+                },
+            ],
             ..p,
         },
         Program { effects: [Effect { identity: [], ..e }], ..p },

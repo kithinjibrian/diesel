@@ -34,6 +34,7 @@ fun approve(): Effect = Effect {
     doubt: Doubt.Ask,
     timeout: 0,
     keys: 0,
+    fresh: [],
     identity: [],
 };
 
@@ -51,6 +52,7 @@ fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         args: args,
         identity: [],
         depends: [],
@@ -98,6 +100,7 @@ fun arguments_arrive_in_order_whatever_their_number() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let quote = Effect {
@@ -107,6 +110,7 @@ fun arguments_arrive_in_order_whatever_their_number() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let main = function(0, 4, [
@@ -250,6 +254,7 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let stock = Effect {
@@ -259,6 +264,7 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let record = Effect {
@@ -268,6 +274,7 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let main = function(0, 3, [
@@ -293,6 +300,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [2, 0],
     };
     let main = function(0, 3, [
@@ -314,6 +322,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 args: [int(7), int(8), int(9)],
                 identity: [int(9), int(7)],
                 depends: [],

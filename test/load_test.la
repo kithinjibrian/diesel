@@ -252,6 +252,7 @@ fun approve(): Effect = Effect {
     doubt: Doubt.Ask,
     timeout: 0,
     keys: 0,
+    fresh: [],
     identity: [],
 };
 
@@ -268,6 +269,7 @@ fun a_program_with_effects_loads_and_keeps_them() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 identity: [],
             },
         ],
@@ -291,6 +293,7 @@ fun effect_arguments_past_the_window_are_refused() {
         doubt: Doubt.Ask,
         timeout: 0,
         keys: 0,
+        fresh: [],
         identity: [],
     };
     let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
@@ -313,6 +316,7 @@ fun an_effect_with_no_name_is_refused() {
                 doubt: Doubt.Ask,
                 timeout: 0,
                 keys: 0,
+                fresh: [],
                 identity: [],
             },
         ],
@@ -348,6 +352,7 @@ fun effects_are_checked_before_the_entry() {
                     doubt: Doubt.Ask,
                     timeout: 0,
                     keys: 0,
+                    fresh: [],
                     identity: [],
                 },
             ],
@@ -367,6 +372,7 @@ fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effe
     doubt: Doubt.Ask,
     timeout: 0,
     keys: 0,
+    fresh: [],
     identity: identity,
 };
 

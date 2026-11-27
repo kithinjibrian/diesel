@@ -9,15 +9,10 @@
  * capabilities: a host saves the journal's bytes where it keeps its runs.
  */
 
-import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text };
-import program { EffectKind, Doubt };
+import program { EffectKind, Doubt, Fresh };
+import journal_bytes;
 import stops { Request };
 import value { Value };
-
-/** The first bytes of every saved journal. */
-const MAGIC: string = "DSLJ";
-/** The format this module writes and reads. */
-const VERSION: u8 = 4;
 
 /** Where one effect has got to. */
 public enum EntryState {
@@ -63,6 +58,12 @@ public struct Entry {
     public keys: i64,
     /** When it was first recorded, by the host's clock, in seconds since 1970; retries keep it. */
     public sent_at: i64,
+    /** When it was answered, done, refused, timed out or stale; 0 while pending. */
+    public answered_at: i64,
+    /** How old what it rests on may be. */
+    public fresh: Fresh[],
+    /** The effects, by place, it rests on: its request's `depends`. */
+    public depends: i64[],
     /** The arguments it was asked with, kept so a retry sends exactly these. */
     public args: Value[],
     /** The key it is sent with, made when it was recorded and never again. */
@@ -83,6 +84,10 @@ public struct Intent {
     public timeout: i64,
     /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
     public keys: i64,
+    /** How old what it rests on may be. */
+    public fresh: Fresh[],
+    /** The effects, by place, it rests on. */
+    public depends: i64[],
 } with Eq
 
 /** What a host may do with an effect the run asks for. */
@@ -173,15 +178,9 @@ impl Journal {
                 match earlier.state {
                     .Done(v) if earlier.key == key => {
                         self.entries.push(Entry {
-                            effect: r.name,
-                            kind: r.kind,
-                            doubt: r.doubt,
-                            timeout: r.timeout,
-                            keys: r.keys,
-                            sent_at: now,
-                            args: r.args,
-                            key: key,
+                            answered_at: now,
                             state: EntryState.Done(v),
+                            ..entry_for(r, key, now),
                         });
                         return Ok(Begin.Answered(v));
                     }
@@ -189,17 +188,20 @@ impl Journal {
                 }
             }
         }
-        let e = Entry {
-            effect: r.name,
-            kind: r.kind,
-            doubt: r.doubt,
-            timeout: r.timeout,
-            keys: r.keys,
-            sent_at: now,
-            args: r.args,
-            key: key,
-            state: EntryState.Pending,
-        };
+        // A new decision needs fresh facts: what it rests on is looked up here,
+        // with the host's time, since the program, replaying its past, can't tell.
+        match self.stale(r, now) {
+            .Some(why) => {
+                self.entries.push(Entry {
+                    answered_at: now,
+                    state: EntryState.Refused(why),
+                    ..entry_for(r, key, now),
+                });
+                return Ok(Begin.Answered(Value.Refused(why)));
+            }
+            .None => {}
+        }
+        let e = entry_for(r, key, now);
         self.entries.push(e);
         Ok(Begin.Perform(intent(r.seq, e)))
     }
@@ -226,10 +228,12 @@ impl Journal {
         match reply {
             .Done(v) => {
                 self.entries[seq].state = EntryState.Done(v);
+                self.entries[seq].answered_at = now;
                 Ok(After.Resume(v))
             }
             .NotDone(why) => {
                 self.entries[seq].state = EntryState.Refused(why);
+                self.entries[seq].answered_at = now;
                 Ok(After.Resume(Value.Refused(why)))
             }
             // Unknown is never taken as not done: a keyed effect goes again with its key.
@@ -251,6 +255,7 @@ impl Journal {
             return None;
         }
         self.entries[seq].state = EntryState.Refused(TIMED_OUT);
+        self.entries[seq].answered_at = now;
         Some(After.Resume(Value.Refused(TIMED_OUT)))
     }
 
@@ -271,6 +276,7 @@ impl Journal {
         if e.kind == EffectKind.Irreversible {
             if e.doubt == Doubt.Skip {
                 self.entries[seq].state = EntryState.Refused(IN_DOUBT);
+                self.entries[seq].answered_at = now;
                 return After.Resume(Value.Refused(IN_DOUBT));
             }
             return After.InDoubt(e);
@@ -301,38 +307,82 @@ impl Journal {
         "{self.run}#{r.seq}"
     };
 
-    /** Returns the journal as bytes, to keep beside the run. */
-    public fun save(self): u8[] {
-        let mut out = MAGIC.to_bytes();
-        out.push(VERSION);
-        put_text(mut out, self.run);
-        put_len(mut out, self.entries.len);
-        for e of self.entries {
-            put_text(mut out, e.effect);
-            out.push(kind_code(e.kind));
-            out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
-            put_i64(mut out, e.timeout);
-            put_i64(mut out, e.keys);
-            put_i64(mut out, e.sent_at);
-            put_len(mut out, e.args.len);
-            for v of e.args {
-                put_value(mut out, v);
-            }
-            put_text(mut out, e.key);
-            match e.state {
-                .Pending => out.push(0),
-                .Done(v) => {
-                    out.push(1);
-                    put_value(mut out, v);
-                }
-                .Refused(why) => {
-                    out.push(2);
-                    put_text(mut out, why);
+    /**
+     * Returns why a new effect may not be sent on what it rests on, if the
+     * newest answer of an effect it rests on is older at `now` than its
+     * `fresh` clauses allow: the limit for that effect by name, or else the
+     * catch-all.
+     */
+    fun stale(self, r: Request, now: i64): Option<string> {
+        if r.fresh.len == 0 {
+            return None;
+        }
+        // For each effect it rests on, only the newest answer counts: a program
+        // that looked again has fresher facts than the ones it looked past.
+        let mut newest: Map<string, i64> = Map {};
+        for seq of r.depends {
+            if seq >= 0 && seq < self.entries.len {
+                let e = self.entries[seq];
+                if e.answered_at > newest.get(e.effect).unwrap_or(-1) {
+                    newest[e.effect] = e.answered_at;
                 }
             }
         }
-        out
+        for (name, at) of newest {
+            let limit = limit_for(r.fresh, name);
+            let age = now - at;
+            if limit >= 0 && age > limit {
+                return Some("stale: {name} was observed {ago(age)} ago");
+            }
+        }
+        None
     }
+
+    /** Returns the journal as bytes, to keep beside the run. */
+    public fun save(self): u8[] = journal_bytes.encode(self);
+}
+
+/** Returns the most seconds old `name`'s answer may be: its own limit, the catch-all, or -1 for none. */
+fun limit_for(fresh: Fresh[], name: string): i64 {
+    for f of fresh {
+        if f.effect == name {
+            return f.within;
+        }
+    }
+    for f of fresh {
+        if f.effect == "" {
+            return f.within;
+        }
+    }
+    -1
+}
+
+/** Returns a new entry for request `r`, pending, sent now with `key`. */
+fun entry_for(r: Request, key: string, now: i64): Entry = Entry {
+    effect: r.name,
+    kind: r.kind,
+    doubt: r.doubt,
+    timeout: r.timeout,
+    keys: r.keys,
+    sent_at: now,
+    answered_at: 0,
+    fresh: r.fresh,
+    depends: r.depends,
+    args: r.args,
+    key: key,
+    state: EntryState.Pending,
+};
+
+/** Returns seconds in the largest whole unit: `2 days`, `90 minutes`, `1 second`. */
+fun ago(seconds: i64): string {
+    let units = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
+    for (size, name) of units {
+        if seconds >= size {
+            let n = seconds / size;
+            return "{n} {name}" + if n == 1 { "" } else { "s" };
+        }
+    }
+    "{seconds} second" + if seconds == 1 { "" } else { "s" }
 }
 
 /** The reason recorded for an irreversible effect taken as not sent under `doubt skip`. */
@@ -367,6 +417,8 @@ fun intent(seq: i64, e: Entry): Intent = Intent {
     key: e.key,
     timeout: e.timeout,
     keys: e.keys,
+    fresh: e.fresh,
+    depends: e.depends,
 };
 
 /** Why bytes can't become a journal. */
@@ -401,85 +453,4 @@ impl Display for JournalRestoreError {
  *
  * Errors: a `JournalRestoreError` for bytes that aren't a saved journal.
  */
-public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
-    let mut r = Reader.new(saved);
-    if read(r.take(4))? != MAGIC.to_bytes() {
-        return Err(JournalRestoreError.NotAJournal);
-    }
-    let version = read(r.byte())?;
-    if version != VERSION {
-        return Err(JournalRestoreError.UnknownVersion(version));
-    }
-    let run = read(r.text())?;
-    let mut entries: Entry[] = [];
-    for _ in 0..read(r.len())? {
-        let effect = read(r.text())?;
-        let kind = match kind_of(read(r.byte())?) {
-            .Ok(k) => k,
-            .Err(e) => {
-                return Err(e);
-            }
-        };
-        let doubt = match read(r.byte())? {
-            0 => Doubt.Ask,
-            1 => Doubt.Skip,
-            t => {
-                return Err(JournalRestoreError.BadTag("an effect's doubt policy", t));
-            }
-        };
-        let timeout = read(r.int())?;
-        let keys = read(r.int())?;
-        let sent_at = read(r.int())?;
-        let mut args: Value[] = [];
-        for _ in 0..read(r.len())? {
-            args.push(read(r.value())?);
-        }
-        let key = read(r.text())?;
-        let state = match read(r.byte())? {
-            0 => EntryState.Pending,
-            1 => EntryState.Done(read(r.value())?),
-            2 => EntryState.Refused(read(r.text())?),
-            t => {
-                return Err(JournalRestoreError.BadTag("an entry's state", t));
-            }
-        };
-        entries.push(Entry {
-            effect: effect,
-            kind: kind,
-            doubt: doubt,
-            timeout: timeout,
-            keys: keys,
-            sent_at: sent_at,
-            args: args,
-            key: key,
-            state: state,
-        });
-    }
-    if r.left() > 0 {
-        return Err(JournalRestoreError.TrailingBytes(r.left()));
-    }
-    Ok(Journal { run: run, entries: entries })
-}
-
-/** A reading error, as a journal restore error. */
-fun read<T>(r: Result<T, ReadError>): Result<T, JournalRestoreError> = match r {
-    .Ok(x) => Ok(x),
-    .Err(.Truncated) => Err(JournalRestoreError.Truncated),
-    .Err(.BadValueTag(t)) => Err(JournalRestoreError.BadTag("a value", t)),
-    .Err(.BadText) => Err(JournalRestoreError.BadText),
-};
-
-fun kind_code(k: EffectKind): u8 = match k {
-    .Read => 0,
-    .Set => 1,
-    .Change => 2,
-    .Irreversible => 3,
-};
-
-fun kind_of(code: u8): Result<EffectKind, JournalRestoreError> = match code {
-    0 => Ok(EffectKind.Read),
-    1 => Ok(EffectKind.Set),
-    2 => Ok(EffectKind.Change),
-    3 => Ok(EffectKind.Irreversible),
-    t => Err(JournalRestoreError.BadTag("an effect's kind", t)),
-};
+public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> = journal_bytes.decode(saved);

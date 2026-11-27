@@ -1,0 +1,33 @@
+; Refunds order 8812 once a manager approves, but only on fresh facts: the
+; decision may be at most 7 days old and the order's state at most an hour
+; when the refund is recorded. If either is older, the refund isn't sent:
+; the program is told it is stale, and asks again.
+;   DIESEL_NOW=1700000000 lughac run examples/host.la -- start examples/fresh_refund.dasm f
+;   DIESEL_NOW=1700000001 lughac run examples/host.la -- answer examples/fresh_refund.dasm f 0 true
+;   DIESEL_NOW=1700700000 lughac run examples/host.la -- answer examples/fresh_refund.dasm f 1 true
+
+.effect decision 1 read timeout 3 days
+.effect order 1 read
+.effect refund 2 change identity 0 fresh decision 7 days fresh order 1 hours
+
+.function main 0 4
+ask:
+    LOADK   r0, 8812
+    EFFECT  r0, decision          ; approved?
+    JMPF    r0, declined
+    LOADK   r1, 8812
+    EFFECT  r1, order             ; still unrefunded?
+    JMPF    r1, declined
+    LOADK   r2, 8812
+    LOADK   r3, 400
+    EFFECT  r2, refund            ; rests on the decision and the order, through the branches
+    REFUSED r3, r2
+    JMPF    r3, done
+    PRINT   r2                    ; refused: stale: … was observed … ago
+    JMP     ask                   ; look again
+done:
+    PRINT   r2
+    RETNIL
+declined:
+    PRINT   r0
+    RETNIL

@@ -55,6 +55,16 @@ impl Display for Doubt {
 }
 
 /**
+ * How old what an effect rests on may be: what it rests on from effect
+ * `effect`, or, when `effect` is empty, anything else.
+ */
+public struct Fresh {
+    public effect: string,
+    /** The most seconds since it was answered. */
+    public within: i64,
+} with Eq
+
+/**
  * One effect a program may ask for: something only the outside world can
  * do, which the VM hands to whoever runs it.
  */
@@ -76,6 +86,8 @@ public struct Effect {
     public timeout: i64,
     /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
     public keys: i64,
+    /** How old what it rests on may be; none means no limit. */
+    public fresh: Fresh[],
 } with Eq
 
 /** A whole program: its sections. */

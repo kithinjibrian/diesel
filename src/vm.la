@@ -401,6 +401,7 @@ impl Vm {
             doubt: effect.doubt,
             timeout: effect.timeout,
             keys: effect.keys,
+            fresh: effect.fresh,
             args: args,
             identity: identity,
             depends: depends,

@@ -7,7 +7,7 @@
  */
 
 import value { Value };
-import program { EffectKind, Doubt };
+import program { EffectKind, Doubt, Fresh };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -86,6 +86,8 @@ public struct Request {
     public timeout: i64,
     /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
     public keys: i64,
+    /** How old what it rests on may be. */
+    public fresh: Fresh[],
     /** The arguments, in order. */
     public args: Value[],
     /** The values of the arguments that identify this use, in declared order; empty when none do. */
