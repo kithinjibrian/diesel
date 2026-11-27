@@ -33,6 +33,7 @@ fun only(crash: f64, lost_reply: f64, torn_run: f64, lost_run: f64, max: i64): C
     lost_run: lost_run,
     outage: 0.0,
     max_faults: max,
+    scripts: Map {},
 };
 
 @test

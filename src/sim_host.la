@@ -51,6 +51,7 @@ fun drive(
     let mut report = s.report;
     let mut stop = first;
     let mut paused = false;
+    let mut stuck = "";
     loop {
         let r = match stop {
             .Ok(.Done(v)) => {
@@ -134,6 +135,11 @@ fun drive(
                         let mut intent = i;
                         loop {
                             let reply = respond(mut world, intent, config, mut dice);
+                            if world.forever != "" {
+                                // No answer will ever come and nothing will time it out.
+                                stuck = "{world.forever} waits for ever: no answer, and no deadline";
+                                break;
+                            }
                             report.trace.push(
                                 "{at}: sent with key {intent.key}: {shown_reply(reply)}",
                             );
@@ -181,6 +187,10 @@ fun drive(
                     }
                 }
             }
+        }
+        if stuck != "" {
+            report.ending = Ending.Stuck(stuck);
+            break;
         }
         match crashed_at {
             .None => {

@@ -2,6 +2,14 @@
 
 What each finished piece of work changed, newest first.
 
+## The simulated world answers on a timeline
+
+- A simulation can script how an effect is answered over time: a list of answers, each after its
+  own delay, or no answer at all; the nth time a run asks gets the nth, the last repeating, and a
+  retry gets the same answer as its first send.
+- An answer that comes after a wait's deadline, or never, times the wait out through the journal;
+  a wait with no deadline that is never answered ends the run as stuck.
+
 ## Checking whether an answer was refused doesn't taint what follows
 
 - A program may check whether reading untrusted text was refused and still act afterwards on a

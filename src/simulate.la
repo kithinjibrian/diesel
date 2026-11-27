@@ -43,6 +43,21 @@ public struct Config {
     public outage: f64,
     /** The most faults in one run, so every run ends. */
     public max_faults: i64,
+    /**
+     * How the world answers each effect, by name, over time: the nth
+     * distinct ask in a run gets the nth entry, the last repeating. An
+     * effect with no script answers from `answers` at once (a wait, an hour
+     * later).
+     */
+    public scripts: Map<string, Scripted[]>,
+}
+
+/** One answer of a scripted effect. */
+public struct Scripted {
+    /** Seconds from the ask's first send until the answer comes. */
+    public after: i64,
+    /** The answer; `None` when no answer ever comes. */
+    public reply: Option<Value>,
 }
 
 /** A config with every fault turned on, often enough to matter. */
@@ -56,6 +71,7 @@ public fun every_fault(): Config = Config {
     lost_run: 0.05,
     outage: 0.05,
     max_faults: 8,
+    scripts: Map {},
 };
 
 /** `c` with no faults: the run as it goes in the same world when nothing fails. */
@@ -69,6 +85,7 @@ public fun no_faults(c: Config): Config = Config {
     lost_run: 0.0,
     outage: 0.0,
     max_faults: 0,
+    scripts: c.scripts,
 };
 
 /** How a simulated run ended. */

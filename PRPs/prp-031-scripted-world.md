@@ -66,17 +66,17 @@ invoice that becomes paid, a manager who never answers.
   first, an answer or the deadline (decision 27); the simulator just moves the clock past it.
 
 ## TESTS
-- [ ] `test/sim_script_test.la`: a sequence answered in order and the last repeating; a retry after
+- [x] `test/sim_script_test.la`: a sequence answered in order and the last repeating; a retry after
       a lost reply getting the same entry; a delay moving the clock (seen by a freshness limit); an
       answer later than the wait's deadline timing out; `None` on a wait with a timeout timing out;
       `None` with no timeout ending `Stuck`; an unscripted effect unchanged; 300 seeds of faults on
       a scripted program breaking no rule; the same seed giving the same report.
-- [ ] Every existing simulator test passes unchanged.
+- [x] Every existing simulator test passes unchanged.
 
 ## ACCEPTANCE
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG updated
-- [ ] DECISIONS.md: a short decision for scripted answers.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG updated
+- [x] DECISIONS.md: a short decision for scripted answers.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Scripts by effect name, by the nth distinct ask,** the last repeating.

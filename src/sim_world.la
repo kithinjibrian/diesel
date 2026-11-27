@@ -9,7 +9,7 @@ import std.random;
 import journal { Intent, Reply };
 import labels;
 import program { EffectKind };
-import simulate { Config };
+import simulate { Config, Scripted };
 import value { Value };
 
 /** The world: its reply to each key, how many times each was really done, and its kind and name. */
@@ -42,6 +42,14 @@ struct World {
     names: Map<string, string>,
     /** Each key's call, as `name(arg, arg)`, to judge what was done by what it was. */
     calls: Map<string, string>,
+    /** For each scripted effect, how many distinct asks it has had. */
+    script_count: Map<string, i64>,
+    /** For each place asked of a scripted effect: its script entry, and when it was first sent. */
+    script_at: Map<i64, (i64, i64)>,
+    /** The answer a scripted ask gives, by place, for `really_do`. */
+    script_reply: Map<i64, Value>,
+    /** The effect a run waits on for ever, if one: no answer, and no deadline. */
+    forever: string,
 }
 
 /** A world where nothing has happened yet. */
@@ -60,6 +68,10 @@ fun fresh(): World = World {
     kinds: Map {},
     names: Map {},
     calls: Map {},
+    script_count: Map {},
+    script_at: Map {},
+    script_reply: Map {},
+    forever: "",
 };
 
 /**
@@ -133,9 +145,21 @@ fun check_taint(mut w: World, i: Intent) {
 /** The world's reply to an intent. */
 fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     w.calls[i.key] = call(i);
-    // A wait's answer comes an hour later.
-    if i.timeout > 0 {
-        w.now += 3_600;
+    match c.scripts.get(i.effect) {
+        .Some(script) if script.len > 0 => {
+            match scripted(mut w, i, script) {
+                .Some(r) => {
+                    return r;
+                }
+                .None => {}
+            }
+        }
+        // A wait's answer comes an hour later.
+        _ => {
+            if i.timeout > 0 {
+                w.now += 3_600;
+            }
+        }
     }
     // A key is remembered for its effect's lifetime, as the other side would; after
     // that it is new, and the effect would be done again.
@@ -170,11 +194,57 @@ fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     really_do(mut w, i, c)
 }
 
+/**
+ * Moves the clock to when a scripted ask is answered, and notes its answer
+ * for `really_do`. Returns the reply to give instead, when no answer comes
+ * in time: unknown, the clock past the wait's deadline, so the journal
+ * times it out; or, with no deadline, unknown for ever.
+ */
+fun scripted(mut w: World, i: Intent, script: Scripted[]): Option<Reply> {
+    // The nth distinct ask gets the nth entry; a retry of one ask, the same.
+    let (n, first) = match w.script_at.get(i.seq) {
+        .Some(at) => at,
+        .None => {
+            let n = w.script_count.get(i.effect).unwrap_or(0);
+            w.script_count[i.effect] = n + 1;
+            w.script_at[i.seq] = (n, w.now);
+            (n, w.now)
+        }
+    };
+    let s = script[if n < script.len { n } else { script.len - 1 }];
+    let late = match s.reply {
+        .Some(_) => i.timeout > 0 && s.after > i.timeout,
+        .None => true,
+    };
+    if late {
+        if i.timeout == 0 {
+            w.forever = i.effect;
+            return Some(Reply.Unknown);
+        }
+        w.now = bigger(w.now, first + i.timeout + 1);
+        return Some(Reply.Unknown);
+    }
+    w.now = bigger(w.now, first + s.after);
+    match s.reply {
+        .Some(v) => {
+            w.script_reply[i.seq] = v;
+        }
+        .None => {}
+    }
+    None
+}
+
+fun bigger(a: i64, b: i64): i64 = if a > b { a } else { b };
+
 /** Does an intent and remembers its reply. */
 fun really_do(mut w: World, i: Intent, c: Config): Reply {
     w.calls[i.key] = call(i);
     w.done[i.key] = w.done.get(i.key).unwrap_or(0) + 1;
-    let r = Reply.Done(c.answers.get(i.effect).unwrap_or(Value.Bool(true)));
+    let answer = match w.script_reply.get(i.seq) {
+        .Some(v) => v,
+        .None => c.answers.get(i.effect).unwrap_or(Value.Bool(true)),
+    };
+    let r = Reply.Done(answer);
     w.replies[i.key] = r;
     r
 }

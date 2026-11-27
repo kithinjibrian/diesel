@@ -1067,3 +1067,19 @@ label, rather than a second label, leave every rule that moves labels unchanged.
 **The exposure left:** a party that can make an untrusted service refuse, say by making a fetch
 fail, can choose which way a refusal check goes, though not what any value says.
 
+### 39. The simulator's world can answer on a timeline
+
+**Decision:** A simulation's config may script an effect, by name: a list of answers, each after a
+delay counted from the ask's first send, or no answer at all. The nth distinct ask of the effect
+in a run gets the nth entry, the last repeating; retries of one ask get the same entry. An answer
+later than a wait's deadline, or none, moves the clock past the deadline, and the journal times
+the wait out as for any late answer; a wait with no deadline and no answer ends the run `Stuck`.
+Unscripted effects behave as before.
+
+**Why:** Programs whose behaviour depends on time (several answers arriving at different times,
+a fact that changes, someone who never answers) couldn't be simulated; every service answered the
+same at once. Keying by the distinct ask keeps faults from changing what the world did; going
+through the journal keeps one rule for which came first, an answer or a deadline (decision 27).
+
+**Rules out, for now:** scripts keyed by an effect's arguments, and any concurrency in the VM.
+
