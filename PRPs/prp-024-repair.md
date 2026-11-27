@@ -46,13 +46,13 @@ left for the next PRP, which adds compensations:
   Every other kind may have left a mark: a `set` may have written a value the fixed code never
   writes again, and a `change` or `irreversible` effect did something only a compensation can
   answer. Those, answered or pending, are `NeedsCompensation`.
-- **`repair.apply(program, journal): Result<(Vm, Journal), Plan>`** applies a `Repair` plan: the
+- **`repair.apply(program, journal, now): Result<(Journal, Replayed), Plan>`** applies a `Repair` plan: the
   entries from `at` on move to the journal's **set-aside history** with the reason
   `repaired against the fixed program`, and the run is rebuilt by replay against the shortened
   journal, so its state is the fixed code's. Any other plan is returned unapplied.
 - **The journal keeps what was set aside** (`history`), saved with it (format 7), so a run's
   journal still says everything it asked.
-- **`host.repair(text, run, journal, apply, now)`** and **`runs.repair(store, …)`**, under the lease:
+- **`host.repair(text, journal, apply, now)`** (the journal alone rebuilds the run) and **`runs.repair(store, …)`**, under the lease:
   without `apply` they return the plan's preview; with it, the repaired run and journal, saved
   fenced.
 - **The example host:** `repair PROGRAM RUN` prints the preview; `repair PROGRAM RUN --apply`
@@ -82,23 +82,24 @@ left for the next PRP, which adds compensations:
   and audit.
 
 ## TESTS
-- [ ] `test/repair_test.la`: `Fits`; a run waiting at a read the fixed code doesn't ask, repaired
+- [x] `test/repair_test.la`: `Fits`; a run waiting at a read the fixed code doesn't ask, repaired
       and moved; a run past a changed read, repaired; a `set`, a pending `change`, a done `change`
       and a done `irreversible`: `NeedsCompensation` naming them; the history saved and restored; a repaired
       run replays against its new journal byte for byte; a second divergence after a repair is
       planned again.
-- [ ] `test/host_test.la` / `test/lease_test.la`: preview and apply through `host` and `runs`; a
+- [x] `test/host_test.la` / `test/lease_test.la`: preview and apply through `host` and `runs`; a
       repair while another host holds the run is busy.
 
 ## ACCEPTANCE
-- [ ] The objective's two commands work by hand, and a run with a done refund is refused by name.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
-- [ ] DECISIONS.md: a decision for repair by setting entries aside.
+- [x] The objective's two commands work by hand, and a run with a done refund is refused by name.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
+- [x] DECISIONS.md: a decision for repair by setting entries aside.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Only reads can be set aside;** every other kind, answered or pending, needs a compensation.
 - **Everything from the divergence on is set aside together,** and the fixed code takes over from
   there.
-- **Set-aside entries stay in the journal's history.**
+- **Set-aside entries stay in the journal's history,** and a key one used gets the next attempt
+  number when a new effect would use it.
 - **Approval is running the repair with `--apply`** after seeing its preview.

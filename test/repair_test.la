@@ -1,0 +1,318 @@
+import diesel.assembler;
+import diesel.host { Step, Waiting, Repaired, Refusal };
+import diesel.journal { Journal, Entry, EntryState, Reply, Begin, SetAside };
+import diesel.load { Loaded };
+import diesel.program { EffectKind };
+import diesel.repair { Plan, Next };
+import diesel.replay { Replayed };
+import diesel.snapshot;
+import diesel.runs;
+import diesel.store { MemoryStore };
+import diesel.value { Value };
+
+// Repairing a run that diverges from fixed code: what it set aside changed
+// nothing outside, so the fixed code takes over from the divergence.
+
+const T: i64 = 1_700_000_000;
+
+/** A refund that reads the order's amount, waits for a manager's decision, and refunds. */
+fun waits(): string = [
+    ".effect order 1 read",
+    ".effect decision 1 read timeout 3 days",
+    ".effect refund 2 change identity 0",
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, order",
+    "    MOVE    r1, r0",
+    "ask:",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, decision",
+    "    JMPF    r0, declined",
+    "pay:",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, refund",
+    "    RET     r0",
+    "declined:",
+    "    RETNIL",
+].join("\n");
+
+/** The same, fixed: refunds up to 500 need no decision. */
+fun waits_fixed(): string = [
+    ".effect order 1 read",
+    ".effect decision 1 read timeout 3 days",
+    ".effect refund 2 change identity 0",
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, order",
+    "    MOVE    r1, r0",
+    "    LOADK   r2, 500",
+    "    LE      r2, r1, r2",
+    "    JMPF    r2, ask",
+    "    JMP     pay",
+    "ask:",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, decision",
+    "    JMPF    r0, declined",
+    "pay:",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, refund",
+    "    RET     r0",
+    "declined:",
+    "    RETNIL",
+].join("\n");
+
+/** A program asking one effect of each name in `names`, in order, then returning the last answer. */
+fun asks(declared: string[], names: string[]): string {
+    let mut lines = declared;
+    lines.push(".function main 0 2");
+    for n of names {
+        lines.push("    LOADK   r0, 1");
+        lines.push("    EFFECT  r0, " + n);
+    }
+    lines.push("    RET     r0");
+    lines.join("\n")
+}
+
+fun reads(): string[] = [
+    ".effect a 1 read",
+    ".effect b 1 read",
+    ".effect c 1 read",
+    ".effect d 1 read",
+];
+
+fun loaded(text: string): Loaded = load.load(assembler.assemble(text).unwrap()).unwrap();
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected an effect to wait, got {other.debug()}"),
+};
+
+/** Starts `text` as run "r" and answers each of `answers` in turn, returning where it waits. */
+fun run_to(text: string, answers: Value[]): Waiting {
+    let mut w = waiting(host.start(text, "r", T));
+    for v of answers {
+        w = waiting(host.answer(text, w.run, w.journal, w.intent.seq, Reply.Done(v), T + 1));
+    }
+    w
+}
+
+fun log(w: Waiting): Journal = journal.restore(w.journal).unwrap();
+
+fun the_repair(p: Plan): repair.Repair = match p {
+    .Repair(r) => r,
+    other => panic("expected a repair, got {other.debug()}"),
+};
+
+fun needs(p: Plan): (i64, Entry) = match p {
+    .NeedsCompensation(seq, e) => (seq, e),
+    other => panic("expected a compensation, got {other.debug()}"),
+};
+
+@test
+fun a_run_that_fits_has_nothing_to_repair() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    assert_eq(repair.plan(loaded(waits()), log(w)), Plan.Fits);
+}
+
+@test
+fun a_run_waiting_for_a_read_the_fixed_code_doesnt_ask_is_repaired() {
+    // Waiting for the manager's decision, which a refund of 400 no longer needs.
+    let w = run_to(waits(), [Value.Int(400)]);
+    let r = the_repair(repair.plan(loaded(waits_fixed()), log(w)));
+    assert_eq(r.at, 1);
+    assert_eq(r.set_aside.len, 1);
+    assert_eq(r.set_aside[0].effect, "decision");
+    assert_eq(r.set_aside[0].state, EntryState.Pending);
+    match r.then {
+        .Asks(req) => {
+            assert_eq(req.name, "refund");
+            assert_eq(req.args, [Value.Int(8812), Value.Int(400)]);
+        }
+        other => panic("{other.debug()}"),
+    }
+    assert_eq(
+        "{repair.plan(loaded(waits_fixed()), log(w))}",
+        "diverges at effect 1: the run recorded decision(8812), the new program asks refund(8812, 400)\nrepair: set aside effect 1, decision(8812), not yet answered; then refund(8812, 400) waits",
+    );
+}
+
+@test
+fun applying_a_repair_keeps_what_was_set_aside_and_moves_the_run() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    let (j, moved) = repair.apply(loaded(waits_fixed()), log(w), T + 5).unwrap();
+    assert_eq(j.entries.len, 1);
+    assert_eq(j.history.len, 1);
+    assert_eq(j.history[0].seq, 1);
+    assert_eq(j.history[0].entry.effect, "decision");
+    assert_eq(j.history[0].reason, "repaired against the fixed program");
+    assert_eq(j.history[0].set_aside_at, T + 5);
+    let mut m = match moved {
+        .Moved(m) => m,
+        other => panic("{other.debug()}"),
+    };
+    // The run now asks for the refund, under its identity's key.
+    let mut k = j;
+    match k.begin(m.request().unwrap(), T + 5).unwrap() {
+        .Perform(i) => assert_eq(i.key, "refund/8812"),
+        other => panic("{other.debug()}"),
+    }
+    let _ = m;
+}
+
+@test
+fun a_plan_that_isnt_a_repair_is_returned_unapplied() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    match repair.apply(loaded(waits()), log(w), T) {
+        .Err(p) => assert_eq(p, Plan.Fits),
+        .Ok(_) => panic("expected the plan back"),
+    }
+}
+
+@test
+fun a_run_past_a_changed_read_is_repaired_and_the_place_gets_a_new_key() {
+    // Asked a and b, waiting at c; the fixed code asks a, then c.
+    let w = run_to(asks(reads(), ["a", "b", "c"]), [Value.Int(1), Value.Int(2)]);
+    let fixed = asks(reads(), ["a", "c"]);
+    let r = the_repair(repair.plan(loaded(fixed), log(w)));
+    assert_eq(r.at, 1);
+    assert_eq(r.set_aside.map(fun(e) = e.effect), ["b", "c"]);
+    let (j, moved) = repair.apply(loaded(fixed), log(w), T).unwrap();
+    let m = match moved {
+        .Moved(m) => m,
+        other => panic("{other.debug()}"),
+    };
+    let mut k = j;
+    match k.begin(m.request().unwrap(), T).unwrap() {
+        // The set-aside b was sent as r#1: the new effect at its place isn't.
+        .Perform(i) => {
+            assert_eq(i.effect, "c");
+            assert_eq(i.key, "r#1~1");
+        }
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_divergent_past_that_may_have_acted_needs_a_compensation() {
+    // The refund was done: setting it aside would leave it done.
+    let done = run_to(waits(), [Value.Int(400), Value.Bool(true)]);
+    let mut j = log(done);
+    let _ = j.finish(2, Reply.Done(Value.Bool(true)), T);
+    let (seq, e) = needs(repair.plan(loaded(waits_fixed()), j));
+    assert_eq(seq, 2);
+    assert_eq(e.effect, "refund");
+    assert_eq(
+        "{repair.plan(loaded(waits_fixed()), j)}",
+        "can't be repaired: effect 2, refund(8812, 400), was done, and only a compensation can undo it",
+    );
+    // Pending: it may have been sent.
+    let pending = log(done);
+    assert_eq(needs(repair.plan(loaded(waits_fixed()), pending)).0, 2);
+    assert("{repair.plan(loaded(waits_fixed()), pending)}".contains("may have been done"));
+}
+
+@test
+fun sets_and_irreversible_effects_need_compensations_too() {
+    for kind of ["set", "irreversible"] {
+        let declared = [".effect a 1 read", ".effect b 1 {kind}", ".effect c 1 read"];
+        let w = run_to(asks(declared, ["a", "b", "c"]), [Value.Int(1), Value.Int(2)]);
+        let (seq, e) = needs(repair.plan(loaded(asks(declared, ["a", "c"])), log(w)));
+        assert_eq(seq, 1);
+        assert_eq(e.effect, "b");
+    }
+}
+
+@test
+fun a_fixed_program_that_fails_where_the_run_diverged_is_shown_failing() {
+    let w = run_to(asks(reads(), ["a", "b"]), [Value.Int(1)]);
+    let fixed = [
+        ".effect a 1 read",
+        ".effect b 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, a",
+        "    LOADK   r1, 0",
+        "    DIV     r0, r0, r1",
+        "    RET     r0",
+    ].join("\n");
+    match the_repair(repair.plan(loaded(fixed), log(w))).then {
+        .Fails(_) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun what_was_set_aside_is_saved_and_restored() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    let (j, _) = repair.apply(loaded(waits_fixed()), log(w), T).unwrap();
+    assert_eq(journal.restore(j.save()), Ok(j));
+}
+
+@test
+fun a_repaired_run_replays_against_its_journal_byte_for_byte() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    let (j, moved) = repair.apply(loaded(waits_fixed()), log(w), T).unwrap();
+    let m = match moved {
+        .Moved(m) => m,
+        other => panic("{other.debug()}"),
+    };
+    let again = match replay.replay(loaded(waits_fixed()), j) {
+        .Moved(m2) => m2,
+        other => panic("{other.debug()}"),
+    };
+    assert_eq(snapshot.save(again), snapshot.save(m));
+}
+
+@test
+fun a_second_divergence_after_a_repair_is_planned_again() {
+    let w = run_to(asks(reads(), ["a", "b", "c"]), [Value.Int(1), Value.Int(2)]);
+    let first = asks(reads(), ["a", "c"]);
+    let (j, moved) = repair.apply(loaded(first), log(w), T).unwrap();
+    // Record c at its new place, then fix again: d instead of c.
+    let m = match moved {
+        .Moved(m) => m,
+        other => panic("{other.debug()}"),
+    };
+    let mut k = j;
+    let _ = k.begin(m.request().unwrap(), T).unwrap();
+    let second = asks(reads(), ["a", "d"]);
+    let (twice, _) = repair.apply(loaded(second), k, T).unwrap();
+    assert_eq(twice.history.map(fun(h) = h.entry.effect), ["b", "c", "c"]);
+}
+
+// Through the host and the store.
+
+@test
+fun the_host_previews_without_changing_anything_and_applies_when_told() {
+    let w = run_to(waits(), [Value.Int(400)]);
+    match host.repair(waits_fixed(), w.journal, false, T) {
+        .Preview(p) => assert_eq(the_repair(p).at, 1),
+        other => panic("{other.debug()}"),
+    }
+    match host.repair(waits_fixed(), w.journal, true, T) {
+        .Applied(.Waiting(after)) => {
+            assert_eq(after.intent.effect, "refund");
+            assert_eq(log(after).history.len, 1);
+        }
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_run_kept_in_a_store_is_repaired_under_its_lease() {
+    let mut st = MemoryStore.new();
+    let _ = runs.start(mut st, waits(), "r", "A", T, 300);
+    let _ = runs.answer(mut st, waits(), "r", "A", 0, Reply.Done(Value.Int(400)), T + 1, 300);
+    // While B holds the run, A can't repair it.
+    let _ = runs.acquire(mut st, "r", "B", T + 2, 300);
+    match runs.repair(mut st, waits_fixed(), "r", "A", true, T + 3, 300) {
+        .Refused(.Busy(holder, _)) => assert_eq(holder, "B"),
+        other => panic("{other.debug()}"),
+    }
+    match runs.repair(mut st, waits_fixed(), "r", "A", true, T + 400, 300) {
+        .Applied(.Waiting(w)) => assert_eq(w.intent.effect, "refund"),
+        other => panic("{other.debug()}"),
+    }
+    // Saved: the run now fits the fixed program.
+    assert_eq(runs.check(st, waits_fixed(), "r"), host.Check.Fits(1));
+}

@@ -21,7 +21,8 @@
  * - `runs` keeps runs in a `store`, one host at a time, by leases and
  *   fenced writes;
  * - `replay` replays a run's journal against a changed program, moving the
- *   run to it or saying where they disagree;
+ *   run to it or saying where they disagree, and `repair` sets aside a
+ *   divergent past that changed nothing outside, so the run moves anyway;
  * - `simulate` runs a program under crashes, lost and unknown replies and
  *   torn files chosen by a seed, in the world of `sim_world`, and checks the
  *   world afterwards against the rules in `sim_rules`;

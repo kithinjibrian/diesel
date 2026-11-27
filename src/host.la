@@ -21,6 +21,7 @@ import journal {
     Reply,
     After,
 };
+import repair as repairs;
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot { RestoreError };
@@ -361,4 +362,59 @@ public fun check(text: string, saved_journal: u8[]): Check {
         .Ended(_, _) => Check.Fits(-1),
         .Diverged(d) => Check.Diverges(d),
     }
+}
+
+/** What a repair through the host gave. */
+public enum Repaired {
+    /** What repairing would do; nothing changed. Also a plan that couldn't be applied. */
+    Preview(repairs.Plan),
+    /** The repair was made: where the repaired run has got to, saved. */
+    Applied(Step),
+    /** The program or the journal couldn't be read. */
+    Refused(Refusal),
+}
+
+/**
+ * Plans the repair of a run, by its saved journal, against the fixed
+ * program `text`, and, when `apply` is true and the plan is a repair,
+ * makes it and runs the repaired run on until an effect waits or it ends.
+ * Applying is the approval of the plan's preview; nothing else applies it.
+ */
+public fun repair(text: string, saved_journal: u8[], apply: bool, now: i64): Repaired {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Repaired.Refused(Refusal.Failed(f));
+        }
+    };
+    let log = match journal.restore(saved_journal) {
+        .Ok(j) => j,
+        .Err(e) => {
+            return Repaired.Refused(Refusal.JournalRestoring(e));
+        }
+    };
+    if !apply {
+        return Repaired.Preview(repairs.plan(loaded, log));
+    }
+    let (repaired, moved) = match repairs.apply(loaded, log, now) {
+        .Ok(both) => both,
+        .Err(p) => {
+            return Repaired.Preview(p);
+        }
+    };
+    // What replaying printed was printed before: only what follows is new.
+    Repaired.Applied(match moved {
+        .Moved(m) => {
+            let already = m.output().len;
+            match m.request() {
+                .Some(r) => go(m, repaired, already, Ok(Stop.Yield(r)), now),
+                .None => Step.Refused(Refusal.NotWaiting(-1, -1)),
+            }
+        }
+        .Ended(_, v) => Step.Ended(Outcome { output: [], result: Ok(v) }),
+        .Diverged(d) => match d.fault {
+            .Some(e) => Step.Ended(Outcome { output: [], result: Err(Failure.Running(e)) }),
+            .None => Step.Refused(Refusal.Diverged(d)),
+        },
+    })
 }

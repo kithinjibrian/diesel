@@ -9,6 +9,7 @@
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ unknown
  *     lughac run examples/host.la -- check PROGRAM RUN
  *     lughac run examples/host.la -- tick PROGRAM RUN
+ *     lughac run examples/host.la -- repair PROGRAM RUN [--apply]
  *
  * `start` runs the program until an effect waits, records it in the
  * journal, saves the run and its journal together in `RUN.record`, and
@@ -33,7 +34,10 @@
  * host take the run's lease and stop, to show what other hosts then see. If PROGRAM has changed since the run
  * was saved, `answer` moves the run to it by replaying its journal, and
  * refuses when the run's past doesn't fit; `check` says which, and
- * changes nothing.
+ * changes nothing. `repair` says how a run that doesn't fit would be
+ * repaired: the reads from where it diverges set aside, and the program
+ * taking over from there; or which effect, done or maybe done, stops it.
+ * With `--apply` it makes the repair: running it is the approval.
  *
  * The host performs nothing itself: a person answers each effect. Exits 0
  * when an effect waits or the run returned; 1 when a stage refused the
@@ -41,14 +45,15 @@
  * or a file that can't be read or written.
  */
 
-import diesel.host { Step, Waiting, Check };
+import diesel.host { Step, Waiting, Check, Repaired };
+import diesel.repair { Plan };
 import diesel.runs;
 import diesel.store { Store, Stored, Conflict };
 import diesel.journal { Reply };
 import diesel.runner { Outcome };
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN | repair PROGRAM RUN [--apply]";
 
 fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
     let now = match env.get("DIESEL_NOW") {
@@ -67,7 +72,8 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
     let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
     let checking = args.len == 4 && args[1] == "check";
     let ticking = args.len == 4 && args[1] == "tick";
-    if !starting && !answering && !checking && !ticking {
+    let repairing = (args.len == 4 || args.len == 5 && args[4] == "--apply") && args[1] == "repair";
+    if !starting && !answering && !checking && !ticking && !repairing {
         console.eprintln(USAGE);
         return 2;
     }
@@ -93,7 +99,15 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
     if checking {
         return check(console, st, text, run);
     }
-    let step = if starting {
+    let step = if repairing {
+        match runs.repair(mut st, text, run, me, args.len == 5, now, LEASE) {
+            .Applied(s) => s,
+            .Preview(p) => {
+                return preview(console, run, p);
+            }
+            .Refused(r) => Step.Refused(r),
+        }
+    } else if starting {
         runs.start(mut st, text, run, me, now, LEASE)
     } else if ticking {
         runs.tick(mut st, text, run, me, now, LEASE)
@@ -177,6 +191,19 @@ fun check(console: Console, st: FolderStore, text: string, run: string): i32 {
         }
     }
 }
+
+/** Prints what a repair would do; exits 0 only when it can be made. */
+fun preview(console: Console, run: string, p: Plan): i32 = match p {
+    .Repair(_) => {
+        console.println("{run} {p}");
+        console.println("run again with --apply to repair it.");
+        0
+    }
+    _ => {
+        console.println("{run} {p}");
+        1
+    }
+};
 
 /**
  * A store in a folder: each record in a file `KEY.record`, its version in

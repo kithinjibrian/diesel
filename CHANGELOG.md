@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## Repairing a run that diverges without having acted on the world
+
+- A run whose past no longer fits a fixed program can be repaired, when everything from where
+  they first disagree is a read: those entries are set aside into the journal's history, and the
+  fixed program takes over from there, its state rebuilt by replay.
+- A run whose divergent past holds anything else, done or maybe done (a refund, a set, an email),
+  isn't repaired: the plan names the effect, which needs a compensation.
+- The example host previews with `repair PROGRAM RUN` and repairs with `--apply`, under the run's
+  lease. `examples/waits.dasm` makes every refund wait for a manager; `examples/waits_fixed.dasm`
+  doesn't for refunds up to 500, and a run waiting for a decision it no longer needs moves on.
+- Journals keep what was set aside (format 7), and a key a set-aside entry used is never used
+  again for another effect.
+
 ## One run, one host
 
 - Runs live in a store behind an interface with two operations: read a record with its version,

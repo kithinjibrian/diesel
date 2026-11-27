@@ -916,3 +916,29 @@ irreversible ones it is the exposure P9 records.
 
 **Rules out, for now:** renewing a lease within a command, a real database, races in the
 simulator, and clearing a lock folder left by a host that died while writing.
+
+### 32. A run that diverges is repaired by setting aside its reads from the divergence on
+
+**Decision:** When a run's past no longer fits a fixed program, `repair.plan` finds where they
+first disagree. If every entry from there on is a read, answered or not, the plan is to set them
+aside: they move from the journal's entries to its history, with the reason and the time, and the
+run is rebuilt by replaying what is left against the fixed program, which takes over from the
+divergence. If any entry from there on is of another kind, answered or not, the plan names it as
+needing a compensation, and nothing is repaired. A preview changes nothing; applying it, under the
+run's lease, is the approval, and nothing applies it automatically. One divergence at a time: the
+repaired run is checked again.
+
+A key is never used again for a different effect: a new effect at a place, or with an identity,
+that a set-aside entry used gets the next attempt number (`r#1~1`), as a refused use does.
+
+**Why:** A read changed nothing, and the fixed code reads again what it needs, so setting it aside
+loses nothing. A set looks as safe, since writing the right value replaces the wrong one, but only
+if the fixed code writes it again, which nothing guarantees before it runs; a change or an
+irreversible effect did something only a compensation can answer. A pending effect of those kinds
+may have happened, so it counts as done. Entries after the divergence go too, because they were
+decided on the old code's path. The history is kept because a run's journal must still say
+everything it asked, for audit and so keys stay unique.
+
+**Rules out, for now:** compensations (the next step), repairing several divergences at once,
+automatic repairs, and declaring what old runs lacked instead of setting entries aside.
+

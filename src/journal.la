@@ -143,11 +143,24 @@ public struct Journal {
     public run: string,
     /** One entry per effect asked, in order. */
     public entries: Entry[],
+    /** Entries set aside by repairs, oldest first: no longer the run's past, but asked all the same. */
+    public history: SetAside[],
+} with Eq
+
+/** An entry a repair took out of a run's past, kept so the journal still says everything it asked. */
+public struct SetAside {
+    /** The place it held among the run's effects. */
+    public seq: i64,
+    public entry: Entry,
+    /** Why it was set aside. */
+    public reason: string,
+    /** When, in seconds since 1970. */
+    public set_aside_at: i64,
 } with Eq
 
 impl Journal {
     /** Returns an empty journal for the run named `run`. */
-    public fun new(run: string): Self = Self { run: run, entries: [] };
+    public fun new(run: string): Self = Self { run: run, entries: [], history: [] };
 
     /**
      * Says what a host may do with the effect a run asks for, recording it
@@ -314,19 +327,27 @@ impl Journal {
      * Returns the key a new effect is sent with: its effect and identity
      * when it has one, so it holds across runs; else the run and its place.
      */
-    fun key_for(self, r: Request): string = if r.identity.len > 0 {
-        let base = r.name + "/" + r.identity.map(fun(v) = "{v}").join("/");
+    fun key_for(self, r: Request): string {
+        let base = if r.identity.len > 0 {
+            r.name + "/" + r.identity.map(fun(v) = "{v}").join("/")
+        } else {
+            // `#`, not `/`, so a run's key can never equal an identity's.
+            "{self.run}#{r.seq}"
+        };
         // A refused use happened nowhere, so a new one may try again; it needs
         // a key of its own, since the other side remembers the refusal under
-        // the old one.
-        let refused = self.entries.iter().filter(
-            fun(e) = is_refused(e) && attempt_of(e.key) == base,
+        // the old one. A set-aside entry was sent under its key too, so that
+        // key is never used for a different effect.
+        let refused = if r.identity.len > 0 {
+            self.entries.iter().filter(fun(e) = is_refused(e) && attempt_of(e.key) == base).count()
+        } else {
+            0
+        };
+        let before = refused + self.history.iter().filter(
+            fun(h) = attempt_of(h.entry.key) == base,
         ).count();
-        if refused == 0 { base } else { "{base}~{refused}" }
-    } else {
-        // `#`, not `/`, so a run's key can never equal an identity's.
-        "{self.run}#{r.seq}"
-    };
+        if before == 0 { base } else { "{base}~{before}" }
+    }
 
     /** Returns a new entry for `r`, its taint taken from what it rests on unless it vouches. */
     fun entry(self, r: Request, key: string, now: i64): Entry {

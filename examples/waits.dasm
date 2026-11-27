@@ -1,0 +1,27 @@
+; Reads order 8812's amount, waits at most three days for a manager's
+; decision, and refunds if approved. Its rule is wrong: every refund waits
+; for a manager. examples/waits_fixed.dasm fixes it, and a run waiting for
+; a decision it no longer needs can be repaired to it:
+;   lughac run examples/host.la -- start examples/waits.dasm w
+;   lughac run examples/host.la -- answer examples/waits.dasm w 0 400
+;   lughac run examples/host.la -- repair examples/waits_fixed.dasm w
+;   lughac run examples/host.la -- repair examples/waits_fixed.dasm w --apply
+
+.effect order 1 read
+.effect decision 1 read timeout 3 days
+.effect refund 2 change identity 0
+
+.function main 0 3
+    LOADK   r0, 8812
+    EFFECT  r0, order             ; the amount to refund
+    MOVE    r1, r0
+    LOADK   r0, 8812
+    EFFECT  r0, decision          ; every refund waits for a manager
+    JMPF    r0, declined
+    LOADK   r0, 8812
+    EFFECT  r0, refund
+    PRINT   r0
+    RETNIL
+declined:
+    PRINT   r0
+    RETNIL

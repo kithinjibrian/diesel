@@ -1,0 +1,27 @@
+; examples/waits.dasm with its rule fixed: refunds up to 500 need no
+; manager's decision.
+
+.effect order 1 read
+.effect decision 1 read timeout 3 days
+.effect refund 2 change identity 0
+
+.function main 0 3
+    LOADK   r0, 8812
+    EFFECT  r0, order             ; the amount to refund
+    MOVE    r1, r0
+    LOADK   r2, 500
+    LE      r2, r1, r2
+    JMPF    r2, ask               ; over 500: a manager decides
+    JMP     pay
+ask:
+    LOADK   r0, 8812
+    EFFECT  r0, decision
+    JMPF    r0, declined
+pay:
+    LOADK   r0, 8812
+    EFFECT  r0, refund
+    PRINT   r0
+    RETNIL
+declined:
+    PRINT   r0
+    RETNIL
