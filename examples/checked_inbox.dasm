@@ -1,0 +1,33 @@
+; Refunds order 8812 if a support agent, having read customer 77's latest
+; email, says it asks to cancel. The email is untrusted, but checking
+; whether reading it was refused is safe: that is decided by the host,
+; not by the text, so the refund doesn't rest on what the email says.
+;   lughac run examples/host.la -- start examples/checked_inbox.dasm c
+;   lughac run examples/host.la -- answer examples/checked_inbox.dasm c 0 '"please cancel"'
+;   lughac run examples/host.la -- answer examples/checked_inbox.dasm c 1 true
+
+.effect inbox 1 read untrusted
+.effect review 1 read vouches timeout 1 days
+.effect refund 2 change identity 0 trusted
+
+.function main 0 4
+    LOADK   r0, 77
+    EFFECT  r0, inbox             ; the email's text, untrusted
+    REFUSED r1, r0
+    JMPF    r1, have_mail         ; whether it was refused, not what it says
+    PRINT   r0
+    RETNIL
+have_mail:
+    EFFECT  r0, review            ; a person reads it: true or false
+    REFUSED r1, r0
+    JMPF    r1, reviewed
+    PRINT   r0                    ; no answer in time
+    RETNIL
+reviewed:
+    JMPF    r0, done
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund
+    PRINT   r0
+done:
+    RETNIL

@@ -222,6 +222,10 @@ impl Vm {
                         frame.base + a as i64,
                         f.meets()[frame.ip],
                     ),
+                    .Refused(a, b) => self.tracker.refused(
+                        frame.base + a as i64,
+                        frame.base + b as i64,
+                    ),
                     _ => match labels.data(i) {
                         .Some((a, reads)) => self.tracker.write(
                             frame.base + a as i64,

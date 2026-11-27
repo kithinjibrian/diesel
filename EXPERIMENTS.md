@@ -146,7 +146,11 @@ program passed every check without faults; what separated them came from failure
   is a design question, recorded as open.
 - **The Python task wording:** say how every waiting service answers before it has an answer.
 
+**After the fix:** with refusal checks no longer tainting (decision 38), the three diesel
+`amount` programs, unchanged, pass all 12 checks, crafted email included; diesel's round 2 total
+becomes 9 of 9. That's a fix shaped by the very programs it's judged on, so it says the agents'
+intent was sound, not that diesel would score 9 of 9 on new programs.
+
 ## Next
 
-Fix the taint rule for refusals (or the guide), then rerun the `amount` task in both arms; and run
-more agents per cell before reading anything into the totals.
+Run more agents per cell, on tasks written after this fix, before reading anything into totals.

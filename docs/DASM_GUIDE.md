@@ -164,6 +164,8 @@ declined:
 ```
 
 Test `REFUSED` first: a refusal counts as true, so `JMPF r0` alone would treat a timeout as yes.
+Checking for a refusal is always safe, even on an untrusted answer: whether it was refused is
+decided by the host, not by the text, so nothing after the check rests on what the text says.
 
 **Pay once, however often it is retried:**
 

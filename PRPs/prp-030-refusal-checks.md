@@ -37,7 +37,7 @@ rests on whether the inbox read was refused, which counts for freshness but not 
   value says.
 - Changes `src/labels.la`, `src/vm.la` (if needed), `src/snapshot.la` (restore's label check),
   `src/journal_checks.la`, `src/sim_world.la`, `docs/DASM_GUIDE.md`; tests in
-  `test/untrusted_test.la` and `test/provenance_test.la`.
+  `test/refusal_test.la`; adds `examples/checked_inbox.dasm`.
 - Depends on decisions 15–37; resolves the open question.
 
 ## REQUIREMENTS
@@ -74,21 +74,21 @@ rests on whether the inbox read was refused, which counts for freshness but not 
   acting on it as of when it was asked.
 
 ## TESTS
-- [ ] `test/untrusted_test.la`: the objective refunds after the review; branching on an untrusted
+- [x] `test/untrusted_test.la`: the objective refunds after the review; branching on an untrusted
       answer's value is still refused; a value computed from a refusal check (`NOT`, `MOVE`) is
       untainted too; a refusal mark through a branch not taken (decision 36) stays a mark.
-- [ ] `test/provenance_test.la`: `REFUSED`'s label holds marks; a mark through a call and a
+- [x] `test/provenance_test.la`: `REFUSED`'s label holds marks; a mark through a call and a
       return.
-- [ ] `test/fresh_test.la`: a branch on whether a stale fact was refused still stops the effect.
-- [ ] `test/snapshot_test.la`: a run holding marks saves and restores; a mark naming an effect not
+- [x] `test/fresh_test.la`: a branch on whether a stale fact was refused still stops the effect.
+- [x] `test/snapshot_test.la`: a run holding marks saves and restores; a mark naming an effect not
       asked is refused.
-- [ ] Rerun the three round 2 diesel `amount` programs: all pass.
+- [x] Rerun the three round 2 diesel `amount` programs: all pass.
 
 ## ACCEPTANCE
-- [ ] The objective by hand; the three `amount` programs pass the grader unchanged.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG, TODO and EXPERIMENTS.md updated
-- [ ] DECISIONS.md: the open question resolved as a numbered decision, with the remaining exposure.
+- [x] The objective by hand; the three `amount` programs pass the grader unchanged.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG, TODO and EXPERIMENTS.md updated
+- [x] DECISIONS.md: the open question resolved as a numbered decision, with the remaining exposure.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Refusal marks are negative numbers in the same label,** `-(s + 1)`.

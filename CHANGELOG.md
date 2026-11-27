@@ -2,6 +2,14 @@
 
 What each finished piece of work changed, newest first.
 
+## Checking whether an answer was refused doesn't taint what follows
+
+- A program may check whether reading untrusted text was refused and still act afterwards on a
+  person's review: the check rests on whether the read was refused, decided by the host, not on
+  what the text said. Freshness still counts it.
+- Found by agents in the second round of experiments, where it made all three refunds decided
+  by a review be refused. `examples/checked_inbox.dasm` shows it.
+
 ## Records and arrays
 
 - Two new kinds of value: arrays, found by position, and records, found by name. Both are

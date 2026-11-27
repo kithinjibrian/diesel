@@ -1,0 +1,267 @@
+import diesel.assembler;
+import diesel.journal { Journal, Begin, Reply };
+import diesel.load { Loaded };
+import diesel.snapshot;
+import diesel.stops { Request };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Checking whether an answer was refused: what follows rests on whether
+// it was refused, which counts for freshness but never taints.
+
+const T: i64 = 1_700_000_000;
+const HOUR: i64 = 3_600;
+
+fun loaded(lines: string[]): Loaded = load.load(
+    assembler.assemble(lines.join("\n")).unwrap(),
+).unwrap();
+
+/**
+ * Runs a program with a journal, answering every effect with `answer`,
+ * the effects asked at the times in `times` (the last repeating), and
+ * returns what `begin` said about each.
+ */
+fun begins(lines: string[], answer: Value, times: i64[]): Begin[] {
+    let mut m = Vm.new(loaded(lines));
+    let mut j = Journal.new("r");
+    let mut out: Begin[] = [];
+    let mut s = m.run();
+    loop {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            _ => {
+                return out;
+            }
+        };
+        let at = times[if out.len < times.len { out.len } else { times.len - 1 }];
+        let b = j.begin(r, at).unwrap();
+        out.push(b);
+        let v = match b {
+            .Perform(i) => match j.finish(i.seq, Reply.Done(answer), at).unwrap() {
+                .Resume(v) => v,
+                other => panic("{other.debug()}"),
+            },
+            .Answered(v) => v,
+            other => panic("{other.debug()}"),
+        };
+        s = m.resume(v);
+    }
+}
+
+fun sent(b: Begin): bool = match b {
+    .Perform(_) => true,
+    _ => false,
+};
+
+fun refusal(b: Begin): string = match b {
+    .Answered(.Refused(why)) => why,
+    other => panic("expected a refusal, got {other.debug()}"),
+};
+
+/** Reads the inbox, then runs `body` with the inbox's answer in r0. */
+fun inbox_then(body: string[]): string[] {
+    let mut lines = [
+        ".effect inbox 1 read untrusted",
+        ".effect review 1 read vouches",
+        ".effect refund 2 change identity 0 trusted",
+        ".function main 0 4",
+        "    LOADK   r0, 77",
+        "    EFFECT  r0, inbox",
+    ];
+    for l of body {
+        lines.push(l);
+    }
+    lines
+}
+
+fun refund_lines(): string[] = [
+    "    LOADK   r0, 8812",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "done:",
+    "    RETNIL",
+];
+
+fun with_refund(lines: string[]): string[] {
+    let mut out = lines;
+    for l of refund_lines() {
+        out.push(l);
+    }
+    out
+}
+
+@test
+fun checking_an_untrusted_read_for_refusal_doesnt_taint_what_follows() {
+    let lines = with_refund(
+        inbox_then([
+            "    REFUSED r1, r0",
+            "    JMPF    r1, have_mail",
+            "    RETNIL",
+            "have_mail:",
+            "    EFFECT  r0, review",
+            "    JMPF    r0, done",
+        ]),
+    );
+    let b = begins(lines, Value.Bool(true), [T]);
+    assert_eq(b.len, 3);
+    assert(sent(b[2]));
+}
+
+@test
+fun branching_on_what_an_untrusted_read_said_still_taints() {
+    let lines = with_refund(inbox_then(["    JMPF    r0, done"]));
+    let b = begins(lines, Value.Bool(true), [T]);
+    assert_eq(refusal(b[1]), "untrusted: it rests on inbox");
+}
+
+@test
+fun a_value_computed_from_a_refusal_check_is_untainted_too() {
+    let lines = with_refund(
+        inbox_then([
+            "    REFUSED r1, r0",
+            "    NOT     r1, r1",
+            "    MOVE    r2, r1",
+            "    JMPF    r2, done",
+        ]),
+    );
+    let b = begins(lines, Value.Bool(true), [T]);
+    assert(sent(b[1]));
+}
+
+@test
+fun a_refusal_check_through_a_branch_not_taken_stays_a_mark() {
+    let lines = with_refund(
+        inbox_then([
+            "    LOADBOOL r2, true",
+            "    REFUSED r1, r0",
+            "    JMPF    r1, meet",
+            "    LOADBOOL r2, false",
+            "meet:",
+            "    JMPF    r2, done",
+        ]),
+    );
+    let b = begins(lines, Value.Bool(true), [T]);
+    assert(sent(b[1]));
+}
+
+// Labels.
+
+/** Runs a program without a journal, answering every effect with `true`, and returns its requests. */
+fun requests(lines: string[]): Request[] {
+    let mut m = Vm.new(loaded(lines));
+    let mut out: Request[] = [];
+    let mut s = m.run();
+    loop {
+        match s {
+            .Ok(.Yield(r)) => {
+                out.push(r);
+                s = m.resume(Value.Bool(true));
+            }
+            _ => {
+                return out;
+            }
+        }
+    }
+}
+
+@test
+fun a_refusal_check_rests_on_whether_the_effect_was_refused() {
+    let lines = [
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, order",
+        "    REFUSED r1, r0",
+        "    EFFECT  r1, note",
+        "    MOVE    r1, r0",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ];
+    // Effect 0's mark is -1; what it said is 0.
+    assert_eq(requests(lines).map(fun(r) = r.depends), [[], [-1], [0]]);
+}
+
+@test
+fun a_mark_goes_through_a_call_and_its_return() {
+    let lines = [
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, order",
+        "    REFUSED r1, r0",
+        "    CALL    r1, f1",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+        ".function f1 1 1",
+        "    EFFECT  r0, note",
+        "    RET     r0",
+    ];
+    // The note in f1 rests on the mark it was given; the answer it returns rests on itself.
+    assert_eq(requests(lines).map(fun(r) = r.depends), [[], [-1], [1]]);
+}
+
+@test
+fun a_branch_on_whether_a_stale_fact_was_refused_still_stops_the_effect() {
+    let lines = [
+        ".effect order 1 read",
+        ".effect refund 2 change identity 0 fresh order 1 hours",
+        ".function main 0 2",
+        "    LOADK   r0, 8812",
+        "    EFFECT  r0, order",
+        "    REFUSED r1, r0",
+        "    JMPF    r1, go",
+        "    RETNIL",
+        "go:",
+        "    LOADK   r0, 8812",
+        "    LOADK   r1, 400",
+        "    EFFECT  r0, refund",
+        "    RETNIL",
+    ];
+    let b = begins(lines, Value.Bool(true), [T, T + 2 * HOUR]);
+    assert_eq(refusal(b[1]), "stale: order was observed 2 hours ago");
+}
+
+// Saving.
+
+fun saved_with_mark(): (Loaded, u8[]) {
+    let l = loaded([
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, order",
+        "    REFUSED r1, r0",
+        "    NOT     r1, r1",
+        "    JMPF    r1, out",
+        "    EFFECT  r0, note",
+        "out:",
+        "    RETNIL",
+    ]);
+    let mut m = Vm.new(l);
+    let _ = m.run();
+    let _ = m.resume(Value.Bool(true));
+    (l, snapshot.save(m).unwrap())
+}
+
+@test
+fun a_run_holding_marks_saves_and_restores() {
+    let (l, b) = saved_with_mark();
+    let again = snapshot.restore(l, b).unwrap();
+    assert_eq(again.request().unwrap().depends, [-1, 0]);
+    assert_eq(snapshot.save(again).unwrap(), b);
+}
+
+@test
+fun a_mark_naming_an_effect_not_yet_asked_is_refused() {
+    let (l, b) = saved_with_mark();
+    // The last bytes are the entry frame's open branch: its label's one number, -1, all ones.
+    // Changing its lowest byte to 245 makes it -11: the mark of effect 10, never asked.
+    let mut bad = b;
+    bad[b.len - 8] = 245;
+    match snapshot.restore(l, bad) {
+        .Err(.Impossible(_)) => {}
+        other => panic("expected Impossible, got {other.debug()}"),
+    }
+}

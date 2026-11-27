@@ -6,6 +6,7 @@
  */
 
 import journal { Journal, Entry };
+import labels;
 import program { Fresh };
 import stops { Request };
 
@@ -22,8 +23,11 @@ fun stale(j: Journal, r: Request, now: i64): Option<string> {
     // For each effect it rests on, only the newest answer counts: a program
     // that looked again has fresher facts than the ones it looked past.
     let mut newest: Map<string, i64> = Map {};
-    for seq of r.depends {
-        if seq >= 0 && seq < j.entries.len {
+    // A refusal mark counts as its effect: acting on whether a fact was refused
+    // is acting on it as of when it was asked.
+    for d of r.depends {
+        let seq = labels.effect_of(d);
+        if seq < j.entries.len {
             let e = j.entries[seq];
             if e.answered_at > newest.get(e.effect).unwrap_or(-1) {
                 newest[e.effect] = e.answered_at;
@@ -60,7 +64,11 @@ fun steered(j: Journal, r: Request): Option<string> {
     }
 }
 
-/** Returns the first tainted entry a request rests on, if any. */
+/**
+ * Returns the first tainted entry a request rests on, if any. Refusal marks
+ * don't count: whether an answer was refused is decided by the host or the
+ * service failing, not by the text it would have held.
+ */
 fun taint_of(j: Journal, r: Request): Option<Entry> {
     for seq of r.depends {
         if seq >= 0 && seq < j.entries.len && j.entries[seq].tainted {

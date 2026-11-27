@@ -7,6 +7,7 @@
 
 import std.random;
 import journal { Intent, Reply };
+import labels;
 import program { EffectKind };
 import simulate { Config };
 import value { Value };
@@ -84,7 +85,9 @@ fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
 fun check_fresh(mut w: World, i: Intent) {
     // The newest answer of each effect it rests on counts, as for the journal.
     let mut newest: Map<string, i64> = Map {};
-    for d of i.depends {
+    for mark of i.depends {
+        // A refusal mark counts as its effect, as for the journal.
+        let d = labels.effect_of(mark);
         let name = w.seq_names.get(d).unwrap_or("");
         match w.answered.get(d) {
             .Some(t) if t > newest.get(name).unwrap_or(-1) => {
@@ -119,7 +122,8 @@ fun check_fresh(mut w: World, i: Intent) {
  * tainted, and notes a trusted effect sent resting on tainted text.
  */
 fun check_taint(mut w: World, i: Intent) {
-    let rests_on_taint = i.depends.iter().any(fun(d) = w.tainted.get(d).unwrap_or(false));
+    // Refusal marks are negative and never tainted, as for the journal.
+    let rests_on_taint = i.depends.iter().any(fun(d) = d >= 0 && w.tainted.get(d).unwrap_or(false));
     if i.trusted && rests_on_taint {
         w.steered_sends.push("{i.effect} (key {i.key}) was decided resting on untrusted text");
     }

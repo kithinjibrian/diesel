@@ -293,7 +293,8 @@ fun check_labels(
     let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
     let sound = fun(l: i64[]): bool {
         for i in 0..l.len {
-            if l[i] < 0 || l[i] >= asked || i > 0 && l[i] <= l[i - 1] {
+            // A refusal mark names its effect as -(s + 1).
+            if labels.effect_of(l[i]) >= asked || i > 0 && l[i] <= l[i - 1] {
                 return false;
             }
         }

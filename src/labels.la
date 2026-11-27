@@ -4,6 +4,10 @@
  * it is. A label is a set of effect numbers (the places in the run that
  * `Request.seq` gives), kept in ascending order.
  *
+ * A label also holds refusal marks: effect `s` written as `-(s + 1)`, for
+ * "rests only on whether effect `s` was refused", what `REFUSED` gives.
+ * They move like effect numbers; freshness counts them, taint doesn't.
+ *
  * A value written by an instruction depends on what the instruction read
  * and on the branch label: the labels of the conditions of every `JMPF`
  * whose paths haven't met again yet. That is how a refund that only runs
@@ -143,11 +147,31 @@ impl Tracker {
         l
     }
 
+    /**
+     * `REFUSED` wrote register `at` from register `from`: it rests only on
+     * whether those effects were refused, so their numbers become marks.
+     */
+    fun refused(mut self, at: i64, from: i64) {
+        self.labels[at] = union(self.branch(), marks(self.labels[from]));
+    }
+
     /** The answer to effect `seq` lands on register `at`. */
     fun answer(mut self, at: i64, seq: i64) {
         self.labels[at] = union([seq], self.pending);
     }
 }
+
+/** Returns a label with every effect number turned into its refusal mark, ascending. */
+fun marks(l: i64[]): i64[] {
+    let mut out: i64[] = [];
+    for n of l {
+        out = union(out, [if n >= 0 { -(n + 1) } else { n }]);
+    }
+    out
+}
+
+/** Returns the effect a label entry names: itself, or the effect of a refusal mark. */
+fun effect_of(n: i64): i64 = if n >= 0 { n } else { -n - 1 };
 
 /** Returns two ascending sets joined, ascending, without repeats. */
 fun union(a: i64[], b: i64[]): i64[] {
