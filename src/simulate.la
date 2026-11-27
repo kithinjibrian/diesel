@@ -18,8 +18,10 @@ import snapshot;
 import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
+import sim_repair;
 import sim_rules;
-import sim_world { World, Dice, respond, really_do, checked, shown_reply };
+import sim_host { Sim, Disk };
+import sim_world { Dice };
 
 /** How a simulation answers effects, and how often each fault happens. */
 public struct Config {
@@ -94,6 +96,12 @@ public struct Report {
     public kinds: Map<string, EffectKind>,
     /** The name of each key's effect. */
     public names: Map<string, string>,
+    /** Each key's call, as `name(arg, arg)`. */
+    public calls: Map<string, string>,
+    /** For a repaired run, each compensation's key and the key of the effect it answers. */
+    public compensated: Map<string, string>,
+    /** For a repair the plan refused, why; empty otherwise. */
+    public repair_refused: string,
     /** The effects reported in doubt, as `effect (key)`. */
     public doubts: string[],
     /** The keys of irreversible effects taken as not sent under `doubt skip`. */
@@ -124,7 +132,53 @@ public struct Summary {
 }
 
 /** Runs a program's text under the faults seeds `0` to `seeds - 1` choose. */
-public fun explore(text: string, seeds: i64, config: Config): Summary {
+public fun explore(text: string, seeds: i64, config: Config): Summary = summed(
+    seeds,
+    fun(seed) = run(text, seed, config),
+);
+
+/**
+ * Runs the repair of `old` to `fixed` at effect `at` under the faults seeds
+ * `0` to `seeds - 1` choose.
+ */
+public fun explore_repair(
+    old: string,
+    fixed: string,
+    at: i64,
+    seeds: i64,
+    config: Config,
+): Summary = summed(seeds, fun(seed) = run_repair(old, fixed, at, seed, config));
+
+/**
+ * Runs `old` under the faults `seed` chooses until it asks effect `at`,
+ * when `fixed` is deployed: the run is repaired to it, its compensations
+ * sent, and it goes on, faults throughout. Checks the world against
+ * `fixed` run from the start with no faults.
+ */
+public fun run_repair(old: string, fixed: string, at: i64, seed: u64, config: Config): Report {
+    let (before, after) = match (runner.prepared(old), runner.prepared(fixed)) {
+        (.Ok(a), .Ok(b)) => (a, b),
+        (.Err(f), _) | (_, .Err(f)) => {
+            let mut r = simulated(seed, Ending.Stuck("{f}"));
+            r.broken.push("a program doesn't assemble or load: {f}");
+            return r;
+        }
+    };
+    let plain = once(after, seed, no_faults(config));
+    let mut r = sim_repair.once(
+        before,
+        after,
+        at,
+        seed,
+        config,
+        simulated(seed, Ending.Stuck("not yet run")),
+    );
+    r.broken = sim_rules.repaired(r, plain);
+    r
+}
+
+/** Adds up the reports of seeds `0` to `seeds - 1`, keeping the first that broke a rule. */
+fun summed(seeds: i64, one: fun(u64): Report): Summary {
     let mut s = Summary {
         seeds: seeds,
         crashes: 0,
@@ -135,7 +189,7 @@ public fun explore(text: string, seeds: i64, config: Config): Summary {
         first_broken: None,
     };
     for n in 0..seeds {
-        let r = run(text, n.truncate<u64>(), config);
+        let r = one(n.truncate<u64>());
         s.crashes += r.crashes;
         s.lost_replies += r.lost_replies;
         s.torn_runs += r.torn_runs;
@@ -179,6 +233,9 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     performed: Map {},
     kinds: Map {},
     names: Map {},
+    calls: Map {},
+    compensated: Map {},
+    repair_refused: "",
     doubts: [],
     skipped: [],
     timed_out: [],
@@ -187,283 +244,20 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     broken: [],
 };
 
-/** What the host keeps on disk. */
-struct Disk {
-    run: Option<u8[]>,
-    journal: Option<u8[]>,
-}
-
 /** The run once, under `config`'s faults drawn from `seed`. */
 fun once(prog: Loaded, seed: u64, config: Config): Report {
     let mut dice = Dice { rng: random.seeded(seed), used: 0, max: config.max_faults };
-    let mut report = simulated(seed, Ending.Stuck("not yet run"));
-    let mut world = World {
-        now: 1_700_000_000,
-        first_seen: Map {},
-        replies: Map {},
-        answered: Map {},
-        seq_names: Map {},
-        sent: Set {},
-        decided: Map {},
-        stale_sends: [],
-        tainted: Map {},
-        steered_sends: [],
-        done: Map {},
-        kinds: Map {},
-        names: Map {},
-    };
-    let mut disk = Disk { run: None, journal: None };
     let mut machine = Vm.new(prog);
-    let mut log = Journal.new("sim");
-    let mut stop = machine.run();
-    loop {
-        let r = match stop {
-            .Ok(.Done(v)) => {
-                report.ending = Ending.Returned(v);
-                break;
-            }
-            .Err(e) => {
-                report.ending = Ending.Faulted(e);
-                break;
-            }
-            .Ok(.Yield(r)) => r,
-        };
-        let at = "effect {r.seq} {r.name}";
-        let mut crashed_at: Option<string> = None;
-        let mut answer = Value.Nil;
-        if dice.roll(config.crash) {
-            crashed_at = Some("before saving the run");
-        } else {
-            let saved = snapshot.save(machine).unwrap();
-            disk.run = if dice.roll(config.torn_run) {
-                report.torn_runs += 1;
-                report.trace.push("{at}: the run file was torn");
-                let mut half: u8[] = [];
-                for k in 0..saved.len / 2 {
-                    half.push(saved[k]);
-                }
-                Some(half)
-            } else if dice.roll(config.lost_run) {
-                report.lost_runs += 1;
-                report.trace.push("{at}: the run file was lost");
-                None
-            } else {
-                Some(saved)
-            };
-            if dice.roll(config.crash) {
-                crashed_at = Some("before recording it");
-            }
-        }
-        if crashed_at.is_none() {
-            world.now += 1;
-            let begun = match log.begin(r, world.now) {
-                .Ok(b) => b,
-                .Err(e) => {
-                    report.ending = Ending.Stuck("{e}");
-                    break;
-                }
-            };
-            disk.journal = Some(log.save());
-            match begun {
-                .Perform(i) if !world.decided.has(i.seq) => {
-                    world.decided[i.seq] = world.now;
-                }
-                _ => {}
-            }
-            match begun {
-                .Answered(v) => {
-                    report.trace.push("{at}: answered from the journal");
-                    answer = v;
-                }
-                .InDoubt(e) => {
-                    answer = resolve(
-                        mut world,
-                        mut log,
-                        mut report,
-                        at,
-                        r.seq,
-                        e,
-                        config,
-                        mut dice,
-                    );
-                    disk.journal = Some(log.save());
-                }
-                .Perform(i) => {
-                    if dice.roll(config.crash) {
-                        crashed_at = Some("before sending it");
-                    } else {
-                        let mut intent = i;
-                        loop {
-                            let reply = respond(mut world, intent, config, mut dice);
-                            report.trace.push(
-                                "{at}: sent with key {intent.key}: {shown_reply(reply)}",
-                            );
-                            if dice.roll(config.lost_reply) {
-                                report.lost_replies += 1;
-                                crashed_at = Some("its reply was lost");
-                                break;
-                            }
-                            if dice.roll(config.crash) {
-                                crashed_at = Some("before recording the reply");
-                                break;
-                            }
-                            match log.finish(intent.seq, reply, world.now).unwrap() {
-                                .Resume(v) => {
-                                    answer = v;
-                                    world.answered[intent.seq] = world.now;
-                                    disk.journal = Some(log.save());
-                                    if dice.roll(config.crash) {
-                                        crashed_at = Some("before resuming");
-                                    }
-                                    break;
-                                }
-                                .SendAgain(again) => {
-                                    report.trace.push(
-                                        "{at}: unknown, so sent again with the same key",
-                                    );
-                                    intent = again;
-                                }
-                                .InDoubt(e) => {
-                                    answer = resolve(
-                                        mut world,
-                                        mut log,
-                                        mut report,
-                                        at,
-                                        r.seq,
-                                        e,
-                                        config,
-                                        mut dice,
-                                    );
-                                    disk.journal = Some(log.save());
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        match crashed_at {
-            .None => {
-                stop = machine.resume(answer);
-            }
-            .Some(why) => {
-                if why != "its reply was lost" {
-                    report.crashes += 1;
-                }
-                report.trace.push("{at}: crash: {why}");
-                if dice.roll(config.outage) {
-                    report.outages += 1;
-                    world.now += 2 * 86_400;
-                    report.trace.push("{at}: an outage of two days");
-                }
-                match recover(prog, disk, mut report) {
-                    .Ok((m, j)) => {
-                        machine = m;
-                        log = j;
-                        stop = match machine.request() {
-                            .Some(waiting) => Ok(Stop.Yield(waiting)),
-                            .None => machine.run(),
-                        };
-                    }
-                    .Err(ending) => {
-                        report.ending = ending;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    // Irreversible effects `doubt skip` took as not sent: the journal says which.
-    for e of log.entries {
-        if e.state == EntryState.Refused("in doubt") {
-            report.skipped.push(e.key);
-            report.doubts.push("{e.effect} ({e.key})");
-        }
-        if e.state == EntryState.Refused("timed out") {
-            report.timed_out.push(e.key);
-        }
-        match e.state {
-            .Refused(why) if why.starts_with("stale:") => report.timed_out.push(e.key),
-            _ => {}
-        }
-    }
-    report.stale_sends = world.stale_sends;
-    for x of world.steered_sends {
-        report.stale_sends.push(x);
-    }
-    report.performed = world.done;
-    report.kinds = world.kinds;
-    report.names = world.names;
+    let first = machine.run();
+    let mut s = Sim {
+        world: sim_world.fresh(),
+        disk: Disk { run: None, journal: None },
+        machine: machine,
+        log: Journal.new("sim"),
+        report: simulated(seed, Ending.Stuck("not yet run")),
+    };
+    let _ = sim_host.drive(prog, mut s, first, config, mut dice, -1);
+    let mut report = s.report;
+    sim_host.account(mut report, s.log, s.world);
     report
-}
-
-/**
- * Resolves an irreversible effect in doubt as a person would, by checking
- * whether it was done: if it was, its reply is recorded; if not, it is done
- * now. Returns the value the run resumes with.
- */
-fun resolve(
-    mut world: World,
-    mut log: Journal,
-    mut report: Report,
-    at: string,
-    seq: i64,
-    e: Entry,
-    config: Config,
-    mut dice: Dice,
-): Value {
-    report.doubts.push("{e.effect} ({e.key})");
-    let reply = match checked(world, e.key) {
-        .Some(r) => {
-            report.trace.push("{at}: in doubt; it had been done");
-            r
-        }
-        .None => {
-            report.trace.push("{at}: in doubt; it hadn't been done, so it is done now");
-            really_do(mut world, journal.intent(seq, e), config)
-        }
-    };
-    match log.finish(seq, reply, world.now).unwrap() {
-        .Resume(v) => v,
-        // A done or not-done reply always resumes.
-        _ => Value.Nil,
-    }
-}
-
-/**
- * Starts again from the disk, as a new host would: the journal, and the run
- * file, or a replay of the journal when the run file is missing or refused.
- * Gives how the run ended instead when it can't go on, or when replaying
- * found it had already done everything.
- */
-fun recover(prog: Loaded, disk: Disk, mut report: Report): Result<(Vm, Journal), Ending> {
-    let log = match disk.journal {
-        .Some(b) => match journal.restore(b) {
-            .Ok(j) => j,
-            .Err(e) => {
-                return Err(Ending.Stuck("the journal file can't be read: {e}"));
-            }
-        },
-        .None => Journal.new("sim"),
-    };
-    let from_run = match disk.run {
-        .Some(b) => match snapshot.restore(prog, b) {
-            .Ok(m) => Some(m),
-            .Err(e) => {
-                report.trace.push("the run file is refused ({e}); replaying the journal");
-                None
-            }
-        },
-        .None => None,
-    };
-    match from_run {
-        .Some(m) => Ok((m, log)),
-        .None => match replay.replay(prog, log) {
-            .Moved(m) => Ok((m, log)),
-            // Every effect had its answer: replaying the journal finished the run.
-            .Ended(_, v) => Err(Ending.Returned(v)),
-            .Diverged(d) => Err(Ending.Stuck("replaying the journal diverged {d}")),
-        },
-    }
 }

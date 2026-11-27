@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## Repairs tested under failure
+
+- The simulator repairs runs: the old program runs until a given effect, the fixed one is
+  deployed, the run is repaired to it, its compensations are sent and it goes on, with crashes,
+  lost and unknown replies, torn and lost run files and outages throughout.
+- A repaired run must do every compensation exactly once and leave the world holding what the
+  fixed program, run from the start with no faults, would: the same calls, once each, after
+  reversals. Reusing an old key for a new refund, forgetting a compensation, or sending one again
+  under a new key are each caught by a seed.
+- `examples/simulate.la repair OLD FIXED AT [SEEDS]`; both modes take `NAME=INT` for the world's
+  answer to an effect, and the totals count outages.
+
 ## Compensating what a diverging run already did
 
 - An effect may declare `compensate NAME`: the effect that answers it when a repair finds it was

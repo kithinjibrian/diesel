@@ -1,0 +1,254 @@
+/**
+ * Repairs in the simulator: the old program runs until the fix is
+ * deployed, the host restarts from its disk and repairs the run to the
+ * fixed program, sends its compensations, and the repaired run goes on,
+ * all under the same faults as any run.
+ *
+ * Used only by `simulate`.
+ */
+
+import std.random;
+import compensate { Undo };
+import journal { Journal, Intent, Reply };
+import load { Loaded };
+import repair as repairs;
+import replay { Replayed };
+import simulate { Config, Ending, Report };
+import sim_host { Sim, Disk };
+import sim_world { World, Dice, checked, really_do, shown_reply };
+import stops { Stop, RunError };
+import vm { Vm };
+
+/**
+ * Runs `old` under `config`'s faults drawn from `seed` until it asks
+ * effect `at`, then repairs it to `fixed` and runs it on, starting from
+ * the report `empty`.
+ */
+fun once(old: Loaded, fixed: Loaded, at: i64, seed: u64, config: Config, empty: Report): Report {
+    let mut dice = Dice { rng: random.seeded(seed), used: 0, max: config.max_faults };
+    let mut machine = Vm.new(old);
+    let first = machine.run();
+    let mut s = Sim {
+        world: sim_world.fresh(),
+        disk: Disk { run: None, journal: None },
+        machine: machine,
+        log: Journal.new("sim"),
+        report: empty,
+    };
+    if sim_host.drive(old, mut s, first, config, mut dice, at) {
+        s.report.trace.push("effect {at}: the fixed program is deployed");
+        deploy(fixed, mut s, config, mut dice);
+    } else {
+        s.report.trace.push("the old run ended before effect {at}: there was nothing to repair");
+    }
+    let mut report = s.report;
+    sim_host.account(mut report, s.log, s.world);
+    for c of s.log.compensations {
+        // A compensation's key is `undo:` and the key of what it answers.
+        report.compensated[c.entry.key] = c.entry.key.slice(5, c.entry.key.len);
+    }
+    report
+}
+
+/**
+ * Repairs the run of `s` to `fixed` as a host restarted with the fix
+ * would, from what its disk holds, then sends the compensations and runs
+ * the repaired run on.
+ */
+fun deploy(fixed: Loaded, mut s: Sim, config: Config, mut dice: Dice) {
+    let mut log = match from_disk(s.disk) {
+        .Ok(j) => j,
+        .Err(why) => {
+            s.report.ending = Ending.Stuck(why);
+            return;
+        }
+    };
+    // Plan and apply until the journal on disk fits the fixed program: a host
+    // that crashes on the way plans again from what the disk holds.
+    loop {
+        let r = match repairs.plan(fixed, log) {
+            .Fits => {
+                break;
+            }
+            .Repair(r) => r,
+            other => {
+                s.report.repair_refused = "{other}";
+                s.report.ending = Ending.Stuck("{other}");
+                s.log = log;
+                return;
+            }
+        };
+        if crashed(mut s, config, mut dice, "before applying the repair") {
+            continue;
+        }
+        log = match repairs.apply(fixed, log, s.world.now) {
+            .Ok((j, _)) => j,
+            .Err(p) => {
+                s.report.ending = Ending.Stuck("{p}");
+                return;
+            }
+        };
+        s.disk.journal = Some(log.save());
+        forget_from(mut s.world, r.at);
+        s.report.trace.push(
+            "repaired at effect {r.at}: {r.set_aside.len} set aside, {r.compensations.len} to compensate",
+        );
+        if crashed(mut s, config, mut dice, "after applying the repair") {
+            log = match from_disk(s.disk) {
+                .Ok(j) => j,
+                .Err(why) => {
+                    s.report.ending = Ending.Stuck(why);
+                    return;
+                }
+            };
+        }
+    }
+    log = match compensations(mut s, log, config, mut dice) {
+        .Ok(j) => j,
+        .Err(why) => {
+            s.report.ending = Ending.Stuck(why);
+            return;
+        }
+    };
+    s.log = log;
+    match replay.replay(fixed, log) {
+        .Moved(m) => {
+            let mut moved = m;
+            let first: Result<Stop, RunError> = match moved.request() {
+                .Some(r) => Ok(Stop.Yield(r)),
+                .None => moved.run(),
+            };
+            s.machine = moved;
+            let _ = sim_host.drive(fixed, mut s, first, config, mut dice, -1);
+        }
+        .Ended(_, v) => {
+            s.report.ending = Ending.Returned(v);
+        }
+        .Diverged(d) => {
+            s.report.ending = match d.fault {
+                .Some(f) => Ending.Faulted(f),
+                .None => Ending.Stuck("replaying the repaired journal diverged {d}"),
+            };
+        }
+    }
+}
+
+/**
+ * Sends a repaired run's compensations, one at a time, under the faults of
+ * any effect, until all are done; a host that crashes starts again from
+ * the journal on disk. Returns the journal then.
+ */
+fun compensations(
+    mut s: Sim,
+    from: Journal,
+    config: Config,
+    mut dice: Dice,
+): Result<Journal, string> {
+    let mut log = from;
+    loop {
+        let undo = match compensate.next(mut log, s.world.now) {
+            .Some(u) => u,
+            .None => {
+                return Ok(log);
+            }
+        };
+        // Recorded as sent before it is sent.
+        s.disk.journal = Some(log.save());
+        let i = match undo {
+            .Send(i) => i,
+            .InDoubt(i) => {
+                resolve(mut s, mut log, i, config);
+                continue;
+            }
+        };
+        let at = "compensation for effect {i.seq} {i.effect}";
+        if crashed(mut s, config, mut dice, "before sending the {at}") {
+            log = from_disk(s.disk)?;
+            continue;
+        }
+        s.world.now += 1;
+        let reply = undo_reply(mut s.world, i, config, mut dice);
+        s.report.trace.push("{at}: sent with key {i.key}: {shown_reply(reply)}");
+        if dice.roll(config.lost_reply) {
+            s.report.lost_replies += 1;
+            s.report.trace.push("{at}: its reply was lost");
+            log = from_disk(s.disk)?;
+            continue;
+        }
+        if crashed(mut s, config, mut dice, "before recording the reply to the {at}") {
+            log = from_disk(s.disk)?;
+            continue;
+        }
+        let _ = compensate.finish(mut log, i.seq, reply, s.world.now);
+        s.disk.journal = Some(log.save());
+    }
+}
+
+/**
+ * Resolves a compensation in doubt as a person would: if the world did
+ * it, its reply is recorded; if not, the person does it by hand.
+ */
+fun resolve(mut s: Sim, mut log: Journal, i: Intent, config: Config) {
+    s.report.doubts.push("{i.effect} ({i.key})");
+    let reply = match checked(s.world, i.key) {
+        .Some(r) => {
+            s.report.trace.push("compensation for effect {i.seq}: in doubt; it had been done");
+            r
+        }
+        .None => {
+            s.report.trace.push(
+                "compensation for effect {i.seq}: in doubt; it hadn't been done, so a person does it",
+            );
+            really_do(mut s.world, i, config)
+        }
+    };
+    let _ = compensate.finish(mut log, i.seq, reply, s.world.now);
+    s.disk.journal = Some(log.save());
+}
+
+/** The world's reply to a compensation: like any effect's, but it decides nothing the world checks. */
+fun undo_reply(mut w: World, i: Intent, config: Config, mut dice: Dice): Reply {
+    w.kinds[i.key] = i.kind;
+    w.names[i.key] = i.effect;
+    sim_world.reply(mut w, i, config, mut dice)
+}
+
+/** Whether the host crashes now; if so, counts it, notes where, and maybe an outage. */
+fun crashed(mut s: Sim, config: Config, mut dice: Dice, where: string): bool {
+    if !dice.roll(config.crash) {
+        return false;
+    }
+    s.report.crashes += 1;
+    s.report.trace.push("crash: {where}");
+    if dice.roll(config.outage) {
+        s.report.outages += 1;
+        s.world.now += 2 * 86_400;
+        s.report.trace.push("an outage of two days");
+    }
+    true
+}
+
+/** The journal on the disk, as a restarted host reads it. */
+fun from_disk(d: Disk): Result<Journal, string> = match d.journal {
+    .Some(b) => match journal.restore(b) {
+        .Ok(j) => Ok(j),
+        .Err(e) => Err("the journal file can't be read: {e}"),
+    },
+    .None => Ok(Journal.new("sim")),
+};
+
+/**
+ * Forgets what the world noted by place from `at` on: those places now
+ * hold the fixed program's effects, which it judges afresh.
+ */
+fun forget_from(mut w: World, at: i64) {
+    for seq of w.seq_names.keys() {
+        if seq >= at {
+            let _ = w.seq_names.remove(seq);
+            let _ = w.answered.remove(seq);
+            let _ = w.decided.remove(seq);
+            let _ = w.tainted.remove(seq);
+            let _ = w.sent.remove(seq);
+        }
+    }
+}

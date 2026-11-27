@@ -970,3 +970,22 @@ program that ends right after the divergence still gets its compensations sent.
 **Rules out, for now:** compensating a compensation, compensations in the simulator, answering a
 doubtful entry automatically, and partial repairs.
 
+### 34. A repaired run is judged by what the world holds, against the fixed program run from the start
+
+**Decision:** The simulator repairs a run at an effect the caller names: the old program runs under
+faults until it asks that effect, the host restarts from its disk and repairs the run to the fixed
+program (crashing, maybe, before or after applying it), sends the compensations under the same
+faults as any effect, and runs the repaired run on. Besides the rules every run keeps, every
+compensation must be done exactly once, and the world's net calls (each call done, reads left
+out, less each compensated call and its compensation) must equal those of the fixed program run
+from the start with no faults, ending the same way. A plan that refuses ends the run `Stuck`,
+breaking no rule. The world remembers each key's call to compare them.
+
+**Why:** A repaired run redoes effects under new keys, so comparing keys would flag the fix itself;
+what must hold is what the world ends up with. The fixed program run cleanly from the start is
+what the repair claims to reach. A given point makes a failing seed one history, and a restart
+before planning means a journal that wasn't saved can't hide.
+
+**Rules out, for now:** repairs at random points, races between hosts, and repairs of runs with
+an effect pending.
+

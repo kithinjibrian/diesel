@@ -6,9 +6,9 @@ crashes, lost and unknown replies, torn run files and outages throughout, and th
 afterwards:
 
 ```
-$ lughac run examples/simulate.la -- repair examples/restock.dasm examples/restock_fixed.dasm 2 500
-500 seeds, repaired at effect 2: C crashes, L lost replies, T torn and R lost run files,
-O outages: no effect repeated, every compensation done once, the world as the fixed program leaves it
+$ lughac run examples/simulate.la -- repair examples/restock.dasm examples/restock_fixed.dasm 2 500 order=400
+500 seeds, 1546 crashes, 299 lost replies, 161 torn and 160 lost run files, 102 outages: no effect
+repeated, every compensation done once, the world as the fixed program leaves it
 ```
 
 A repair that goes wrong is caught, with the seed that shows it. Reusing the old refund's key for
@@ -55,7 +55,8 @@ the new one, for instance:
   - the run ends as that run does.
   As now, a run told of a skip in doubt, a timeout or a stale refusal may rightly end otherwise.
 - **The example:** `simulate.la repair OLD FIXED AT [SEEDS]`; `simulate.la PROGRAM [SEEDS]` as
-  before.
+  before. Both take `NAME=INT` for the world's answer to an effect (the restock program needs the
+  order's amount).
 
 ### Must NOT Do
 - **No change to repair or compensations themselves;** if the simulator finds a bug in them, stop
@@ -75,21 +76,21 @@ the new one, for instance:
   host's memory would hide a journal that wasn't saved.
 
 ## TESTS
-- [ ] `test/sim_repair_test.la`: the restock repair over 500 seeds breaks no rule, with crashes,
+- [x] `test/sim_repair_test.la`: the restock repair over 500 seeds breaks no rule, with crashes,
       lost replies, torn and lost runs and outages all happening; the same seed gives the same
       report; with no faults, the world holds the reversal and the 350 refund; a run that fits
       the fixed program just goes on; a plan needing a compensation ends `Stuck`, unbroken; two
       compensations, last done first, over 300 seeds; a reversal the world refuses is resolved by
       a person and done once.
-- [ ] By hand, not kept: a journal reusing the old key for the new refund; compensations not
-      saved before being sent; each caught by a seed.
-- [ ] `test/simulate_test.la`: every existing test still passes after the host loop moves.
+- [x] By hand, not kept: a journal reusing the old key for the new refund; a repair that doesn't
+      record its compensations; a compensation sent again under a new key; each caught by a seed.
+- [x] `test/simulate_test.la`: every existing test still passes after the host loop moves.
 
 ## ACCEPTANCE
-- [ ] The objective's command runs clean, and each by-hand break is caught.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
-- [ ] DECISIONS.md: a decision for the repaired-run rules.
+- [x] The objective's command runs clean, and each by-hand break is caught.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
+- [x] DECISIONS.md: a decision for the repaired-run rules.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **The fix is deployed when the run asks effect `at`,** given by the caller.

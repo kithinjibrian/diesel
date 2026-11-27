@@ -25,7 +25,8 @@
  *   divergent past that changed nothing outside, or that `compensate`
  *   answers first, so the run moves anyway; `host_repair` does it for a host;
  * - `simulate` runs a program under crashes, lost and unknown replies and
- *   torn files chosen by a seed, in the world of `sim_world`, and checks the
+ *   torn files chosen by a seed, in the world of `sim_world`, driven by
+ *   the host of `sim_host`, repairs runs with `sim_repair`, and checks the
  *   world afterwards against the rules in `sim_rules`;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
  *   `asm_reader`, `asm_effect_line` and `asm_operands`, with the errors of

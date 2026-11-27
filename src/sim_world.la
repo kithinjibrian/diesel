@@ -39,7 +39,27 @@ struct World {
     done: Map<string, i64>,
     kinds: Map<string, EffectKind>,
     names: Map<string, string>,
+    /** Each key's call, as `name(arg, arg)`, to judge what was done by what it was. */
+    calls: Map<string, string>,
 }
+
+/** A world where nothing has happened yet. */
+fun fresh(): World = World {
+    now: 1_700_000_000,
+    first_seen: Map {},
+    replies: Map {},
+    answered: Map {},
+    seq_names: Map {},
+    sent: Set {},
+    decided: Map {},
+    stale_sends: [],
+    tainted: Map {},
+    steered_sends: [],
+    done: Map {},
+    kinds: Map {},
+    names: Map {},
+    calls: Map {},
+};
 
 /**
  * Replies to an intent, as the world would. A keyed effect whose key it has
@@ -108,6 +128,7 @@ fun check_taint(mut w: World, i: Intent) {
 
 /** The world's reply to an intent. */
 fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
+    w.calls[i.key] = call(i);
     // A wait's answer comes an hour later.
     if i.timeout > 0 {
         w.now += 3_600;
@@ -147,6 +168,7 @@ fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
 
 /** Does an intent and remembers its reply. */
 fun really_do(mut w: World, i: Intent, c: Config): Reply {
+    w.calls[i.key] = call(i);
     w.done[i.key] = w.done.get(i.key).unwrap_or(0) + 1;
     let r = Reply.Done(c.answers.get(i.effect).unwrap_or(Value.Bool(true)));
     w.replies[i.key] = r;
@@ -183,3 +205,6 @@ impl Dice {
         true
     }
 }
+
+/** Returns an intent as `name(arg, arg)`. */
+fun call(i: Intent): string = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";

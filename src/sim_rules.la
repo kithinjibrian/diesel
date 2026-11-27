@@ -7,16 +7,7 @@ import simulate { Report };
 
 /** The rules a run broke, judged against the same program run with no faults. */
 fun broken(r: Report, plain: Report): string[] {
-    let mut out: string[] = r.stale_sends;
-    for (key, n) of r.performed {
-        let once_only = match r.kinds.get(key) {
-            .Some(.Read) => false,
-            _ => true,
-        };
-        if once_only && n > 1 {
-            out.push("{shown(r, key)} was performed {n} times");
-        }
-    }
+    let mut out = repeated(r);
     // A run that took an effect as not sent under `doubt skip`, whose wait
     // timed out, or whose effect was refused as stale after an outage, was
     // told so, and may rightly go another way than a run with no faults.
@@ -44,6 +35,81 @@ fun broken(r: Report, plain: Report): string[] {
     }
     out
 }
+
+/** Stale or steered sends, and effects other than reads performed more than once. */
+fun repeated(r: Report): string[] {
+    let mut out: string[] = r.stale_sends;
+    for (key, n) of r.performed {
+        if !is_read(r, key) && n > 1 {
+            out.push("{shown(r, key)} was performed {n} times");
+        }
+    }
+    out
+}
+
+/**
+ * The rules a repaired run broke, judged against the fixed program run
+ * from the start with no faults: what the world holds, less what was
+ * compensated, must be what that run did. Calls are compared, not keys,
+ * since a repaired run redoes an effect under a new key.
+ */
+fun repaired(r: Report, plain: Report): string[] {
+    let mut out = repeated(r);
+    for (undo, _) of r.compensated {
+        let n = r.performed.get(undo).unwrap_or(0);
+        if n != 1 {
+            out.push("the compensation {shown(r, undo)} was done {n} times, not once");
+        }
+    }
+    // A refused plan said so before anything was sent; a run told of a skip,
+    // a timeout or a stale refusal may rightly go another way.
+    if r.repair_refused != "" || r.skipped.len > 0 || r.timed_out.len > 0 {
+        return out;
+    }
+    if r.ending != plain.ending {
+        out.push(
+            "the run ended as {r.ending.debug()}, but the fixed program with no faults ends as {plain.ending.debug()}",
+        );
+    }
+    let held = net(r);
+    let wanted = net(plain);
+    for (c, n) of wanted {
+        if held.get(c).unwrap_or(0) < n {
+            out.push("the fixed program does {c}, but the world doesn't hold it");
+        }
+    }
+    for (c, n) of held {
+        if n != 0 && wanted.get(c).unwrap_or(0) < n {
+            out.push("the world holds {c}, which the fixed program doesn't do");
+        }
+    }
+    out
+}
+
+/** What the world holds: each call done, other than reads, less those compensated and their compensations. */
+fun net(r: Report): Map<string, i64> {
+    let mut held: Map<string, i64> = Map {};
+    for (key, n) of r.performed {
+        if n > 0 && !is_read(r, key) {
+            let c = r.calls.get(key).unwrap_or(key);
+            held[c] = held.get(c).unwrap_or(0) + n;
+        }
+    }
+    for (undo, of_key) of r.compensated {
+        if r.performed.get(undo).unwrap_or(0) > 0 {
+            for key of [undo, of_key] {
+                let c = r.calls.get(key).unwrap_or(key);
+                held[c] = held.get(c).unwrap_or(0) - 1;
+            }
+        }
+    }
+    held
+}
+
+fun is_read(r: Report, key: string): bool = match r.kinds.get(key) {
+    .Some(.Read) => true,
+    _ => false,
+};
 
 /** Returns a key as `effect (key K)`. */
 fun shown(r: Report, key: string): string = "{r.names.get(key).unwrap_or("an effect")} (key {key})";
