@@ -12,12 +12,13 @@ import bytes { Reader, ReadError, put_u16, put_len, put_i64, put_value, put_text
 import instr { Instr };
 import load { Loaded };
 import value { Value };
-import vm { Vm, Frame, Fault };
+import vm { Vm, Frame };
+import stops { Fault };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -73,6 +74,7 @@ public fun save(machine: Vm): Result<u8[], Fault> {
     }
     out.push(if machine.is_waiting() { WAITING } else { NOT_STARTED });
     put_i64(mut out, machine.frame_limit());
+    put_i64(mut out, machine.asked());
     let frames = machine.frames();
     put_len(mut out, frames.len);
     for f of frames {
@@ -117,6 +119,7 @@ public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
         return Err(RestoreError.BadTag("the run's state", state));
     }
     let limit = read(r.int())?;
+    let asked = read(r.int())?;
     let mut frames: Frame[] = [];
     for _ in 0..read(r.len())? {
         let function = read(r.short())?;
@@ -136,8 +139,8 @@ public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
     if r.left() > 0 {
         return Err(RestoreError.TrailingBytes(r.left()));
     }
-    let waiting = check(program, state, limit, frames, stack, output)?;
-    Ok(Vm.from_saved(program, limit, frames, stack, output, waiting))
+    check(program, state, limit, asked, frames, stack, output)?;
+    Ok(Vm.from_saved(program, limit, frames, stack, output, asked, state == WAITING))
 }
 
 /** A reading error, as a restore error. */
@@ -148,19 +151,16 @@ fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
     .Err(.BadText) => Err(RestoreError.BadText),
 };
 
-/**
- * Checks that a run's parts describe a state the VM could have reached
- * with `program`, and returns the register waiting for an effect, if any,
- * with the effect's name.
- */
+/** Checks that a run's parts describe a state the VM could have reached with `program`. */
 fun check(
     program: Loaded,
     state: u8,
     limit: i64,
+    asked: i64,
     frames: Frame[],
     stack: Value[],
     output: string[],
-): Result<Option<(i64, string)>, RestoreError> {
+): Result<(), RestoreError> {
     let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
     if limit < 1 {
         return Err(impossible("its frame limit is below 1"));
@@ -200,7 +200,7 @@ fun check(
     }
     let top = frames[frames.len - 1];
     if state == NOT_STARTED {
-        let fresh = frames.len == 1 && top.ip == 0 && output.len == 0 && stack.iter().all(
+        let fresh = frames.len == 1 && top.ip == 0 && output.len == 0 && asked == 0 && stack.iter().all(
             fun(v) = v == Value.Nil,
         );
         if !fresh {
@@ -210,10 +210,13 @@ fun check(
                 ),
             );
         }
-        return Ok(None);
+        return Ok(());
+    }
+    if asked < 1 {
+        return Err(impossible("a waiting run must have asked at least one effect"));
     }
     match before(program, top) {
-        .Some(.Effect(a, e)) => Ok(Some((top.base + a as i64, program.effects()[e].name))),
+        .Some(.Effect(_, _)) => Ok(()),
         _ => Err(impossible("a waiting run isn't just after an EFFECT")),
     }
 }

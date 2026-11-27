@@ -15,7 +15,8 @@ import assembler;
 import load { Loaded, LoadError };
 import value { Value };
 import snapshot { RestoreError };
-import vm { Vm, RunError, Stop, Request };
+import vm { Vm };
+import stops { RunError, Stop, Request };
 
 /** Which stage refused a program, and why. */
 public enum Failure {

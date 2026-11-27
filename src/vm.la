@@ -13,73 +13,8 @@
 import value { Value };
 import load { Loaded };
 import program { EffectKind };
+import stops { RunError, Fault, Stop, Request };
 import instr { Instr };
-
-/** Where a running program stopped, and why. */
-public struct RunError {
-    /** The number of the function running. */
-    public function: i64,
-    /** The position of the instruction that faulted. */
-    public at: i64,
-    /** What went wrong. */
-    public fault: Fault,
-} with Eq
-
-/** Why an instruction couldn't do its work. */
-public enum Fault {
-    /** A result doesn't fit in a 64-bit int; holds the instruction's name. */
-    Overflow(string),
-    /** `DIV` or `MOD` by zero; holds the instruction's name. */
-    DivisionByZero(string),
-    /** An instruction that needs an int got something else; holds its name, the register and its value. */
-    NotAnInt(string, u8, Value),
-    /** A `CALL` would have made more frames than the VM allows; holds the limit. */
-    CallStackOverflow(i64),
-    /** `resume` was called, but no effect is waiting for an answer. */
-    NotWaiting,
-    /** `run` was called while an effect is waiting for an answer; holds its name. */
-    StillWaiting(string),
-    /** `run` or `resume` was called after the program returned or stopped at a fault. */
-    Finished,
-} with Eq
-
-impl Display for Fault {
-    fun show(self): string = match self {
-        .Overflow(name) => "{name} overflowed",
-        .DivisionByZero(name) => "{name} divided by zero",
-        .NotAnInt(name, r, v) => "{name} needs ints, but r{r} holds {v.kind()} {v}",
-        .CallStackOverflow(limit) => "more than {limit} calls deep",
-        .NotWaiting => "resumed, but no effect is waiting",
-        .StillWaiting(name) => "run again while waiting for effect \"{name}\"",
-        .Finished => "the program has already ended",
-    };
-}
-
-impl Display for RunError {
-    fun show(self): string = "function {self.function}, instruction {self.at}: {self.fault}";
-}
-
-/** Why the VM stopped running, when it wasn't a fault. */
-public enum Stop {
-    /** The entry function returned; holds what it returned. */
-    Done(Value),
-    /** The program asked for an effect, and waits for `resume` with the answer. */
-    Yield(Request),
-} with Eq
-
-/** An effect a program asked for. */
-public struct Request {
-    /** The effect's number in the program's effects section. */
-    public effect: u16,
-    /** The effect's name, so a host needn't look it up. */
-    public name: string,
-    /** What it does to the world. */
-    public kind: EffectKind,
-    /** The arguments, in order. */
-    public args: Value[],
-    /** The values of the arguments that identify this use, in declared order; empty when none do. */
-    public identity: Value[],
-} with Eq
 
 /** What running one instruction leads to: the next one, the end, or a wait for an effect. */
 enum Step {
@@ -116,9 +51,11 @@ public struct Vm {
     private frame_limit: i64,
     /**
      * Where in the stack the register waiting for an effect's answer is,
-     * and the effect's name; `None` when nothing is waiting.
+     * and the request it waits on; `None` when nothing is waiting.
      */
-    private waiting: Option<(i64, string)>,
+    private waiting: Option<(i64, Request)>,
+    /** How many effects the run has asked, the waiting one included. */
+    private asked: i64,
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
 }
@@ -144,6 +81,7 @@ impl Vm {
             output: [],
             frame_limit: if limit < 1 { 1 } else { limit },
             waiting: None,
+            asked: 0,
             finished: false,
         }
     }
@@ -158,16 +96,41 @@ impl Vm {
         frames: Frame[],
         stack: Value[],
         output: string[],
-        waiting: Option<(i64, string)>,
-    ): Self = Self {
-        program: l,
-        stack: stack,
-        frames: frames,
-        output: output,
-        frame_limit: limit,
-        waiting: waiting,
-        finished: false,
+        asked: i64,
+        waiting: bool,
+    ): Self {
+        let mut machine = Self {
+            program: l,
+            stack: stack,
+            frames: frames,
+            output: output,
+            frame_limit: limit,
+            waiting: None,
+            asked: asked,
+            finished: false,
+        };
+        if waiting {
+            // `snapshot` checked that the top frame is just after an `EFFECT`.
+            let top = frames[frames.len - 1];
+            match l.functions()[top.function].code()[top.ip - 1] {
+                .Effect(a, e) => {
+                    let r = machine.request_for(a, e, asked - 1);
+                    machine.waiting = Some((top.base + a as i64, r));
+                }
+                _ => {}
+            }
+        }
+        machine
+    }
+
+    /** Returns the request the run waits on, if it waits on one. */
+    public fun request(self): Option<Request> = match self.waiting {
+        .Some((_, r)) => Some(r),
+        .None => None,
     };
+
+    /** Returns how many effects the run has asked, the waiting one included. */
+    fun asked(self): i64 = self.asked;
 
     /** Returns the program this VM runs. */
     fun program(self): Loaded = self.program;
@@ -200,8 +163,8 @@ impl Vm {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((_, name)) => {
-                return Err(self.misuse(Fault.StillWaiting(name)));
+            .Some((_, r)) => {
+                return Err(self.misuse(Fault.StillWaiting(r.name)));
             }
             .None => {}
         }
@@ -367,6 +330,14 @@ impl Vm {
      * for the answer.
      */
     fun ask(mut self, a: u8, e: u16): Request {
+        let r = self.request_for(a, e, self.asked);
+        self.asked += 1;
+        self.waiting = Some((self.base() + a as i64, r));
+        r
+    }
+
+    /** Builds the request for effect `e` with the arguments in the running function's `a` onwards. */
+    fun request_for(self, a: u8, e: u16, seq: i64): Request {
         let effect = self.program.effects()[e];
         let mut args: Value[] = [];
         // `load` checked that registers `a` to `a + params - 1` are in the window.
@@ -375,8 +346,14 @@ impl Vm {
         }
         // `load` checked that every identity position is an argument.
         let identity = effect.identity.map(fun(p) = args[p as i64]);
-        self.waiting = Some((self.base() + a as i64, effect.name));
-        Request { effect: e, name: effect.name, kind: effect.kind, args: args, identity: identity }
+        Request {
+            seq: seq,
+            effect: e,
+            name: effect.name,
+            kind: effect.kind,
+            args: args,
+            identity: identity,
+        }
     }
 
     /**

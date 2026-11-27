@@ -4,7 +4,8 @@ import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
 import diesel.program { Program };
 import diesel.value { Value };
-import diesel.vm { Vm, Stop };
+import diesel.vm { Vm };
+import diesel.stops { Stop };
 
 // Helpers. Sources are written as a list of lines, joined with line
 // breaks, since a Lugha string can't span lines. Most instructions are

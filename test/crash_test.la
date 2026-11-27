@@ -1,0 +1,200 @@
+import diesel.assembler;
+import diesel.journal { Journal, Begin, Intent };
+import diesel.snapshot;
+import diesel.load { Loaded };
+import diesel.stops { Stop, Request };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// A host that saves the run and the journal where a real host would, and a
+// fake world that counts what really happened. A crash throws away
+// everything but the saved bytes; the host then carries on from them.
+
+/** Approve 400, refund order 8812 once, email the customer: an irreversible act. */
+fun refund_text(): string = [
+    ".effect approve 1 change",
+    ".effect refund 2 change identity 0",
+    ".effect email 1 irreversible",
+    ".function main 0 3",
+    "    LOADK  r0, 400",
+    "    EFFECT r0, approve",
+    "    JMPF   r0, done",
+    "    LOADK  r1, 8812",
+    "    LOADK  r2, 400",
+    "    EFFECT r1, refund",
+    "    LOADK  r1, 8812",
+    "    EFFECT r1, email",
+    "done:",
+    "    RETNIL",
+].join("\n");
+
+fun program(): Loaded = load.load(assembler.assemble(refund_text()).unwrap()).unwrap();
+
+/** The outside world: approvals and payments ignore a key they've seen; email doesn't. */
+struct World {
+    seen: Map<string, Value>,
+    approvals: i64,
+    refunds: i64,
+    emails: i64,
+}
+
+/** Performs an intent, as the world would. */
+fun perform(mut w: World, i: Intent): Value {
+    if i.effect != "email" {
+        match w.seen.get(i.key) {
+            .Some(v) => {
+                return v;
+            }
+            .None => {}
+        }
+    }
+    if i.effect == "approve" {
+        w.approvals += 1;
+    } else if i.effect == "refund" {
+        w.refunds += 1;
+    } else {
+        w.emails += 1;
+    }
+    let reply = Value.Bool(true);
+    w.seen[i.key] = reply;
+    reply
+}
+
+/** Where a host can crash while handling an effect. */
+enum Point {
+    /** The run yielded, and hasn't been saved. */
+    BeforeSavingRun,
+    /** The run is saved; the effect isn't recorded. */
+    BeforeRecording,
+    /** The effect is recorded; it hasn't been sent. */
+    BeforeSending,
+    /** It has been sent; its answer isn't recorded. */
+    BeforeFinishing,
+    /** Its answer is recorded; the run hasn't been resumed. */
+    BeforeResuming,
+} with Eq
+
+fun points(): Point[] = [
+    Point.BeforeSavingRun,
+    Point.BeforeRecording,
+    Point.BeforeSending,
+    Point.BeforeFinishing,
+    Point.BeforeResuming,
+];
+
+/** What a host keeps on disk. */
+struct Disk {
+    run: u8[],
+    journal: u8[],
+}
+
+/** What a whole run did: how it ended, and the effects it reported in doubt. */
+struct Report {
+    finished: bool,
+    doubts: string[],
+}
+
+/**
+ * Runs the program to the end, crashing once at `point` while handling
+ * effect number `at` (or never, for a negative `at`), then carrying on from
+ * the disk as a fresh host would.
+ */
+fun run_with_crash(mut world: World, at: i64, point: Point): Report {
+    let mut disk = Disk { run: [], journal: [] };
+    let mut doubts: string[] = [];
+    let mut crashed = false;
+    let mut machine = Vm.new(program());
+    let mut log = Journal.new("refund-8812");
+    let mut stop = machine.run();
+    loop {
+        let r = match stop {
+            .Ok(.Done(_)) => {
+                return Report { finished: true, doubts: doubts };
+            }
+            .Ok(.Yield(r)) => r,
+            .Err(e) => panic("the run failed: {e}"),
+        };
+        // Crash only once, at the chosen point of the chosen effect.
+        let here = !crashed && r.seq == at;
+        let mut fell = here && point == Point.BeforeSavingRun;
+        let mut answer = Value.Nil;
+        if !fell {
+            disk.run = snapshot.save(machine).unwrap();
+            fell = here && point == Point.BeforeRecording;
+        }
+        if !fell {
+            let begun = log.begin(r).unwrap();
+            disk.journal = log.save();
+            match begun {
+                .Answered(v) => {
+                    answer = v;
+                }
+                .InDoubt(e) => {
+                    doubts.push(e.effect);
+                }
+                .Perform(i) => {
+                    fell = here && point == Point.BeforeSending;
+                    if !fell {
+                        answer = perform(mut world, i);
+                        fell = here && point == Point.BeforeFinishing;
+                    }
+                    if !fell {
+                        log.finish(i.seq, answer).unwrap();
+                        disk.journal = log.save();
+                        fell = here && point == Point.BeforeResuming;
+                    }
+                }
+            }
+        }
+        if !fell {
+            stop = machine.resume(answer);
+            continue;
+        }
+        // A crash: everything in memory is gone; start again from the disk.
+        crashed = true;
+        machine = if disk.run.len == 0 {
+            Vm.new(program())
+        } else {
+            snapshot.restore(program(), disk.run).unwrap()
+        };
+        log = if disk.journal.len == 0 {
+            Journal.new("refund-8812")
+        } else {
+            journal.restore(disk.journal).unwrap()
+        };
+        stop = match machine.request() {
+            .Some(waiting) => Ok(Stop.Yield(waiting)),
+            .None => machine.run(),
+        };
+    }
+}
+
+fun world(): World = World { seen: Map {}, approvals: 0, refunds: 0, emails: 0 };
+
+@test
+fun without_a_crash_each_effect_happens_once() {
+    let mut w = world();
+    let report = run_with_crash(mut w, -1, Point.BeforeSavingRun);
+    assert(report.finished);
+    assert_eq((w.approvals, w.refunds, w.emails), (1, 1, 1));
+    assert_eq(report.doubts, []);
+}
+
+@test
+fun a_crash_anywhere_never_repeats_an_effect() {
+    for at in 0..3 {
+        for p of points() {
+            let mut w = world();
+            let report = run_with_crash(mut w, at, p);
+            assert(report.finished);
+            assert_eq(w.approvals, 1);
+            assert_eq(w.refunds, 1);
+            assert(w.emails <= 1);
+            // The email (effect 2) is in doubt exactly when the crash came after
+            // recording it and before its answer was recorded.
+            let in_doubt = at == 2 && (p == Point.BeforeSending || p == Point.BeforeFinishing);
+            assert_eq(report.doubts.len > 0, in_doubt);
+            assert_eq(w.emails, if at == 2 && p == Point.BeforeSending { 0 } else { 1 });
+        }
+    }
+}

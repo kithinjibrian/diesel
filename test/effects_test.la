@@ -2,7 +2,8 @@ import diesel.value { Value };
 import diesel.program { Program, Function, Effect, EffectKind };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
-import diesel.vm { Vm, RunError, Fault, Stop, Request };
+import diesel.vm { Vm };
+import diesel.stops { RunError, Fault, Stop, Request };
 
 // Helpers. Function 0 is always the entry.
 
@@ -33,9 +34,14 @@ fun approve(): Effect = Effect {
     identity: [],
 };
 
-/** A request for effect `e`, a `change` with no identity, named `name`, with these arguments. */
+/**
+ * A request for effect `e`, a `change` with no identity, named `name`, with
+ * these arguments: the run's effect number `e`, as in these tests each effect
+ * is asked once, in its section's order.
+ */
 fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
     Stop.Yield(Request {
+        seq: e as i64,
         effect: e,
         name: name,
         kind: EffectKind.Change,
@@ -251,6 +257,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
         machine.run(),
         Ok(
             Stop.Yield(Request {
+                seq: 0,
                 effect: 0,
                 name: "email",
                 kind: EffectKind.Irreversible,

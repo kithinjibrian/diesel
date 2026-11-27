@@ -5,7 +5,8 @@ import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
 import diesel.program { Program, Effect, EffectKind };
 import diesel.value { Value };
-import diesel.vm { Vm, Stop, Request };
+import diesel.vm { Vm };
+import diesel.stops { Stop, Request };
 
 // Effects in assembly text: `.effect` lines and the `EFFECT` instruction,
 // read by the assembler and printed by the disassembler.
@@ -162,6 +163,7 @@ fun the_approve_program_runs_and_yields() {
         machine.run(),
         Ok(
             Stop.Yield(Request {
+                seq: 0,
                 effect: 0,
                 name: "approve",
                 kind: EffectKind.Change,
@@ -237,6 +239,7 @@ fun the_objective_program_yields_its_kind_and_identity() {
         machine.run(),
         Ok(
             Stop.Yield(Request {
+                seq: 0,
                 effect: 2,
                 name: "refund",
                 kind: EffectKind.Change,

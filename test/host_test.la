@@ -2,7 +2,7 @@ import diesel.runner { Step, Waiting, Outcome, Failure };
 import diesel.snapshot { RestoreError };
 import diesel.program { EffectKind };
 import diesel.value { Value };
-import diesel.vm { Request };
+import diesel.stops { Request };
 
 // The refund example, line for line (tests can't read files), with the
 // amount to approve as a parameter so a test can make another program.
@@ -44,6 +44,7 @@ fun int(n: i64): Value = Value.Int(n);
 fun the_refund_runs_one_effect_at_a_time_through_saved_bytes() {
     let first = waiting(runner.start_text(refund_dasm()));
     assert_eq(first.request, Request {
+        seq: 0,
         effect: 0,
         name: "approve",
         kind: EffectKind.Change,
@@ -93,8 +94,8 @@ fun a_run_answered_against_another_program_is_refused() {
 fun bytes_changed_by_hand_are_refused() {
     let w = waiting(runner.start_text(refund_dasm()));
     let mut b = w.saved;
-    // The only frame's ip, after the magic, version, fingerprint, state, limit and frame count.
-    b[4 + 1 + 32 + 1 + 8 + 4 + 2] = 0;
+    // The only frame's ip, after the magic, version, fingerprint, state, limit, effect count and frame count.
+    b[4 + 1 + 32 + 1 + 8 + 8 + 4 + 2] = 0;
     let o = ended(runner.answer_text(refund_dasm(), b, Value.Bool(true)));
     assert_eq(
         o.result,

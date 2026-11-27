@@ -1,7 +1,7 @@
 import diesel.runner { Outcome, Failure };
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.load { LoadError, Problem };
-import diesel.vm { RunError, Fault };
+import diesel.stops { RunError, Fault };
 import diesel.value { Value };
 
 /** Runs the lines of a program's text. */

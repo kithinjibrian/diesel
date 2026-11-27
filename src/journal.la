@@ -1,0 +1,302 @@
+/**
+ * The journal of a run's effects: each one recorded before it is sent
+ * and again when it is answered, with a key made once and kept.
+ *
+ * A host asks `begin` before performing an effect and calls `finish` with
+ * the answer. After a crash, the saved run asks for an effect again, and
+ * `begin` says what is safe: perform it (again, with the same key and
+ * arguments), answer it from the journal, or report it in doubt. Holds no
+ * capabilities: a host saves the journal's bytes where it keeps its runs.
+ */
+
+import bytes { Reader, ReadError, put_len, put_value, put_text };
+import program { EffectKind };
+import stops { Request };
+import value { Value };
+
+/** The first bytes of every saved journal. */
+const MAGIC: string = "DSLJ";
+/** The format this module writes and reads. */
+const VERSION: u8 = 1;
+
+/** Where one effect has got to. */
+public enum EntryState {
+    /** Recorded, and maybe sent, but not answered. */
+    Pending,
+    /** Answered, with this value. */
+    Done(Value),
+} with Eq
+
+/** One effect the run asked for; its position in the journal is the run's count of effects before it. */
+public struct Entry {
+    /** The effect's name. */
+    public effect: string,
+    /** What it does to the world. */
+    public kind: EffectKind,
+    /** The arguments it was asked with, kept so a retry sends exactly these. */
+    public args: Value[],
+    /** The key it is sent with, made when it was recorded and never again. */
+    public key: string,
+    /** Whether it has been answered. */
+    public state: EntryState,
+} with Eq
+
+/** An effect to send: always what the journal recorded, never recomputed. */
+public struct Intent {
+    /** Its place among the run's effects: give it to `finish`. */
+    public seq: i64,
+    public effect: string,
+    public kind: EffectKind,
+    public args: Value[],
+    public key: string,
+} with Eq
+
+/** What a host may do with an effect the run asks for. */
+public enum Begin {
+    /** Send it, with exactly this key and these arguments, then `finish` it. */
+    Perform(Intent),
+    /** It has been answered already: resume the run with this value and send nothing. */
+    Answered(Value),
+    /** An irreversible effect was recorded but not answered: it may or may not have happened. */
+    InDoubt(Entry),
+} with Eq
+
+/** Why the journal and a run disagree. */
+public enum JournalError {
+    /** The run asks effect `seq`, but the journal holds only `len`: it is lost or old. */
+    Gap(i64, i64),
+    /** Effect `seq` differs from the one the journal recorded at that place. */
+    Diverged(i64),
+    /** `finish` named an effect that isn't waiting for its answer. */
+    NotPending(i64),
+} with Eq
+
+impl Display for JournalError {
+    fun show(self): string = match self {
+        .Gap(seq, len) => "the run asks effect {seq}, but the journal holds only {len}",
+        .Diverged(seq) => "effect {seq} isn't the one the journal recorded there",
+        .NotPending(seq) => "effect {seq} isn't waiting for an answer",
+    };
+}
+
+/** A run's effects, in the order it asked for them. */
+public struct Journal {
+    /** The run's name: what it is about, such as `refund-8812`. */
+    public run: string,
+    /** One entry per effect asked, in order. */
+    public entries: Entry[],
+} with Eq
+
+impl Journal {
+    /** Returns an empty journal for the run named `run`. */
+    public fun new(run: string): Self = Self { run: run, entries: [] };
+
+    /**
+     * Says what a host may do with the effect a run asks for, recording it
+     * if it is new.
+     *
+     * Errors: `Gap` when the run is further on than the journal;
+     * `Diverged` when the request isn't the effect recorded at its place.
+     */
+    public fun begin(mut self, r: Request): Result<Begin, JournalError> {
+        let len = self.entries.len;
+        if r.seq > len || r.seq < 0 {
+            return Err(JournalError.Gap(r.seq, len));
+        }
+        if r.seq < len {
+            let e = self.entries[r.seq];
+            if e.effect != r.name || e.args != r.args {
+                return Err(JournalError.Diverged(r.seq));
+            }
+            return Ok(match e.state {
+                .Done(v) => Begin.Answered(v),
+                // Recorded but not answered: the host crashed after recording it.
+                .Pending => if e.kind == EffectKind.Irreversible {
+                    Begin.InDoubt(e)
+                } else {
+                    Begin.Perform(intent(r.seq, e))
+                },
+            });
+        }
+        let key = self.key_for(r);
+        // An effect with an identity happens once per identity: one done earlier answers this one.
+        if r.identity.len > 0 {
+            for earlier of self.entries {
+                match earlier.state {
+                    .Done(v) if earlier.key == key => {
+                        self.entries.push(Entry {
+                            effect: r.name,
+                            kind: r.kind,
+                            args: r.args,
+                            key: key,
+                            state: EntryState.Done(v),
+                        });
+                        return Ok(Begin.Answered(v));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let e = Entry {
+            effect: r.name,
+            kind: r.kind,
+            args: r.args,
+            key: key,
+            state: EntryState.Pending,
+        };
+        self.entries.push(e);
+        Ok(Begin.Perform(intent(r.seq, e)))
+    }
+
+    /**
+     * Records the answer to effect `seq`.
+     *
+     * Errors: `NotPending` when there is no such effect or it was answered.
+     */
+    public fun finish(mut self, seq: i64, answer: Value): Result<(), JournalError> {
+        if seq < 0 || seq >= self.entries.len || self.entries[seq].state != EntryState.Pending {
+            return Err(JournalError.NotPending(seq));
+        }
+        self.entries[seq].state = EntryState.Done(answer);
+        Ok(())
+    }
+
+    /**
+     * Returns the key a new effect is sent with: its effect and identity
+     * when it has one, so it holds across runs; else the run and its place.
+     */
+    fun key_for(self, r: Request): string = if r.identity.len > 0 {
+        r.name + "/" + r.identity.map(fun(v) = "{v}").join("/")
+    } else {
+        // `#`, not `/`, so a run's key can never equal an identity's.
+        "{self.run}#{r.seq}"
+    };
+
+    /** Returns the journal as bytes, to keep beside the run. */
+    public fun save(self): u8[] {
+        let mut out = MAGIC.to_bytes();
+        out.push(VERSION);
+        put_text(mut out, self.run);
+        put_len(mut out, self.entries.len);
+        for e of self.entries {
+            put_text(mut out, e.effect);
+            out.push(kind_code(e.kind));
+            put_len(mut out, e.args.len);
+            for v of e.args {
+                put_value(mut out, v);
+            }
+            put_text(mut out, e.key);
+            match e.state {
+                .Pending => out.push(0),
+                .Done(v) => {
+                    out.push(1);
+                    put_value(mut out, v);
+                }
+            }
+        }
+        out
+    }
+}
+
+/** Returns the intent to send for entry `seq`. */
+fun intent(seq: i64, e: Entry): Intent = Intent {
+    seq: seq,
+    effect: e.effect,
+    kind: e.kind,
+    args: e.args,
+    key: e.key,
+};
+
+/** Why bytes can't become a journal. */
+public enum JournalRestoreError {
+    /** The bytes don't start as a saved journal does. */
+    NotAJournal,
+    /** A format this VM doesn't read; holds its number. */
+    UnknownVersion(u8),
+    /** The bytes end too soon. */
+    Truncated,
+    /** Bytes are left after the journal; holds how many. */
+    TrailingBytes(i64),
+    /** A tag names nothing: what it is a tag for, and the tag. */
+    BadTag(string, u8),
+    /** Text that isn't UTF-8. */
+    BadText,
+} with Eq
+
+impl Display for JournalRestoreError {
+    fun show(self): string = match self {
+        .NotAJournal => "these bytes aren't a saved journal",
+        .UnknownVersion(v) => "journals of format {v} can't be read",
+        .Truncated => "the journal ends too soon",
+        .TrailingBytes(n) => "{n} bytes follow the end of the journal",
+        .BadTag(what, tag) => "{what} has the unknown tag {tag}",
+        .BadText => "the journal holds text that isn't UTF-8",
+    };
+}
+
+/**
+ * Returns the journal saved in `saved`.
+ *
+ * Errors: a `JournalRestoreError` for bytes that aren't a saved journal.
+ */
+public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
+    let mut r = Reader.new(saved);
+    if read(r.take(4))? != MAGIC.to_bytes() {
+        return Err(JournalRestoreError.NotAJournal);
+    }
+    let version = read(r.byte())?;
+    if version != VERSION {
+        return Err(JournalRestoreError.UnknownVersion(version));
+    }
+    let run = read(r.text())?;
+    let mut entries: Entry[] = [];
+    for _ in 0..read(r.len())? {
+        let effect = read(r.text())?;
+        let kind = match kind_of(read(r.byte())?) {
+            .Ok(k) => k,
+            .Err(e) => {
+                return Err(e);
+            }
+        };
+        let mut args: Value[] = [];
+        for _ in 0..read(r.len())? {
+            args.push(read(r.value())?);
+        }
+        let key = read(r.text())?;
+        let state = match read(r.byte())? {
+            0 => EntryState.Pending,
+            1 => EntryState.Done(read(r.value())?),
+            t => {
+                return Err(JournalRestoreError.BadTag("an entry's state", t));
+            }
+        };
+        entries.push(Entry { effect: effect, kind: kind, args: args, key: key, state: state });
+    }
+    if r.left() > 0 {
+        return Err(JournalRestoreError.TrailingBytes(r.left()));
+    }
+    Ok(Journal { run: run, entries: entries })
+}
+
+/** A reading error, as a journal restore error. */
+fun read<T>(r: Result<T, ReadError>): Result<T, JournalRestoreError> = match r {
+    .Ok(x) => Ok(x),
+    .Err(.Truncated) => Err(JournalRestoreError.Truncated),
+    .Err(.BadValueTag(t)) => Err(JournalRestoreError.BadTag("a value", t)),
+    .Err(.BadText) => Err(JournalRestoreError.BadText),
+};
+
+fun kind_code(k: EffectKind): u8 = match k {
+    .Read => 0,
+    .Set => 1,
+    .Change => 2,
+    .Irreversible => 3,
+};
+
+fun kind_of(code: u8): Result<EffectKind, JournalRestoreError> = match code {
+    0 => Ok(EffectKind.Read),
+    1 => Ok(EffectKind.Set),
+    2 => Ok(EffectKind.Change),
+    3 => Ok(EffectKind.Irreversible),
+    t => Err(JournalRestoreError.BadTag("an effect's kind", t)),
+};

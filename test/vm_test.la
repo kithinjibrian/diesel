@@ -2,7 +2,8 @@ import diesel.value { Value };
 import diesel.program { Program, Function };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
-import diesel.vm { Vm, RunError, Fault, Stop };
+import diesel.vm { Vm };
+import diesel.stops { RunError, Fault, Stop };
 
 // Helpers. Every program here is one function with no parameters, the
 // entry. Constants may be any value, so a test puts its operands in the

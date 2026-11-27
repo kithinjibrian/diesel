@@ -18,7 +18,7 @@
 
 import diesel.runner { Step, Outcome };
 import diesel.value { Value };
-import diesel.vm { Request };
+import diesel.stops { Request };
 
 const USAGE: string = "usage: host.la start PROGRAM RUN | host.la answer PROGRAM RUN VALUE";
 

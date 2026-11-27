@@ -2,6 +2,23 @@
 
 What each finished piece of work changed, newest first.
 
+## A journal records every effect, and says what a host may do after a crash
+
+- `journal.Journal` records each effect a run asks for before it is sent and again when it is
+  answered. `begin(request)` says what a host may do: `Perform` it with a key and arguments made
+  once and stored, take it as `Answered` from the journal, or report it `InDoubt` when it is
+  irreversible and may have happened. `finish` records the answer. Journals save as bytes and
+  restore, checked.
+- Keys come from the effect's identity when it has one (`refund/8812`), so one refund per order
+  holds across runs, and from the run and the effect's place otherwise (`refund-8812#0`). A second
+  use of an identity already done is answered from the journal and never sent.
+- A test crashes a host at every point of every effect of a refund program and checks the world:
+  one approval, one refund, the email at most once and reported in doubt exactly when it may
+  have gone.
+- Runs count the effects they ask: `Request.seq`, kept in saved runs (format 2), and
+  `Vm.request()` gives a restored run's request back.
+- `Fault`, `RunError`, `Stop` and `Request` moved from `vm` to `stops`.
+
 ## A run waits on disk between its effects
 
 - `lughac run examples/host.la -- start PROGRAM RUN` runs a program until it asks for an effect,

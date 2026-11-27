@@ -627,3 +627,31 @@ be derived means a saved run can't disagree with itself.
 
 **Rules out, for now:** migrating a run to another program, encryption and signatures (tampering
 is detected later by the journal's hash chain), and saving a run in any other state.
+
+### 21. A journal records each effect before and after it is performed
+
+**Decision:** A host keeps a journal per run: one entry per effect the run asks, in order, its
+position the run's count of effects before it (`Request.seq`, which saved runs keep). An entry
+holds the effect, its kind, its arguments, its key and whether it is answered. The key is made
+once, when the entry is recorded: from the effect and its identity's values (`refund/8812`) when
+it has an identity, and from the run's name and the entry's position (`refund-8812#0`) otherwise.
+
+`begin(request)` decides:
+- a request past the end of the journal is a `Gap`: the journal is lost or old;
+- a request at a recorded place must be the effect and arguments recorded there, or it has
+  `Diverged`; answered, it is `Answered` from the journal; not answered, it is sent again with the
+  recorded key and arguments, unless it is `irreversible`, which is `InDoubt`;
+- a new request whose identity an earlier answered entry has is `Answered` with that entry's
+  value, recorded, and never sent; any other new request is recorded and sent.
+
+`finish(seq, answer)` records the answer. A journal saves as bytes in the style of saved runs.
+
+**Why:** It is what the hand-walked crash scenarios required: what was sent is a fact, recorded
+before sending and never recomputed, and the kind decides what may be sent again. The run counts
+its effects because only it can tell a new effect from the same one asked again after a restore.
+Identity keys leave out the run so "one refund per order" holds when a second run asks for the
+same refund. A host that saves the run when it yields and the journal around each send is at most
+one entry apart from its saved run, and a test crashes such a host at every point to check it.
+
+**Rules out, for now:** retry limits, key lifetimes and mapping replies to done, not done or
+unknown; a doubt policy declared per effect; and checking requests against new code (replay).
