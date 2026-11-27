@@ -1,0 +1,259 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.journal { Journal, Begin };
+import diesel.load;
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.runner { Outcome, Failure };
+import diesel.stops { Stop, Fault, RunError };
+import diesel.value { Value };
+import diesel.vm { Vm };
+import diesel.snapshot;
+import diesel.fingerprint;
+import diesel.simulate;
+
+// Text as a value: strings in programs, in assembly text, and saved.
+
+fun run(lines: string[]): Outcome = runner.run_text(lines.join("\n"));
+
+fun program(body: string[]): string[] {
+    let mut lines = [".function main 0 4"];
+    for l of body {
+        lines.push("    " + l);
+    }
+    lines
+}
+
+/** The fault a program stops at; the test fails if it doesn't. */
+fun fault_of(lines: string[]): Fault = match run(lines).result {
+    .Err(.Running(e)) => e.fault,
+    other => panic("expected a fault, got {other.debug()}"),
+};
+
+fun str(s: string): Value = Value.Str(s);
+
+@test
+fun a_program_builds_a_message_and_sends_it() {
+    let lines = [
+        ".effect email 2 irreversible identity 0",
+        ".function main 0 4",
+        "    LOADK   r0, 400",
+        "    STR     r1, r0",
+        "    LOADK   r2, \"Refunded $\"",
+        "    CONCAT  r2, r2, r1",
+        "    PRINT   r2",
+        "    LOADK   r0, \"ann@example.com\"",
+        "    MOVE    r1, r2",
+        "    EFFECT  r0, email",
+        "    RETNIL",
+    ];
+    let mut m = Vm.new(load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap());
+    let r = match m.run() {
+        .Ok(.Yield(r)) => r,
+        other => panic("expected the email, got {other.debug()}"),
+    };
+    assert_eq(m.output(), ["Refunded $400"]);
+    assert_eq(r.args, [str("ann@example.com"), str("Refunded $400")]);
+    assert_eq(r.identity, [str("ann@example.com")]);
+    let mut j = Journal.new("r");
+    match j.begin(r).unwrap() {
+        .Perform(i) => assert_eq(i.key, "email/ann@example.com"),
+        other => panic("expected Perform, got {other.debug()}"),
+    }
+}
+
+@test
+fun len_counts_characters() {
+    let o = run(
+        program([
+            "LOADK r0, \"héllo\"",
+            "LEN r1, r0",
+            "PRINT r1",
+            "LOADK r0, \"\"",
+            "LEN r1, r0",
+            "RET r1",
+        ]),
+    );
+    assert_eq(o, Outcome { output: ["5"], result: Ok(Value.Int(0)) });
+}
+
+@test
+fun str_writes_each_kind_as_print_does() {
+    let o = run(
+        program([
+            "LOADK r0, -7",
+            "STR r1, r0",
+            "PRINT r1",
+            "LOADBOOL r0, true",
+            "STR r1, r0",
+            "PRINT r1",
+            "LOADNIL r0",
+            "STR r1, r0",
+            "PRINT r1",
+            "LOADK r0, \"x\"",
+            "STR r1, r0",
+            "PRINT r1",
+            "RETNIL",
+        ]),
+    );
+    assert_eq(o.output, ["-7", "true", "nil", "x"]);
+}
+
+@test
+fun concat_needs_two_strings() {
+    let f = fault_of(program(["LOADK r0, \"a\"", "LOADK r1, 1", "CONCAT r2, r0, r1", "RETNIL"]));
+    assert_eq(f, Fault.WrongKinds("CONCAT", 0, str("a"), 1, Value.Int(1)));
+}
+
+@test
+fun strings_order_byte_by_byte() {
+    let o = run(
+        program([
+            "LOADK r0, \"apple\"",
+            "LOADK r1, \"apples\"",
+            "LT r2, r0, r1",
+            "PRINT r2",
+            "LOADK r1, \"Apple\"",
+            "LT r2, r0, r1",
+            "PRINT r2",
+            "LE r2, r0, r0",
+            "PRINT r2",
+            "RETNIL",
+        ]),
+    );
+    assert_eq(o.output, ["true", "false", "true"]);
+}
+
+@test
+fun ordering_a_string_and_an_int_faults() {
+    let f = fault_of(program(["LOADK r0, \"a\"", "LOADK r1, 1", "LT r2, r0, r1", "RETNIL"]));
+    assert_eq(f, Fault.WrongKinds("LT", 0, str("a"), 1, Value.Int(1)));
+    assert_eq("{f}", "LT needs two ints or two strings, but r0 holds string a and r1 holds int 1");
+}
+
+@test
+fun a_string_equals_only_an_equal_string() {
+    let o = run(
+        program([
+            "LOADK r0, \"1\"",
+            "LOADK r1, 1",
+            "EQ r2, r0, r1",
+            "PRINT r2",
+            "LOADK r1, \"1\"",
+            "EQ r2, r0, r1",
+            "PRINT r2",
+            "RETNIL",
+        ]),
+    );
+    assert_eq(o.output, ["false", "true"]);
+}
+
+@test
+fun the_empty_string_is_true() {
+    let o = run(program(["LOADK r0, \"\"", "JMPF r0, +1", "PRINT r0", "LOADK r1, 1", "RET r1"]));
+    assert_eq(o, Outcome { output: [""], result: Ok(Value.Int(1)) });
+}
+
+@test
+fun doubling_a_string_stops_at_one_mebibyte() {
+    // r0 = "x", then r0 = r0 + r0 until it faults: 2^21 bytes is past 1 MiB.
+    let f = fault_of(program(["LOADK r0, \"x\"", "CONCAT r0, r0, r0", "JMP -2", "RETNIL"]));
+    assert_eq(f, Fault.TooLong("CONCAT"));
+    assert_eq("{f}", "CONCAT made a string over 1 MiB");
+}
+
+// Assembly text.
+
+fun error_of(text: string): AsmError = match assembler.assemble(text) {
+    .Ok(_) => panic("the text assembled, but it should have been refused"),
+    .Err(e) => e,
+};
+
+@test
+fun string_literals_take_their_escapes() {
+    let p = assembler.assemble(
+        ".function main 0 1\n    LOADK r0, \"a\\\"b\\\\c\\nd\\te\"\n    RET r0",
+    ).unwrap();
+    assert_eq(p.constants, [str("a\"b\\c\nd\te")]);
+}
+
+@test
+fun an_unterminated_string_is_refused() {
+    let e = error_of(".function main 0 1\n    LOADK r0, \"open\n    RET r0");
+    assert_eq(e, AsmError { line: 2, column: 15, problem: AsmProblem.UnterminatedString });
+}
+
+@test
+fun an_unknown_escape_is_refused() {
+    let e = error_of(".function main 0 1\n    LOADK r0, \"a\\qb\"\n    RET r0");
+    assert_eq(e.problem, AsmProblem.UnknownEscape);
+    assert_eq(e.column, 17);
+}
+
+@test
+fun strings_print_back_with_their_escapes() {
+    let text = [
+        ".function main 0 2",
+        "    LOADK    r0, \"say \\\"hi\\\"\\n\\ttwice \\\\\"",
+        "    LEN      r1, r0",
+        "    STR      r1, r1",
+        "    CONCAT   r0, r0, r1",
+        "    RET      r0",
+    ].join("\n") + "\n";
+    let p = assembler.assemble(text).unwrap();
+    let printed = disassembler.disassemble(p).unwrap();
+    assert_eq(printed, text);
+    assert_eq(assembler.assemble(printed), Ok(p));
+}
+
+// Saved.
+
+@test
+fun strings_survive_saving_a_run_and_a_journal() {
+    let lines = [
+        ".effect send 1 change",
+        ".function main 0 2",
+        "    LOADK r0, \"héllo\"",
+        "    LOADK r1, \"kept\"",
+        "    EFFECT r0, send",
+        "    CONCAT r0, r1, r0",
+        "    RET r0",
+    ];
+    let l = load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap();
+    let mut m = Vm.new(l);
+    let r = match m.run() {
+        .Ok(.Yield(r)) => r,
+        other => panic("expected an effect, got {other.debug()}"),
+    };
+    let mut j = Journal.new("r");
+    let _ = j.begin(r).unwrap();
+    assert_eq(journal.restore(j.save()), Ok(j));
+    let mut again = snapshot.restore(l, snapshot.save(m).unwrap()).unwrap();
+    assert_eq(again.resume(str("!")), Ok(Stop.Done(str("kept!"))));
+}
+
+@test
+fun a_changed_string_constant_changes_the_fingerprint() {
+    let a = assembler.assemble(".function main 0 1\n    LOADK r0, \"a\"\n    RET r0").unwrap();
+    let b = assembler.assemble(".function main 0 1\n    LOADK r0, \"b\"\n    RET r0").unwrap();
+    assert(fingerprint.fingerprint(a) != fingerprint.fingerprint(b));
+}
+
+@test
+fun a_program_with_text_effects_survives_the_simulator() {
+    let lines = [
+        ".effect greet 1 change identity 0",
+        ".effect email 2 irreversible",
+        ".function main 0 2",
+        "    LOADK r0, \"ann\"",
+        "    EFFECT r0, greet",
+        "    STR r1, r0",
+        "    LOADK r0, \"ann@example.com\"",
+        "    EFFECT r0, email",
+        "    RETNIL",
+    ].join("\n");
+    let s = simulate.explore(lines, 200, simulate.every_fault());
+    match s.first_broken {
+        .None => {}
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}"),
+    }
+}

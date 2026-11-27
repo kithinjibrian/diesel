@@ -11,6 +11,7 @@ import value { Value };
 import program { Program, Function, Effect, EffectKind };
 import asm_names { is_name };
 import fingerprint;
+import text;
 import instr { Instr, DecodeError };
 
 /** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
@@ -92,6 +93,8 @@ public enum Problem {
     NoFunction(u16),
     /** A `CALL`'s or `EFFECT`'s arguments run past the window; holds `A` and how many. */
     ArgumentsOutside(u8, u16),
+    /** A string constant longer than 1 MiB; holds its number. */
+    ConstantTooLong(u16),
     /** An `EFFECT` names an effect that doesn't exist; holds its number. */
     NoEffect(u16),
     /** An effect has an empty name; holds its number. */
@@ -122,6 +125,7 @@ impl Display for Problem {
         .JumpOutside(to) => "the jump lands at {to}, outside the function's code",
         .NoFunction(f) => "function f{f} doesn't exist",
         .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
+        .ConstantTooLong(k) => "constant k{k} is a string over 1 MiB",
         .NoEffect(e) => "effect e{e} doesn't exist",
         .EffectUnnamed(e) => "effect e{e} has no name",
         .EffectNamedTwice(name) => "two effects are named \"{name}\"",
@@ -157,6 +161,18 @@ public fun load(p: Program): Result<Loaded, LoadError> {
         .Ok(_) => {}
         .Err(problem) => {
             return Err(LoadError { function: -1, at: None, problem: problem });
+        }
+    }
+    for k in 0..p.constants.len {
+        match p.constants[k] {
+            .Str(t) if t.len > text.MAX_BYTES => {
+                return Err(LoadError {
+                    function: -1,
+                    at: None,
+                    problem: Problem.ConstantTooLong(k.truncate<u16>()),
+                });
+            }
+            _ => {}
         }
     }
     if p.entry as i64 >= p.functions.len {
@@ -341,4 +357,7 @@ private fun registers(i: Instr): u8[] = match i {
     .Ret(a) => [a],
     .RetNil => [],
     .Effect(a, _) => [a],
+    .Concat(a, b, c) => [a, b, c],
+    .Len(a, b) => [a, b],
+    .Str(a, b) => [a, b],
 };

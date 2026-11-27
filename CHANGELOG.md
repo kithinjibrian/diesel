@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## Text is a value
+
+- Registers hold strings: UTF-8 text, at most 1 MiB. `LOADK` loads a string constant, written
+  `"…"` in assembly with the escapes `\"`, `\\`, `\n` and `\t`.
+- `CONCAT rA, rB, rC` joins two strings, `LEN rA, rB` counts a string's characters, and
+  `STR rA, rB` turns any value into the text `PRINT` would write. `LT` and `LE` order two strings
+  byte by byte, as well as two ints; anything else is the new fault `WrongKinds`.
+- A string past 1 MiB is the fault `TooLong`, the same on every machine; a constant that long is
+  refused by `load`.
+- Strings go wherever values go: effect arguments, identity keys (`email/ann@example.com`),
+  saved runs (now format 3) and journals (now format 2).
+- `examples/message.dasm` builds and prints "Refunded $400", then asks to email it.
+
 ## A deterministic simulator tries a program against a thousand histories of failure
 
 - `lughac run examples/simulate.la -- PROGRAM [SEEDS]` runs a program with a simulated host and

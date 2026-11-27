@@ -12,6 +12,7 @@ const TAG_NIL: u8 = 0;
 const TAG_FALSE: u8 = 1;
 const TAG_TRUE: u8 = 2;
 const TAG_INT: u8 = 3;
+const TAG_STR: u8 = 4;
 
 /** Adds `n` as 2 little-endian bytes. */
 fun put_u16(mut out: u8[], n: u16) {
@@ -43,7 +44,7 @@ fun put_len(mut out: u8[], n: i64) {
     put_u32(mut out, n.truncate<u32>());
 }
 
-/** Adds a value: its tag, then 8 bytes for an int. */
+/** Adds a value: its tag, then 8 bytes for an int or the text for a string. */
 fun put_value(mut out: u8[], v: Value) {
     match v {
         .Nil => out.push(TAG_NIL),
@@ -52,6 +53,10 @@ fun put_value(mut out: u8[], v: Value) {
         .Int(n) => {
             out.push(TAG_INT);
             put_i64(mut out, n);
+        }
+        .Str(s) => {
+            out.push(TAG_STR);
+            put_text(mut out, s);
         }
     }
 }
@@ -143,6 +148,7 @@ impl Reader {
         t if t == TAG_FALSE => Ok(Value.Bool(false)),
         t if t == TAG_TRUE => Ok(Value.Bool(true)),
         t if t == TAG_INT => Ok(Value.Int(self.int()?)),
+        t if t == TAG_STR => Ok(Value.Str(self.text()?)),
         t => Err(ReadError.BadValueTag(t)),
     };
 

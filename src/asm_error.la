@@ -21,6 +21,10 @@ public enum AsmProblem {
     UnexpectedCharacter(char),
     /** Digits that don't fit in a 64-bit int; holds them as written. */
     NumberTooBig(string),
+    /** A string with no closing quote before its line ends. */
+    UnterminatedString,
+    /** A backslash in a string before anything but `"`, `\`, `n` or `t`. */
+    UnknownEscape,
     /** A word where an instruction should be that names none. */
     UnknownMnemonic(string),
     /** A directive other than `.function`, `.entry` and `.effect`; holds its name. */
@@ -63,6 +67,8 @@ impl Display for AsmProblem {
     fun show(self): string = match self {
         .UnexpectedCharacter(c) => "unexpected character '{c}'",
         .NumberTooBig(digits) => "{digits} is too big for a 64-bit int",
+        .UnterminatedString => "the string has no closing quote on its line",
+        .UnknownEscape => "a backslash in a string must come before \", \\, n or t",
         .UnknownMnemonic(word) => "{word} is not an instruction",
         .UnknownDirective(name) => ".{name} is not a directive: use .function, .entry or .effect",
         .OperandCount(mnemonic, wanted, got) => "{mnemonic} takes {wanted} operands, but {got} were given",

@@ -724,3 +724,33 @@ knowledge of what a program means. On its first run it found a real gap, the rep
 a run without saying how, which no hand-written scenario had covered.
 
 **Rules out, for now:** deploys, concurrent hosts and timing inside a simulation.
+
+### 25. Strings are values, compared by bytes and limited to 1 MiB
+
+**Decision:** A register may hold a string: UTF-8 text of at most 1 MiB, written in constants and
+in assembly text as `"…"` with the escapes `\"`, `\\`, `\n` and `\t`. Its kind is `string`; it
+prints as its text; it is true, like every value but `false` and `nil`. This adds the strings that
+decision 1 left for later.
+
+| Opcode | Instruction | Format | Does |
+| --- | --- | --- | --- |
+| 22 | `CONCAT` | ABC | `rA = rB` joined with `rC`, both strings |
+| 23 | `LEN` | ABC | `rA` = the number of characters (Unicode scalar values) in the string `rB` |
+| 24 | `STR` | ABC | `rA` = the text of any value `rB`, as `PRINT` writes it |
+
+`LT` and `LE` order two ints, or two strings byte by byte; any other pair is `WrongKinds`. `EQ`
+compares any values, as before. Arithmetic stays ints only, and nothing converts a value to text
+but `STR`. A string over 1 MiB made by `CONCAT` or `STR` is the fault `TooLong`; a constant over
+it is refused by `load`, and a saved run holding one by `restore`.
+
+A string is tagged 4 wherever values are saved, so saved runs become format 3 and journals
+format 2.
+
+**Why:** Programs must say what they did and send text to the world. Each rule is the same on
+every machine: byte order, which for UTF-8 is also code point order; characters counted as scalar
+values; and a fixed size limit, so a loop that grows a string stops at the same instruction
+everywhere instead of when one machine's memory runs out. Three instructions are the fewest that
+build and send a message; `ADD` stays numeric so one instruction never means two things.
+
+**Rules out, for now:** indexing, slicing, searching and changing case; parsing numbers from text;
+Unicode escapes in literals.

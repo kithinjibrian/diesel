@@ -13,12 +13,13 @@ import instr { Instr };
 import load { Loaded };
 import value { Value };
 import vm { Vm, Frame };
+import text;
 import stops { Fault };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -182,6 +183,14 @@ fun check(
             return Err(impossible("frame {i}'s registers don't start where its caller's end"));
         }
         end = f.base + functions[f.function].registers() as i64;
+    }
+    for v of stack {
+        match v {
+            .Str(t) if t.len > text.MAX_BYTES => {
+                return Err(impossible("a register holds a string over 1 MiB"));
+            }
+            _ => {}
+        }
     }
     if stack.len != end {
         return Err(impossible("it holds {stack.len} registers, but its frames need {end}"));

@@ -1,6 +1,6 @@
 /**
- * Turns assembly text into tokens: names, directives, numbers, commas,
- * colons and line ends, each with where it starts.
+ * Turns assembly text into tokens: names, directives, numbers, strings,
+ * commas, colons and line ends, each with where it starts.
  *
  * Doesn't know what any name means: a mnemonic, a register, `true` and a
  * function's name are all just names here. The assembler decides.
@@ -16,6 +16,8 @@ public enum Kind {
     Directive(string),
     /** Digits, maybe with a sign before them; holds the value, and whether a sign was written. */
     Int(i64, bool),
+    /** `"…"` on one line, with `\"`, `\\`, `\n` and `\t`; holds the text the escapes stand for. */
+    Str(string),
     /** `,` */
     Comma,
     /** `:` */
@@ -29,6 +31,7 @@ impl Display for Kind {
         .Name(name) => "the name \"{name}\"",
         .Directive(name) => "the directive .{name}",
         .Int(n, _) => "the number {n}",
+        .Str(s) => "the string \"{s}\"",
         .Comma => "a comma",
         .Colon => "a colon",
         .Newline => "the end of the line",
@@ -173,6 +176,9 @@ impl Lexer {
         if starts_name(c) {
             return Ok(Some(Kind.Name(self.word())));
         }
+        if c == '"' {
+            return Ok(Some(self.quoted(line, column)?));
+        }
         if c.is_digit() || c == '+' || c == '-' {
             return Ok(Some(self.number(c, line, column)?));
         }
@@ -183,6 +189,55 @@ impl Lexer {
     fun give(mut self, kind: Kind, line: i64, column: i64): Token {
         self.last = Some(kind);
         Token { kind: kind, line: line, column: column }
+    }
+
+    /**
+     * Reads a string literal, from its opening quote at `line` and
+     * `column` to its closing one, turning escapes into what they stand for.
+     *
+     * Errors: `UnterminatedString` when the line or text ends first;
+     * `UnknownEscape` for a backslash before anything but `"`, `\`, `n`
+     * or `t`.
+     */
+    fun quoted(mut self, line: i64, column: i64): Result<Kind, AsmError> {
+        self.advance();
+        let mut text = "";
+        loop {
+            let c = match self.peek() {
+                .Some(c) if c != '\n' => c,
+                _ => {
+                    return Err(AsmError {
+                        line: line,
+                        column: column,
+                        problem: AsmProblem.UnterminatedString,
+                    });
+                }
+            };
+            let at = self.column;
+            self.advance();
+            if c == '"' {
+                return Ok(Kind.Str(text));
+            }
+            if c != '\\' {
+                text = text + "{c}";
+                continue;
+            }
+            let escaped = match self.peek() {
+                .Some(e) if e == '"' => "\"",
+                .Some(e) if e == '\\' => "\\",
+                .Some(e) if e == 'n' => "\n",
+                .Some(e) if e == 't' => "\t",
+                _ => {
+                    return Err(AsmError {
+                        line: line,
+                        column: at,
+                        problem: AsmProblem.UnknownEscape,
+                    });
+                }
+            };
+            self.advance();
+            text = text + escaped;
+        }
     }
 
     /** Skips a comment: everything up to the end of the line, but not the line's end itself. */

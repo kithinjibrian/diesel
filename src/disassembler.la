@@ -112,7 +112,7 @@ fun line(
     effects: string[],
 ): string = match i {
     .Move(a, b) => op("MOVE", [reg(a), reg(b)]),
-    .LoadK(a, k) => op("LOADK", [reg(a), "{constants[k]}"]),
+    .LoadK(a, k) => op("LOADK", [reg(a), constant(constants[k])]),
     .LoadNil(a) => op("LOADNIL", [reg(a)]),
     .LoadBool(a, v) => op("LOADBOOL", [reg(a), "{v}"]),
     .Add(a, b, c) => op("ADD", [reg(a), reg(b), reg(c)]),
@@ -132,6 +132,9 @@ fun line(
     .Ret(a) => op("RET", [reg(a)]),
     .RetNil => op("RETNIL", []),
     .Effect(a, e) => op("EFFECT", [reg(a), effects[e]]),
+    .Concat(a, b, c) => op("CONCAT", [reg(a), reg(b), reg(c)]),
+    .Len(a, b) => op("LEN", [reg(a), reg(b)]),
+    .Str(a, b) => op("STR", [reg(a), reg(b)]),
 };
 
 /**
@@ -144,6 +147,24 @@ fun op(mnemonic: string, operands: string[]): string {
     }
     "    {mnemonic:<8} " + operands.join(", ")
 }
+
+/** Returns a constant as the text writes it: a string in quotes, with its escapes. */
+fun constant(v: Value): string = match v {
+    .Str(s) => {
+        let mut out = "\"";
+        for c of s.chars() {
+            out = out + match c {
+                e if e == '"' => "\\\"",
+                e if e == '\\' => "\\\\",
+                e if e == '\n' => "\\n",
+                e if e == '\t' => "\\t",
+                _ => "{c}",
+            };
+        }
+        out + "\""
+    }
+    _ => "{v}",
+};
 
 /** Returns a register as the text writes it. */
 fun reg(r: u8): string = "r{r}";

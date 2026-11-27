@@ -30,7 +30,7 @@ fun operands(tokens: Token[], start: i64, end: i64): Result<Token[], AsmError> {
     while at < end {
         let t = tokens[at];
         match t.kind {
-            .Name(_) | .Int(_, _) => found.push(t),
+            .Name(_) | .Int(_, _) | .Str(_) => found.push(t),
             _ => {
                 return Err(fail(t, AsmProblem.Expected("an operand", "{t.kind}")));
             }

@@ -15,6 +15,7 @@ import load { Loaded };
 import program { EffectKind };
 import stops { RunError, Fault, Stop, Request };
 import instr { Instr };
+import text;
 
 /** What running one instruction leads to: the next one, the end, or a wait for an effect. */
 enum Step {
@@ -285,14 +286,19 @@ impl Vm {
                 self.set(a, Value.Bool(self.get(b) == self.get(c)));
             }
             .Lt(a, b, c) => {
-                let x = self.int("LT", b)?;
-                let y = self.int("LT", c)?;
-                self.set(a, Value.Bool(x < y));
+                self.set(a, Value.Bool(text.before("LT", b, self.get(b), c, self.get(c), false)?));
             }
             .Le(a, b, c) => {
-                let x = self.int("LE", b)?;
-                let y = self.int("LE", c)?;
-                self.set(a, Value.Bool(x <= y));
+                self.set(a, Value.Bool(text.before("LE", b, self.get(b), c, self.get(c), true)?));
+            }
+            .Concat(a, b, c) => {
+                self.set(a, text.concat("CONCAT", b, self.get(b), c, self.get(c))?);
+            }
+            .Len(a, b) => {
+                self.set(a, text.length("LEN", b, self.get(b))?);
+            }
+            .Str(a, b) => {
+                self.set(a, text.to_text("STR", self.get(b))?);
             }
             .Not(a, b) => {
                 self.set(a, Value.Bool(self.get(b).is_false()));

@@ -381,6 +381,18 @@ fun read_instruction(
             count(mnemonic, at, o, 0)?;
             ready(Instr.RetNil)
         }
+        "CONCAT" => {
+            count(mnemonic, at, o, 3)?;
+            ready(Instr.Concat(reg(o[0])?, reg(o[1])?, reg(o[2])?))
+        }
+        "LEN" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.Len(reg(o[0])?, reg(o[1])?))
+        }
+        "STR" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.Str(reg(o[0])?, reg(o[1])?))
+        }
         "EFFECT" => {
             count(mnemonic, at, o, 2)?;
             let a = reg(o[0])?;
@@ -400,12 +412,19 @@ fun read_instruction(
 fun constant(mut reading: Reading, t: Token): Result<u16, AsmError> {
     let v = match t.kind {
         .Int(n, _) => Value.Int(n),
+        .Str(s) => Value.Str(s),
         .Name(word) if word == "true" => Value.Bool(true),
         .Name(word) if word == "false" => Value.Bool(false),
         .Name(word) if word == "nil" => Value.Nil,
         _ => {
             return Err(
-                fail(t, AsmProblem.Expected("a value: a number, true, false or nil", "{t.kind}")),
+                fail(
+                    t,
+                    AsmProblem.Expected(
+                        "a value: a number, a string, true, false or nil",
+                        "{t.kind}",
+                    ),
+                ),
             );
         }
     };

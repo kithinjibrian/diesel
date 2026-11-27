@@ -17,7 +17,7 @@ import value { Value };
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /** Where one effect has got to. */
 public enum EntryState {

@@ -299,8 +299,14 @@ fun arithmetic_on_a_non_int_faults() {
 
 @test
 fun ordering_a_non_int_faults() {
-    assert_eq(binary(lt, int(1), Value.Nil), fault(2, Fault.NotAnInt("LT", 1, Value.Nil)));
-    assert_eq(binary(le, truth(true), int(1)), fault(2, Fault.NotAnInt("LE", 0, truth(true))));
+    assert_eq(
+        binary(lt, int(1), Value.Nil),
+        fault(2, Fault.WrongKinds("LT", 0, Value.Int(1), 1, Value.Nil)),
+    );
+    assert_eq(
+        binary(le, truth(true), int(1)),
+        fault(2, Fault.WrongKinds("LE", 0, truth(true), 1, int(1))),
+    );
 }
 
 @test

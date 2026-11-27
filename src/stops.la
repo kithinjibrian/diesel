@@ -27,6 +27,13 @@ public enum Fault {
     DivisionByZero(string),
     /** An instruction that needs an int got something else; holds its name, the register and its value. */
     NotAnInt(string, u8, Value),
+    /**
+     * A comparison got two values it can't order: not two ints, nor two
+     * strings; holds its name, and each register with its value.
+     */
+    WrongKinds(string, u8, Value, u8, Value),
+    /** A string over 1 MiB would have been made; holds the instruction's name. */
+    TooLong(string),
     /** A `CALL` would have made more frames than the VM allows; holds the limit. */
     CallStackOverflow(i64),
     /** `resume` was called, but no effect is waiting for an answer. */
@@ -42,6 +49,8 @@ impl Display for Fault {
         .Overflow(name) => "{name} overflowed",
         .DivisionByZero(name) => "{name} divided by zero",
         .NotAnInt(name, r, v) => "{name} needs ints, but r{r} holds {v.kind()} {v}",
+        .WrongKinds(name, b, x, c, y) => "{name} needs two ints or two strings, but r{b} holds {x.kind()} {x} and r{c} holds {y.kind()} {y}",
+        .TooLong(name) => "{name} made a string over 1 MiB",
         .CallStackOverflow(limit) => "more than {limit} calls deep",
         .NotWaiting => "resumed, but no effect is waiting",
         .StillWaiting(name) => "run again while waiting for effect \"{name}\"",
