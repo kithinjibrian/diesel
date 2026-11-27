@@ -33,8 +33,10 @@ public enum AsmProblem {
     BadName(string),
     /** A `.function` line without a name, a parameter count and a register count. */
     BadFunctionLine,
-    /** A `.effect` line without a name and a parameter count. */
+    /** A `.effect` line without a name, a parameter count and a kind, or with `identity` and no positions. */
     BadEffectLine,
+    /** A `.effect` line's kind that isn't `read`, `set`, `change` or `irreversible`; holds it. */
+    UnknownKind(string),
     /** An instruction or label before the first `.function`. */
     OutsideFunction,
     /** Two functions with the same name. */
@@ -67,7 +69,8 @@ impl Display for AsmProblem {
         .Expected(wanted, found) => "expected {wanted}, found {found}",
         .BadName(name) => "\"{name}\" can't be a name: names are letters, digits and _, not shaped like r1, f1 or k1",
         .BadFunctionLine => "a .function line needs a name, a parameter count and a register count",
-        .BadEffectLine => "a .effect line needs a name and a parameter count",
+        .BadEffectLine => "a .effect line needs a name, a parameter count and a kind, and positions after identity",
+        .UnknownKind(word) => "{word} is not a kind of effect: use read, set, change or irreversible",
         .OutsideFunction => "instructions and labels must come after a .function line",
         .DuplicateFunction(name) => "there is already a function called {name}",
         .DuplicateLabel(name) => "the label {name} is already in this function",

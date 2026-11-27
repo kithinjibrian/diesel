@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## Effects declare their kind and identity
+
+- Every effect has a kind: `read`, `set`, `change` or `irreversible`, written after its parameter
+  count, and required. An effect may name the arguments that identify one use of it:
+  `.effect refund 2 change identity 0`.
+- `load` refuses an identity argument the effect doesn't take or names twice, a `read` with an
+  identity, and an effect name the text can't write, so every loadable program prints back.
+- The request a program yields carries the kind and the identity's values.
+- Nothing is enforced while running yet; that is the journal's job.
+
 ## Assembly text declares effects and asks for them
 
 - `.effect NAME PARAMS` declares an effect, numbered in the order the lines come; the line may go

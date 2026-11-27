@@ -18,15 +18,43 @@ public struct Function {
     public code: u32[],
 } with Eq
 
+/** What an effect does to the world, which decides what a host may do with it. */
+public enum EffectKind {
+    /** Changes nothing outside: safe to repeat. */
+    Read,
+    /** Writes a value, such as "this record is X": repeatable with its key, repaired by writing again. */
+    Set,
+    /** Changes by an amount or creates something, such as a refund: repeatable only with its key. */
+    Change,
+    /** Can't be recognised as a repeat, such as an email: at most once. */
+    Irreversible,
+} with Eq
+
+impl Display for EffectKind {
+    fun show(self): string = match self {
+        .Read => "read",
+        .Set => "set",
+        .Change => "change",
+        .Irreversible => "irreversible",
+    };
+}
+
 /**
  * One effect a program may ask for: something only the outside world can
  * do, which the VM hands to whoever runs it.
  */
 public struct Effect {
-    /** How the host knows what is asked: required, and unique in the program. */
+    /** How the host knows what is asked: required, unique, and writable as text. */
     public name: string,
     /** How many arguments an `EFFECT` passes. */
     public params: u16,
+    /** What it does to the world. */
+    public kind: EffectKind,
+    /**
+     * The positions of the arguments whose values identify one use of the
+     * effect, in order; empty when it has no identity of its own.
+     */
+    public identity: u16[],
 } with Eq
 
 /** A whole program: its sections. */

@@ -12,6 +12,7 @@
 
 import value { Value };
 import load { Loaded };
+import program { EffectKind };
 import instr { Instr };
 
 /** Where a running program stopped, and why. */
@@ -69,8 +70,12 @@ public struct Request {
     public effect: u16,
     /** The effect's name, so a host needn't look it up. */
     public name: string,
+    /** What it does to the world. */
+    public kind: EffectKind,
     /** The arguments, in order. */
     public args: Value[],
+    /** The values of the arguments that identify this use, in declared order; empty when none do. */
+    public identity: Value[],
 } with Eq
 
 /** What running one instruction leads to: the next one, the end, or a wait for an effect. */
@@ -314,8 +319,10 @@ impl Vm {
         for i in 0..effect.params as i64 {
             args.push(self.stack[self.base() + a as i64 + i]);
         }
+        // `load` checked that every identity position is an argument.
+        let identity = effect.identity.map(fun(p) = args[p as i64]);
         self.waiting = Some((self.base() + a as i64, effect.name));
-        Request { effect: e, name: effect.name, args: args }
+        Request { effect: e, name: effect.name, kind: effect.kind, args: args, identity: identity }
     }
 
     /**

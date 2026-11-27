@@ -2,7 +2,7 @@ import diesel.assembler;
 import diesel.disassembler;
 import diesel.instr { Instr };
 import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function, Effect };
+import diesel.program { Program, Function, Effect, EffectKind };
 import diesel.value { Value };
 
 // Helpers.
@@ -339,7 +339,7 @@ fun an_effect_prints_by_name() {
     let p = Program {
         constants: [],
         functions: [main],
-        effects: [Effect { name: "approve", params: 1 }],
+        effects: [Effect { name: "approve", params: 1, kind: EffectKind.Change, identity: [] }],
         entry: 0,
         names: ["main"],
     };

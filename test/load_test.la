@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect };
+import diesel.program { Program, Function, Effect, EffectKind };
 import diesel.instr { Instr, DecodeError };
 import diesel.load { LoadError, Problem };
 
@@ -245,12 +245,20 @@ fun with_effects(effects: Effect[], functions: Function[]): Program = Program {
     ..with_functions(functions),
 };
 
-fun approve(): Effect = Effect { name: "approve", params: 1 };
+fun approve(): Effect = Effect {
+    name: "approve",
+    params: 1,
+    kind: EffectKind.Change,
+    identity: [],
+};
 
 @test
 fun a_program_with_effects_loads_and_keeps_them() {
     let main = function(0, 2, [Instr.Effect(0, 0), Instr.RetNil]);
-    let p = with_effects([approve(), Effect { name: "now", params: 0 }], [main]);
+    let p = with_effects(
+        [approve(), Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] }],
+        [main],
+    );
     assert_eq(load.load(p).unwrap().effects(), p.effects);
 }
 
@@ -262,7 +270,7 @@ fun an_effect_that_doesnt_exist_is_refused() {
 
 @test
 fun effect_arguments_past_the_window_are_refused() {
-    let three = Effect { name: "quote", params: 3 };
+    let three = Effect { name: "quote", params: 3, kind: EffectKind.Change, identity: [] };
     let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
     assert_eq(error_of(p), LoadError {
         function: 0,
@@ -273,9 +281,10 @@ fun effect_arguments_past_the_window_are_refused() {
 
 @test
 fun an_effect_with_no_name_is_refused() {
-    let p = with_effects([approve(), Effect { name: "", params: 0 }], [
-        function(0, 1, [Instr.RetNil]),
-    ]);
+    let p = with_effects(
+        [approve(), Effect { name: "", params: 0, kind: EffectKind.Change, identity: [] }],
+        [function(0, 1, [Instr.RetNil])],
+    );
     let e = error_of(p);
     assert_eq(e, LoadError { function: -1, at: None, problem: Problem.EffectUnnamed(1) });
     assert_eq("{e}", "effect e1 has no name");
@@ -295,6 +304,70 @@ fun two_effects_with_one_name_are_refused() {
 
 @test
 fun effects_are_checked_before_the_entry() {
-    let p = Program { entry: 9, ..with_effects([Effect { name: "", params: 0 }], []) };
+    let p = Program {
+        entry: 9,
+        ..with_effects([Effect { name: "", params: 0, kind: EffectKind.Change, identity: [] }], []),
+    };
     assert_eq(error_of(p).problem, Problem.EffectUnnamed(0));
+}
+
+// Effect declarations: kinds and identity.
+
+/** An effect of a kind, with an identity. */
+fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effect = Effect {
+    name: name,
+    params: params,
+    kind: kind,
+    identity: identity,
+};
+
+/** The problem loading a program with these effects and an empty entry gives. */
+fun effect_problem(effects: Effect[]): LoadError = error_of(
+    with_effects(effects, [function(0, 1, [Instr.RetNil])]),
+);
+
+@test
+fun all_four_kinds_load() {
+    let p = with_effects(
+        [
+            declared("quote", 1, EffectKind.Read, []),
+            declared("status", 2, EffectKind.Set, [0]),
+            declared("refund", 2, EffectKind.Change, [0]),
+            declared("email", 2, EffectKind.Irreversible, [1, 0]),
+        ],
+        [function(0, 1, [Instr.RetNil])],
+    );
+    assert(load.load(p).is_ok());
+}
+
+@test
+fun an_effect_name_the_text_cant_write_is_refused() {
+    let e = effect_problem([declared("payments.refund", 1, EffectKind.Change, [])]);
+    assert_eq(e, LoadError {
+        function: -1,
+        at: None,
+        problem: Problem.BadEffectName("payments.refund"),
+    });
+    assert_eq("{e}", "\"payments.refund\" can't be an effect's name: it must be writable as text");
+}
+
+@test
+fun an_identity_past_the_parameters_is_refused() {
+    let e = effect_problem([declared("refund", 2, EffectKind.Change, [2])]);
+    assert_eq(e.problem, Problem.IdentityOutside("refund", 2));
+    assert_eq("{e}", "effect refund takes no argument 2 for its identity");
+}
+
+@test
+fun an_identity_position_named_twice_is_refused() {
+    let e = effect_problem([declared("email", 2, EffectKind.Irreversible, [0, 1, 0])]);
+    assert_eq(e.problem, Problem.IdentityTwice("email", 0));
+    assert_eq("{e}", "effect email names argument 0 twice in its identity");
+}
+
+@test
+fun a_read_with_an_identity_is_refused() {
+    let e = effect_problem([declared("quote", 1, EffectKind.Read, [0])]);
+    assert_eq(e.problem, Problem.ReadWithIdentity("quote"));
+    assert_eq("{e}", "effect quote is a read, which needs no identity");
 }

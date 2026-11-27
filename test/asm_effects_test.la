@@ -3,7 +3,7 @@ import diesel.disassembler;
 import diesel.load;
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
-import diesel.program { Program, Effect };
+import diesel.program { Program, Effect, EffectKind };
 import diesel.value { Value };
 import diesel.vm { Vm, Stop, Request };
 
@@ -25,7 +25,7 @@ fun at(line: i64, column: i64, problem: AsmProblem): AsmError = AsmError {
 };
 
 fun approve_source(): string[] = [
-    ".effect approve 1",
+    ".effect approve 1 change",
     "",
     ".function main 0 1",
     "    LOADK    r0, 500",
@@ -39,16 +39,16 @@ fun approve_source(): string[] = [
 @test
 fun effect_lines_build_the_effects_section_in_order() {
     let p = assembled([
-        ".effect approve 1",
-        ".effect now 0",
+        ".effect approve 1 change",
+        ".effect now 0 change",
         ".function main 0 1",
         "    EFFECT r0, now",
         "    EFFECT r0, approve",
         "    RETNIL",
     ]);
     assert_eq(p.effects, [
-        Effect { name: "approve", params: 1 },
-        Effect { name: "now", params: 0 },
+        Effect { name: "approve", params: 1, kind: EffectKind.Change, identity: [] },
+        Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] },
     ]);
     let code = p.functions[0].code;
     assert_eq(instr.decode(code[0]), Ok(Instr.Effect(0, 1)));
@@ -61,7 +61,7 @@ fun an_effect_can_be_used_before_its_line() {
         ".function main 0 1",
         "    EFFECT r0, later",
         "    RETNIL",
-        ".effect later 1",
+        ".effect later 1 change",
     ]);
     assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Effect(0, 0)));
 }
@@ -71,7 +71,7 @@ fun an_effect_line_inside_a_function_doesnt_end_it() {
     let p = assembled([
         ".function main 0 1",
         "    LOADK r0, 1",
-        ".effect show 1",
+        ".effect show 1 change",
         "    EFFECT r0, show",
         "    RETNIL",
     ]);
@@ -82,7 +82,7 @@ fun an_effect_line_inside_a_function_doesnt_end_it() {
 @test
 fun an_effect_and_a_function_may_share_a_name() {
     let p = assembled([
-        ".effect work 0",
+        ".effect work 0 change",
         ".function main 0 1",
         "    CALL r0, work",
         "    EFFECT r0, work",
@@ -99,19 +99,23 @@ fun an_effect_and_a_function_may_share_a_name() {
 @test
 fun a_bad_effect_line_is_refused() {
     assert_eq(error_of([".effect approve"]), at(1, 1, AsmProblem.BadEffectLine));
-    assert_eq(error_of([".effect 3 1"]), at(1, 1, AsmProblem.BadEffectLine));
-    assert_eq(error_of([".effect approve -1"]), at(1, 1, AsmProblem.BadEffectLine));
-    assert_eq("{AsmProblem.BadEffectLine}", "a .effect line needs a name and a parameter count");
+    assert_eq(error_of([".effect approve 1"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq(error_of([".effect 3 1 change"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq(error_of([".effect approve -1 change"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq(
+        "{AsmProblem.BadEffectLine}",
+        "a .effect line needs a name, a parameter count and a kind, and positions after identity",
+    );
 }
 
 @test
 fun an_effect_name_shaped_like_a_register_is_refused() {
-    assert_eq(error_of([".effect r1 0"]), at(1, 9, AsmProblem.BadName("r1")));
+    assert_eq(error_of([".effect r1 0 change"]), at(1, 9, AsmProblem.BadName("r1")));
 }
 
 @test
 fun two_effects_with_one_name_are_refused() {
-    let e = error_of([".effect approve 1", ".effect approve 2"]);
+    let e = error_of([".effect approve 1 change", ".effect approve 2 change"]);
     assert_eq(e, at(2, 9, AsmProblem.DuplicateEffect("approve")));
     assert_eq("{e.problem}", "there is already an effect called approve");
 }
@@ -125,9 +129,19 @@ fun an_effect_never_declared_is_refused() {
 
 @test
 fun effect_needs_a_register_and_a_name() {
-    let e = error_of([".effect now 0", ".function main 0 1", "    EFFECT r0, 5", "    RETNIL"]);
+    let e = error_of([
+        ".effect now 0 change",
+        ".function main 0 1",
+        "    EFFECT r0, 5",
+        "    RETNIL",
+    ]);
     assert_eq(e.problem, AsmProblem.Expected("an effect's name", "the number 5"));
-    let e2 = error_of([".effect now 0", ".function main 0 1", "    EFFECT r0", "    RETNIL"]);
+    let e2 = error_of([
+        ".effect now 0 change",
+        ".function main 0 1",
+        "    EFFECT r0",
+        "    RETNIL",
+    ]);
     assert_eq(e2.problem, AsmProblem.OperandCount("EFFECT", 2, 1));
 }
 
@@ -146,7 +160,15 @@ fun the_approve_program_runs_and_yields() {
     let mut machine = Vm.new(load.load(assembled(approve_source())).unwrap());
     assert_eq(
         machine.run(),
-        Ok(Stop.Yield(Request { effect: 0, name: "approve", args: [Value.Int(500)] })),
+        Ok(
+            Stop.Yield(Request {
+                effect: 0,
+                name: "approve",
+                kind: EffectKind.Change,
+                args: [Value.Int(500)],
+                identity: [],
+            }),
+        ),
     );
     assert_eq(machine.resume(Value.Bool(true)), Ok(Stop.Done(Value.Nil)));
     assert_eq(machine.output(), ["true"]);
@@ -164,7 +186,7 @@ fun a_program_with_effects_prints_back_as_its_own_text() {
 fun effects_print_after_the_entry_line() {
     let p = assembled([
         ".entry start",
-        ".effect now 0",
+        ".effect now 0 change",
         ".function start 0 1",
         "    EFFECT r0, now",
         "    RET r0",
@@ -173,11 +195,81 @@ fun effects_print_after_the_entry_line() {
     assert_eq(text.lines(), [
         ".entry start",
         "",
-        ".effect now 0",
+        ".effect now 0 change",
         "",
         ".function start 0 1",
         "    EFFECT   r0, now",
         "    RET      r0",
     ]);
     assert_eq(assembler.assemble(text), Ok(p));
+}
+
+// Kinds and identity.
+
+fun objective_source(): string[] = [
+    ".effect quote 1 read",
+    ".effect status 2 set",
+    ".effect refund 2 change identity 0",
+    ".effect email 2 irreversible identity 0 1",
+    "",
+    ".function main 0 2",
+    "    LOADK    r0, 8812",
+    "    LOADK    r1, 40",
+    "    EFFECT   r0, refund",
+    "    RETNIL",
+];
+
+@test
+fun each_kind_and_identity_reads() {
+    let p = assembled(objective_source());
+    assert_eq(p.effects, [
+        Effect { name: "quote", params: 1, kind: EffectKind.Read, identity: [] },
+        Effect { name: "status", params: 2, kind: EffectKind.Set, identity: [] },
+        Effect { name: "refund", params: 2, kind: EffectKind.Change, identity: [0] },
+        Effect { name: "email", params: 2, kind: EffectKind.Irreversible, identity: [0, 1] },
+    ]);
+}
+
+@test
+fun the_objective_program_yields_its_kind_and_identity() {
+    let mut machine = Vm.new(load.load(assembled(objective_source())).unwrap());
+    assert_eq(
+        machine.run(),
+        Ok(
+            Stop.Yield(Request {
+                effect: 2,
+                name: "refund",
+                kind: EffectKind.Change,
+                args: [Value.Int(8812), Value.Int(40)],
+                identity: [Value.Int(8812)],
+            }),
+        ),
+    );
+}
+
+@test
+fun kinds_and_identities_print_back() {
+    let p = assembled(objective_source());
+    let text = disassembler.disassemble(p).unwrap();
+    assert_eq(text, objective_source().join("\n") + "\n");
+    assert_eq(assembler.assemble(text), Ok(p));
+}
+
+@test
+fun a_kind_that_isnt_one_is_refused() {
+    let e = error_of([".effect refund 2 undo"]);
+    assert_eq(e, at(1, 18, AsmProblem.UnknownKind("undo")));
+    assert_eq("{e.problem}", "undo is not a kind of effect: use read, set, change or irreversible");
+}
+
+@test
+fun identity_needs_positions() {
+    assert_eq(error_of([".effect refund 2 change identity"]), at(1, 1, AsmProblem.BadEffectLine));
+    let e = error_of([".effect refund 2 change identity r0"]);
+    assert_eq(e.problem, AsmProblem.Expected("an argument's position", "the name \"r0\""));
+    let e2 = error_of([".effect refund 2 change by 0"]);
+    assert_eq(
+        e2.problem,
+        AsmProblem.Expected("identity, or the end of the line", "the name \"by\""),
+    );
 }

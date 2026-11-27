@@ -16,8 +16,8 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **Effects:** how effects are declared beyond a name and a parameter count, how a host says an
-  effect failed or its outcome is unknown, and whether `PRINT` becomes an effect.
+- **Effects:** declarations beyond kind and identity, how a host says an effect failed or its
+  outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
 ---
@@ -566,5 +566,35 @@ An effect belongs to the program, not to a function, so where its line goes does
 printing them together makes the text read the same way every time. Every effect has a name
 (decision 17), so a number form would only be a second way to say the same thing.
 
-**Rules out, for now:** effect names the text can't write. `load` accepts any non-empty name, so a
-program built in code with such a name prints as text that doesn't assemble.
+**Rules out:** effect names the text can't write; decision 19 makes `load` refuse them.
+
+### 19. Every effect declares its kind, and may declare its identity
+
+**Decision:** An effect has one of four kinds:
+
+| Kind | Means | What a host may do |
+| --- | --- | --- |
+| `read` | changes nothing outside | repeat it freely |
+| `set` | writes a value | repeat it with its key; a fix repairs it by writing again |
+| `change` | changes by an amount, or creates something | repeat it only with its key; only a compensation repairs it |
+| `irreversible` | can't be recognised as a repeat | never repeat it |
+
+and an identity: the positions of the arguments whose values make one use of it the same as
+another, in order, or none. A `read` has no identity. In text: `.effect NAME PARAMS KIND`, then
+optionally `identity` and the positions. The kind is required.
+
+`load` checks that identity positions are arguments the effect takes, each named once, and that an
+effect's name follows the same rule as a function's, so every program it accepts prints back as
+text. The request a program yields carries the kind and the identity's values.
+
+**Why:** The durability study found the rules agents break are about what an effect is: whether
+it can be repeated, what counts as the same effect, how a mistake is repaired. Declaring them is
+the first step to enforcing them, and making them required means a program can't stay silent.
+`set` and `change` are split because the split decides how a bug is repaired. Identity as argument
+positions is the smallest form that says "one refund per order", with no expressions in a
+declaration. The request carries both so a host can key and journal an effect from the request
+alone.
+
+**Rules out, for now:** enforcing anything while running, which is the journal's job; identities
+made from anything but whole arguments; and the other declarations the study lists (undo, what to
+do in doubt, reply mapping, freshness, authority, key lifetime), each added when something uses it.

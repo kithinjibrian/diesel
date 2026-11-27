@@ -103,7 +103,7 @@ fun approve_dasm(): string[] = [
     "; Asks a manager to approve a refund of 500, and prints the answer.",
     "; The runner performs no effects, so it stops at EFFECT and says so.",
     "",
-    ".effect approve 1",
+    ".effect approve 1 change",
     "",
     ".function main 0 1",
     "    LOADK   r0, 500",

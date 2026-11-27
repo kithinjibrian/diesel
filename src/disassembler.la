@@ -34,7 +34,12 @@ public fun disassemble(p: Program): Result<string, LoadError> {
     let effects = loaded.effects();
     // Effects belong to the program, so they print together, before any function.
     for e of effects {
-        text = text + ".effect {e.name} {e.params}\n";
+        let identity = if e.identity.len == 0 {
+            ""
+        } else {
+            " identity " + e.identity.map(fun(p) = "{p}").join(" ")
+        };
+        text = text + ".effect {e.name} {e.params} {e.kind}{identity}\n";
     }
     if effects.len > 0 {
         text = text + "\n";

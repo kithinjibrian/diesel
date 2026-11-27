@@ -8,7 +8,8 @@
  */
 
 import value { Value };
-import program { Program, Function, Effect };
+import program { Program, Function, Effect, EffectKind };
+import asm_names { is_name };
 import instr { Instr, DecodeError };
 
 /** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
@@ -92,6 +93,14 @@ public enum Problem {
     EffectUnnamed(i64),
     /** Two effects share a name; holds it. */
     EffectNamedTwice(string),
+    /** An effect's name can't be written as text; holds it. */
+    BadEffectName(string),
+    /** An identity position past the effect's parameters; holds the effect's name and the position. */
+    IdentityOutside(string, u16),
+    /** An identity position named twice; holds the effect's name and the position. */
+    IdentityTwice(string, u16),
+    /** A `read` effect with an identity, which a read never needs; holds its name. */
+    ReadWithIdentity(string),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -111,6 +120,10 @@ impl Display for Problem {
         .NoEffect(e) => "effect e{e} doesn't exist",
         .EffectUnnamed(e) => "effect e{e} has no name",
         .EffectNamedTwice(name) => "two effects are named \"{name}\"",
+        .BadEffectName(name) => "\"{name}\" can't be an effect's name: it must be writable as text",
+        .IdentityOutside(name, p) => "effect {name} takes no argument {p} for its identity",
+        .IdentityTwice(name, p) => "effect {name} names argument {p} twice in its identity",
+        .ReadWithIdentity(name) => "effect {name} is a read, which needs no identity",
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -159,16 +172,41 @@ public fun load(p: Program): Result<Loaded, LoadError> {
     Ok(Loaded { constants: p.constants, functions: functions, effects: p.effects, entry: p.entry })
 }
 
-/** Checks that every effect has a name, and no two share one: a host knows effects by name. */
+/**
+ * Checks every effect's declaration: a name, unique and writable as text,
+ * since a host knows effects by name; and an identity made of arguments
+ * the effect takes, each once.
+ */
 private fun check_effects(effects: Effect[]): Result<(), Problem> {
     let mut seen: Set<string> = Set {};
     for n in 0..effects.len {
-        let name = effects[n].name;
-        if name == "" {
+        let e = effects[n];
+        if e.name == "" {
             return Err(Problem.EffectUnnamed(n));
         }
-        if !seen.insert(name) {
-            return Err(Problem.EffectNamedTwice(name));
+        if !is_name(e.name) {
+            return Err(Problem.BadEffectName(e.name));
+        }
+        if !seen.insert(e.name) {
+            return Err(Problem.EffectNamedTwice(e.name));
+        }
+        check_identity(e)?;
+    }
+    Ok(())
+}
+
+/** Checks that an effect's identity names arguments it takes, each once, and that a read has none. */
+private fun check_identity(e: Effect): Result<(), Problem> {
+    if e.kind == EffectKind.Read && e.identity.len > 0 {
+        return Err(Problem.ReadWithIdentity(e.name));
+    }
+    let mut named: Set<u16> = Set {};
+    for p of e.identity {
+        if p >= e.params {
+            return Err(Problem.IdentityOutside(e.name, p));
+        }
+        if !named.insert(p) {
+            return Err(Problem.IdentityTwice(e.name, p));
         }
     }
     Ok(())

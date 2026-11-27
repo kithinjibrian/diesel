@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect };
+import diesel.program { Program, Function, Effect, EffectKind };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm, RunError, Fault, Stop, Request };
@@ -26,11 +26,22 @@ fun loaded(constants: Value[], effects: Effect[], functions: Function[]): Loaded
 
 fun int(n: i64): Value = Value.Int(n);
 
-fun approve(): Effect = Effect { name: "approve", params: 1 };
+fun approve(): Effect = Effect {
+    name: "approve",
+    params: 1,
+    kind: EffectKind.Change,
+    identity: [],
+};
 
-/** A request for effect `e`, named `name`, with these arguments. */
+/** A request for effect `e`, a `change` with no identity, named `name`, with these arguments. */
 fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
-    Stop.Yield(Request { effect: e, name: name, args: args }),
+    Stop.Yield(Request {
+        effect: e,
+        name: name,
+        kind: EffectKind.Change,
+        args: args,
+        identity: [],
+    }),
 );
 
 /** The objective's program: asks for approval of 500, and prints the answer if it's true. */
@@ -67,8 +78,8 @@ fun the_answer_decides_what_runs_next() {
 
 @test
 fun arguments_arrive_in_order_whatever_their_number() {
-    let now = Effect { name: "now", params: 0 };
-    let quote = Effect { name: "quote", params: 3 };
+    let now = Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] };
+    let quote = Effect { name: "quote", params: 3, kind: EffectKind.Change, identity: [] };
     let main = function(0, 4, [
         Instr.Effect(0, 0),
         Instr.LoadK(1, 0),
@@ -192,9 +203,9 @@ fun host(machine: Vm, answers: Map<string, Value>): (Result<Value, RunError>, st
 @test
 fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
     // r0 = price(); r1 = stock(); r2 = r0 * r1; r2 = record(r2); return r2
-    let price = Effect { name: "price", params: 0 };
-    let stock = Effect { name: "stock", params: 0 };
-    let record = Effect { name: "record", params: 1 };
+    let price = Effect { name: "price", params: 0, kind: EffectKind.Change, identity: [] };
+    let stock = Effect { name: "stock", params: 0, kind: EffectKind.Change, identity: [] };
+    let record = Effect { name: "record", params: 1, kind: EffectKind.Change, identity: [] };
     let main = function(0, 3, [
         Instr.Effect(0, 0),
         Instr.Effect(1, 1),
@@ -205,4 +216,36 @@ fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
     let machine = Vm.new(loaded([], [price, stock, record], [main]));
     let answers = Map { "price": int(4), "stock": int(25), "record": Value.Bool(true) };
     assert_eq(host(machine, answers), (Ok(Value.Bool(true)), ["price", "stock", "record"]));
+}
+
+// What a request says about its effect.
+
+@test
+fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
+    let email = Effect {
+        name: "email",
+        params: 3,
+        kind: EffectKind.Irreversible,
+        identity: [2, 0],
+    };
+    let main = function(0, 3, [
+        Instr.LoadK(0, 0),
+        Instr.LoadK(1, 1),
+        Instr.LoadK(2, 2),
+        Instr.Effect(0, 0),
+        Instr.RetNil,
+    ]);
+    let mut machine = Vm.new(loaded([int(7), int(8), int(9)], [email], [main]));
+    assert_eq(
+        machine.run(),
+        Ok(
+            Stop.Yield(Request {
+                effect: 0,
+                name: "email",
+                kind: EffectKind.Irreversible,
+                args: [int(7), int(8), int(9)],
+                identity: [int(9), int(7)],
+            }),
+        ),
+    );
 }

@@ -98,7 +98,7 @@ fun each_failure_reads_as_its_error() {
 @test
 fun a_program_that_asks_for_an_effect_is_unanswered() {
     let outcome = run([
-        ".effect approve 1",
+        ".effect approve 1 change",
         ".function main 0 1",
         "    LOADK r0, 500",
         "    PRINT r0",
