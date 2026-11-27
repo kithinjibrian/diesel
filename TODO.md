@@ -2,13 +2,19 @@
 
 What's next, in order. Each becomes a PRP when it's started.
 
-The thin slice that proves diesel's purpose (decision 15) is done: effects yield, are declared,
-journaled and replayed, runs are saved and moved, and a simulator checks it all under failure.
+The thin slice that proves diesel's purpose (decision 15) is done. Next is the core: the rest of
+what makes the durability guarantees complete, each tested in the simulator as it lands.
 
-Next, to be decided together:
+1. **Replies:** an effect's reply is done, not done or unknown; a refusal reaches the program as a
+   value; an unknown reply is never taken as not done; each irreversible effect declares what
+   happens when it is in doubt.
+2. **Time:** the clock as an effect; durable timers and timeouts on waits; key lifetimes, so a
+   retry past the other side's memory isn't sent; freshness checked by the runtime when it
+   records an intent.
+3. **One run, one host:** leases and fencing, so two hosts can't answer the same run; the
+   simulator races two hosts.
+4. **Repairing runs that diverge:** compensating effects for what a run already did, rehearsed
+   and approved; the example host falls back to replay for a run file it can't read.
 
-- **A front end** for a language that targets diesel, so programs aren't written in assembly.
-- **Records** as values, so programs can describe an order or an email in one value.
-- **Replies mapped to done, not done or unknown,** key lifetimes and a doubt policy per effect.
-- **The example host falls back to replay** for a run file it can't read, as the simulator does.
-- **Leases,** so two hosts can't answer the same run at once.
+After the core: **records** as values, then **a front end** for a language that targets diesel,
+and the experiment the research asked for: does it help agents write correct durable code?
