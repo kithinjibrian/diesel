@@ -11,6 +11,7 @@ import asm_error { AsmError, AsmProblem };
 import asm_lexer { Token };
 import asm_names;
 import asm_reader { Reading, Draft, Pending, Callee, Target };
+import asm_operands;
 import instr { Instr };
 import program { Program, Function };
 
@@ -39,8 +40,7 @@ public fun assemble(text: string): Result<Program, AsmError> {
     Ok(Program {
         constants: reading.constants,
         functions: functions,
-        // Assembly text can't declare effects yet.
-        effects: [],
+        effects: reading.effects,
         entry: entry,
         names: reading.drafts.map(fun(d) = d.name),
     })
@@ -74,6 +74,18 @@ fun resolve(
 ): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
+    .Effect(a, name, token) => match reading.effect_numbers.get(name) {
+        .Some(e) => match e.try_into<u16>() {
+            .Some(number) => Ok(Instr.Effect(a, number)),
+            .None => Err(
+                asm_operands.fail(
+                    token,
+                    AsmProblem.Expected("an effect among the first 65536", name),
+                ),
+            ),
+        },
+        .None => Err(asm_operands.fail(token, AsmProblem.UnknownEffect(name))),
+    },
     .Jump(t) => {
         let distance = distance(d, n, at, t)?;
         if distance < JMP_MIN || distance > JMP_MAX {
@@ -99,7 +111,7 @@ fun distance(d: Draft, n: i64, at: i64, t: Target): Result<i64, AsmError> = matc
     .Distance(n, _) => Ok(n),
     .Label(name, token) => match d.labels.get(name) {
         .Some(position) => Ok(position - (at + 1)),
-        .None => Err(asm_reader.fail(token, AsmProblem.UnknownLabel(name, shown(d, n)))),
+        .None => Err(asm_operands.fail(token, AsmProblem.UnknownLabel(name, shown(d, n)))),
     },
 };
 
@@ -118,10 +130,10 @@ fun numbered_function(
     .Some(n) => match n.try_into<u16>() {
         .Some(number) => Ok(number),
         .None => Err(
-            asm_reader.fail(token, AsmProblem.Expected("a function among the first 65536", name)),
+            asm_operands.fail(token, AsmProblem.Expected("a function among the first 65536", name)),
         ),
     },
-    .None => Err(asm_reader.fail(token, AsmProblem.UnknownFunction(name))),
+    .None => Err(asm_operands.fail(token, AsmProblem.UnknownFunction(name))),
 };
 
 /** Returns the entry's number: the function `.entry` names, or else the one called `main`. */
@@ -138,12 +150,15 @@ fun entry_of(reading: Reading): Result<u16, AsmError> = match reading.entry {
 
 /** Returns an error at the token of a jump's target. */
 fun at_target(t: Target, problem: AsmProblem): AsmError = match t {
-    .Distance(_, token) => asm_reader.fail(token, problem),
-    .Label(_, token) => asm_reader.fail(token, problem),
+    .Distance(_, token) => asm_operands.fail(token, problem),
+    .Label(_, token) => asm_operands.fail(token, problem),
 };
 
 /** Returns an error at the end of the text, for problems with the text as a whole. */
-fun at_end(reading: Reading, problem: AsmProblem): AsmError = asm_reader.fail(reading.end, problem);
+fun at_end(reading: Reading, problem: AsmProblem): AsmError = asm_operands.fail(
+    reading.end,
+    problem,
+);
 
 /** Returns function `n`'s number for `.entry fN`, or `UnknownFunction` when there is no function `n`. */
 fun numbered_position(
@@ -160,7 +175,7 @@ fun numbered_position(
             .None => {}
         }
     }
-    Err(asm_reader.fail(token, AsmProblem.UnknownFunction(written)))
+    Err(asm_operands.fail(token, AsmProblem.UnknownFunction(written)))
 }
 
 /** Returns how errors name function `n`: its name, or `fN` when it has none. */

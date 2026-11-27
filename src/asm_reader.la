@@ -1,6 +1,6 @@
 /**
  * The assembler's first pass: reads assembly tokens line by line into
- * functions, labels and instructions, finishing every instruction that
+ * effects, functions, labels and instructions, finishing every instruction that
  * needs nothing from later lines.
  *
  * Doesn't resolve the names of functions and labels, which may be
@@ -10,7 +10,19 @@
 import asm_error { AsmError, AsmProblem };
 import asm_names { numbered, function_number, is_name };
 import asm_lexer { Token, Kind };
+import asm_operands {
+    count_at,
+    operands,
+    count,
+    reg,
+    boolean,
+    check_name,
+    name_at,
+    expect_end,
+    fail,
+};
 import instr { Instr };
+import program { Effect };
 import value { Value };
 
 /** The most different `LOADK` values a program can have: a constant's number is 16 bits. */
@@ -40,6 +52,8 @@ enum Pending {
     Jump(Target),
     /** A `JMPF`: the register tested, and the target. */
     JumpIfFalse(u8, Target),
+    /** An `EFFECT`: the register, and the effect's name, which may be declared later, with its token. */
+    Effect(u8, string, Token),
 }
 
 /** The function a `CALL` names. */
@@ -64,6 +78,10 @@ struct Reading {
     drafts: Draft[],
     /** Each function's name, and its number. */
     numbers: Map<string, i64>,
+    /** The effects, in the order their `.effect` lines come. */
+    effects: Effect[],
+    /** Each effect's name, and its number. */
+    effect_numbers: Map<string, i64>,
     /** The constants section, built from `LOADK` values in the order first used. */
     constants: Value[],
     /** Each constant's number, so a value used again is found without searching. */
@@ -85,6 +103,8 @@ fun first_pass(tokens: Token[]): Result<Reading, AsmError> {
     let mut reading = Reading {
         drafts: [],
         numbers: Map {},
+        effects: [],
+        effect_numbers: Map {},
         constants: [],
         numbered: Map {},
         entry: None,
@@ -113,6 +133,7 @@ fun read_statement(
     let first = tokens[start];
     match first.kind {
         .Directive(name) if name == "function" => read_function(mut reading, tokens, start, end),
+        .Directive(name) if name == "effect" => read_effect(mut reading, tokens, start, end),
         .Directive(name) if name == "entry" => {
             let name = name_at(tokens, start + 1, end, "a function's name")?;
             expect_end(tokens, start + 2, end)?;
@@ -145,6 +166,37 @@ fun read_statement(
             ),
         ),
     }
+}
+
+/**
+ * Reads a `.effect NAME PARAMS` line, adding an effect. It belongs to the
+ * program, so it doesn't end the function being read.
+ */
+fun read_effect(mut reading: Reading, tokens: Token[], start: i64, end: i64): Result<(), AsmError> {
+    let line = tokens[start];
+    if end - start != 3 {
+        return Err(fail(line, AsmProblem.BadEffectLine));
+    }
+    let token = tokens[start + 1];
+    let name = match token.kind {
+        .Name(name) => name,
+        _ => {
+            return Err(fail(line, AsmProblem.BadEffectLine));
+        }
+    };
+    let params = match count_at(tokens[start + 2], line) {
+        .Ok(n) => n,
+        .Err(_) => {
+            return Err(fail(line, AsmProblem.BadEffectLine));
+        }
+    };
+    check_name(name, token)?;
+    if reading.effect_numbers.has(name) {
+        return Err(fail(token, AsmProblem.DuplicateEffect(name)));
+    }
+    reading.effect_numbers[name] = reading.effects.len;
+    reading.effects.push(Effect { name: name, params: params });
+    Ok(())
 }
 
 /** Reads a `.function NAME PARAMS REGISTERS` line, starting a new function. */
@@ -190,46 +242,6 @@ fun read_function(
         labels: Map {},
     });
     Ok(())
-}
-
-/** Returns a `.function` line's count, written without a sign; anything else is `BadFunctionLine`. */
-fun count_at(t: Token, line: Token): Result<u16, AsmError> = match t.kind {
-    .Int(n, false) => match n.try_into<u16>() {
-        .Some(count) => Ok(count),
-        .None => Err(fail(line, AsmProblem.BadFunctionLine)),
-    },
-    _ => Err(fail(line, AsmProblem.BadFunctionLine)),
-};
-
-/**
- * Returns the operand tokens of an instruction, from `start` up to `end`:
- * single tokens separated by commas.
- */
-fun operands(tokens: Token[], start: i64, end: i64): Result<Token[], AsmError> {
-    let mut found: Token[] = [];
-    let mut at = start;
-    while at < end {
-        let t = tokens[at];
-        match t.kind {
-            .Name(_) | .Int(_, _) => found.push(t),
-            _ => {
-                return Err(fail(t, AsmProblem.Expected("an operand", "{t.kind}")));
-            }
-        }
-        at += 1;
-        if at < end {
-            if tokens[at].kind != Kind.Comma {
-                return Err(fail(tokens[at], AsmProblem.Expected("a comma", "{tokens[at].kind}")));
-            }
-            at += 1;
-            if at == end {
-                return Err(
-                    fail(tokens[end], AsmProblem.Expected("an operand", "{tokens[end].kind}")),
-                );
-            }
-        }
-    }
-    Ok(found)
 }
 
 /** Reads an instruction: its mnemonic, and its operands' tokens. */
@@ -323,43 +335,17 @@ fun read_instruction(
             count(mnemonic, at, o, 0)?;
             ready(Instr.RetNil)
         }
+        "EFFECT" => {
+            count(mnemonic, at, o, 2)?;
+            let a = reg(o[0])?;
+            match o[1].kind {
+                .Name(name) if is_name(name) => Ok(Pending.Effect(a, name, o[1])),
+                _ => Err(fail(o[1], AsmProblem.Expected("an effect's name", "{o[1].kind}"))),
+            }
+        }
         _ => Err(fail(at, AsmProblem.UnknownMnemonic(mnemonic))),
     }
 }
-
-/** Returns `OperandCount` unless an instruction has exactly `wanted` operands. */
-fun count(mnemonic: string, at: Token, operands: Token[], wanted: i64): Result<(), AsmError> {
-    if operands.len != wanted {
-        return Err(fail(at, AsmProblem.OperandCount(mnemonic, wanted, operands.len)));
-    }
-    Ok(())
-}
-
-/** Returns a register operand, `r0` to `r255`. */
-fun reg(t: Token): Result<u8, AsmError> {
-    match t.kind {
-        .Name(word) if word.starts_with("r") => {
-            match numbered(word) {
-                .Some(n) => match n.try_into<u8>() {
-                    .Some(r) => {
-                        return Ok(r);
-                    }
-                    .None => {}
-                },
-                .None => {}
-            }
-        }
-        _ => {}
-    }
-    Err(fail(t, AsmProblem.Expected("a register, r0 to r255", "{t.kind}")))
-}
-
-/** Returns a `LOADBOOL` operand: `true` or `false`. */
-fun boolean(t: Token): Result<bool, AsmError> = match t.kind {
-    .Name(word) if word == "true" => Ok(true),
-    .Name(word) if word == "false" => Ok(false),
-    _ => Err(fail(t, AsmProblem.Expected("true or false", "{t.kind}"))),
-};
 
 /**
  * Returns the number of a `LOADK` value in the constants section, adding
@@ -419,38 +405,6 @@ fun callee(t: Token): Result<Callee, AsmError> {
     Err(fail(t, AsmProblem.Expected("a function, by name or as f0 to f65535", "{t.kind}")))
 }
 
-/** Returns `BadName` unless a word may name a function or label. */
-fun check_name(word: string, t: Token): Result<(), AsmError> {
-    if !is_name(word) {
-        return Err(fail(t, AsmProblem.BadName(word)));
-    }
-    Ok(())
-}
-
-/** Returns the name at `at`, which must come before `end`; anything else is `Expected(what)`. */
-fun name_at(tokens: Token[], at: i64, end: i64, what: string): Result<string, AsmError> {
-    if at < end {
-        match tokens[at].kind {
-            .Name(name) => {
-                return Ok(name);
-            }
-            _ => {}
-        }
-    }
-    let t = tokens[if at < end { at } else { end }];
-    Err(fail(t, AsmProblem.Expected(what, "{t.kind}")))
-}
-
-/** Returns `Expected("the end of the line")` unless nothing comes between `at` and `end`. */
-fun expect_end(tokens: Token[], at: i64, end: i64): Result<(), AsmError> {
-    if at < end {
-        return Err(
-            fail(tokens[at], AsmProblem.Expected("the end of the line", "{tokens[at].kind}")),
-        );
-    }
-    Ok(())
-}
-
 /** Returns the position of the function being read, or `OutsideFunction` before the first. */
 fun current(reading: Reading, at: Token): Result<i64, AsmError> {
     if reading.drafts.len == 0 {
@@ -458,10 +412,3 @@ fun current(reading: Reading, at: Token): Result<i64, AsmError> {
     }
     Ok(reading.drafts.len - 1)
 }
-
-/** Returns an error at a token's position. */
-fun fail(t: Token, problem: AsmProblem): AsmError = AsmError {
-    line: t.line,
-    column: t.column,
-    problem: problem,
-};

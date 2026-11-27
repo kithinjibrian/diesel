@@ -334,7 +334,7 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
 // Effects.
 
 @test
-fun an_effect_prints_by_number() {
+fun an_effect_prints_by_name() {
     let main = function(0, 2, [Instr.Effect(1, 0), Instr.RetNil]);
     let p = Program {
         constants: [],
@@ -343,5 +343,6 @@ fun an_effect_prints_by_number() {
         entry: 0,
         names: ["main"],
     };
-    assert(lines_of(p).iter().any(fun(l) = l == "    EFFECT   r1, e0"));
+    assert(lines_of(p).iter().any(fun(l) = l == "    EFFECT   r1, approve"));
+    assert(round_trips(p));
 }

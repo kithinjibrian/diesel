@@ -1,0 +1,183 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.load;
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.instr { Instr };
+import diesel.program { Program, Effect };
+import diesel.value { Value };
+import diesel.vm { Vm, Stop, Request };
+
+// Effects in assembly text: `.effect` lines and the `EFFECT` instruction,
+// read by the assembler and printed by the disassembler.
+
+fun assembled(lines: string[]): Program = assembler.assemble(lines.join("\n")).unwrap();
+
+/** Returns the error assembling the lines gives; the test fails if they assemble. */
+fun error_of(lines: string[]): AsmError = match assembler.assemble(lines.join("\n")) {
+    .Ok(_) => panic("the text assembled, but it should have been refused"),
+    .Err(e) => e,
+};
+
+fun at(line: i64, column: i64, problem: AsmProblem): AsmError = AsmError {
+    line: line,
+    column: column,
+    problem: problem,
+};
+
+fun approve_source(): string[] = [
+    ".effect approve 1",
+    "",
+    ".function main 0 1",
+    "    LOADK    r0, 500",
+    "    EFFECT   r0, approve",
+    "    PRINT    r0",
+    "    RETNIL",
+];
+
+// Reading.
+
+@test
+fun effect_lines_build_the_effects_section_in_order() {
+    let p = assembled([
+        ".effect approve 1",
+        ".effect now 0",
+        ".function main 0 1",
+        "    EFFECT r0, now",
+        "    EFFECT r0, approve",
+        "    RETNIL",
+    ]);
+    assert_eq(p.effects, [
+        Effect { name: "approve", params: 1 },
+        Effect { name: "now", params: 0 },
+    ]);
+    let code = p.functions[0].code;
+    assert_eq(instr.decode(code[0]), Ok(Instr.Effect(0, 1)));
+    assert_eq(instr.decode(code[1]), Ok(Instr.Effect(0, 0)));
+}
+
+@test
+fun an_effect_can_be_used_before_its_line() {
+    let p = assembled([
+        ".function main 0 1",
+        "    EFFECT r0, later",
+        "    RETNIL",
+        ".effect later 1",
+    ]);
+    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Effect(0, 0)));
+}
+
+@test
+fun an_effect_line_inside_a_function_doesnt_end_it() {
+    let p = assembled([
+        ".function main 0 1",
+        "    LOADK r0, 1",
+        ".effect show 1",
+        "    EFFECT r0, show",
+        "    RETNIL",
+    ]);
+    assert_eq(p.functions.len, 1);
+    assert_eq(p.functions[0].code.len, 3);
+}
+
+@test
+fun an_effect_and_a_function_may_share_a_name() {
+    let p = assembled([
+        ".effect work 0",
+        ".function main 0 1",
+        "    CALL r0, work",
+        "    EFFECT r0, work",
+        "    RETNIL",
+        ".function work 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Call(0, 1)));
+    assert_eq(instr.decode(p.functions[0].code[1]), Ok(Instr.Effect(0, 0)));
+}
+
+// Errors.
+
+@test
+fun a_bad_effect_line_is_refused() {
+    assert_eq(error_of([".effect approve"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq(error_of([".effect 3 1"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq(error_of([".effect approve -1"]), at(1, 1, AsmProblem.BadEffectLine));
+    assert_eq("{AsmProblem.BadEffectLine}", "a .effect line needs a name and a parameter count");
+}
+
+@test
+fun an_effect_name_shaped_like_a_register_is_refused() {
+    assert_eq(error_of([".effect r1 0"]), at(1, 9, AsmProblem.BadName("r1")));
+}
+
+@test
+fun two_effects_with_one_name_are_refused() {
+    let e = error_of([".effect approve 1", ".effect approve 2"]);
+    assert_eq(e, at(2, 9, AsmProblem.DuplicateEffect("approve")));
+    assert_eq("{e.problem}", "there is already an effect called approve");
+}
+
+@test
+fun an_effect_never_declared_is_refused() {
+    let e = error_of([".function main 0 1", "    EFFECT r0, approve", "    RETNIL"]);
+    assert_eq(e, at(2, 16, AsmProblem.UnknownEffect("approve")));
+    assert_eq("{e.problem}", "no effect called approve");
+}
+
+@test
+fun effect_needs_a_register_and_a_name() {
+    let e = error_of([".effect now 0", ".function main 0 1", "    EFFECT r0, 5", "    RETNIL"]);
+    assert_eq(e.problem, AsmProblem.Expected("an effect's name", "the number 5"));
+    let e2 = error_of([".effect now 0", ".function main 0 1", "    EFFECT r0", "    RETNIL"]);
+    assert_eq(e2.problem, AsmProblem.OperandCount("EFFECT", 2, 1));
+}
+
+@test
+fun the_unknown_directive_message_names_effect() {
+    assert_eq(
+        "{AsmProblem.UnknownDirective("x")}",
+        ".x is not a directive: use .function, .entry or .effect",
+    );
+}
+
+// Running and printing back.
+
+@test
+fun the_approve_program_runs_and_yields() {
+    let mut machine = Vm.new(load.load(assembled(approve_source())).unwrap());
+    assert_eq(
+        machine.run(),
+        Ok(Stop.Yield(Request { effect: 0, name: "approve", args: [Value.Int(500)] })),
+    );
+    assert_eq(machine.resume(Value.Bool(true)), Ok(Stop.Done(Value.Nil)));
+    assert_eq(machine.output(), ["true"]);
+}
+
+@test
+fun a_program_with_effects_prints_back_as_its_own_text() {
+    let p = assembled(approve_source());
+    let text = disassembler.disassemble(p).unwrap();
+    assert_eq(text, approve_source().join("\n") + "\n");
+    assert_eq(assembler.assemble(text), Ok(p));
+}
+
+@test
+fun effects_print_after_the_entry_line() {
+    let p = assembled([
+        ".entry start",
+        ".effect now 0",
+        ".function start 0 1",
+        "    EFFECT r0, now",
+        "    RET r0",
+    ]);
+    let text = disassembler.disassemble(p).unwrap();
+    assert_eq(text.lines(), [
+        ".entry start",
+        "",
+        ".effect now 0",
+        "",
+        ".function start 0 1",
+        "    EFFECT   r0, now",
+        "    RET      r0",
+    ]);
+    assert_eq(assembler.assemble(text), Ok(p));
+}

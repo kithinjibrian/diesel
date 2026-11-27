@@ -99,6 +99,19 @@ fun broken_dasm(): string[] = [
     "    RET    r2",
 ];
 
+fun approve_dasm(): string[] = [
+    "; Asks a manager to approve a refund of 500, and prints the answer.",
+    "; The runner performs no effects, so it stops at EFFECT and says so.",
+    "",
+    ".effect approve 1",
+    "",
+    ".function main 0 1",
+    "    LOADK   r0, 500",
+    "    EFFECT  r0, approve",
+    "    PRINT   r0",
+    "    RETNIL",
+];
+
 /** Runs the lines of a program's text. */
 fun run(lines: string[]): Outcome = runner.run_text(lines.join("\n"));
 
@@ -131,5 +144,13 @@ fun broken_is_refused_where_its_comment_says() {
                 problem: AsmProblem.UnknownLabel("recurse", "fact"),
             }),
         ),
+    });
+}
+
+@test
+fun approve_asks_for_an_effect_the_runner_refuses() {
+    assert_eq(run(approve_dasm()), Outcome {
+        output: [],
+        result: Err(Failure.Unanswered("approve")),
     });
 }

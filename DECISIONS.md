@@ -551,3 +551,20 @@ whole state is in the `Vm` value at every instruction, so yielding is returning 
 
 **Rules out, for now:** a host saying an effect failed, rather than giving a value; checking the
 kind of the answer; and limits on how often a program yields.
+
+### 18. Assembly text declares effects with `.effect` and names them in `EFFECT`
+
+**Decision:** `.effect NAME PARAMS` declares an effect; effects are numbered in the order their
+lines come, from 0. The line may come anywhere in the text, and doesn't end the function being
+read. `EFFECT rA, NAME` names the effect it asks for, which may be declared on a later line. An
+effect's name follows the same rule as a function's, and effects and functions have separate
+names. The disassembler prints every `.effect` line together, after any `.entry` line and before
+the first function. There is no `eN` form.
+
+**Why:** It mirrors `.function` and `CALL`, so there is one way to declare and one way to name.
+An effect belongs to the program, not to a function, so where its line goes doesn't matter, and
+printing them together makes the text read the same way every time. Every effect has a name
+(decision 17), so a number form would only be a second way to say the same thing.
+
+**Rules out, for now:** effect names the text can't write. `load` accepts any non-empty name, so a
+program built in code with such a name prints as text that doesn't assemble.

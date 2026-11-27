@@ -2,6 +2,17 @@
 
 What each finished piece of work changed, newest first.
 
+## Assembly text declares effects and asks for them
+
+- `.effect NAME PARAMS` declares an effect, numbered in the order the lines come; the line may go
+  anywhere, since an effect belongs to the program. `EFFECT rA, NAME` asks for one, which may be
+  declared later. Errors: `BadEffectLine`, `DuplicateEffect`, `UnknownEffect`.
+- The disassembler prints the `.effect` lines before the first function and `EFFECT` by name, so a
+  program with effects prints back as text that assembles to the same program.
+- `examples/approve.dasm` asks for an effect; the runner, which performs none, refuses it:
+  `lughac run examples/run.la -- examples/approve.dasm`.
+- The assembler's readers of single operands moved to `asm_operands`.
+
 ## Programs ask for effects, and the VM yields
 
 - A program has an effects section: each effect a name, required and unique, and a parameter

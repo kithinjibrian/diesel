@@ -94,3 +94,20 @@ fun each_failure_reads_as_its_error() {
     });
     assert_eq("{running}", "function 1, instruction 4: DIV divided by zero");
 }
+
+@test
+fun a_program_that_asks_for_an_effect_is_unanswered() {
+    let outcome = run([
+        ".effect approve 1",
+        ".function main 0 1",
+        "    LOADK r0, 500",
+        "    PRINT r0",
+        "    EFFECT r0, approve",
+        "    RETNIL",
+    ]);
+    assert_eq(outcome, Outcome { output: ["500"], result: Err(Failure.Unanswered("approve")) });
+    assert_eq(
+        "{Failure.Unanswered("approve")}",
+        "the program asked for effect \"approve\", and this runner performs none",
+    );
+}
