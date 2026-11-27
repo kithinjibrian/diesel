@@ -5,7 +5,7 @@
  * Doesn't decide what the bytes mean: the formats that use it do.
  */
 
-import value { Value };
+import value { Value, Field, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
 
 /** A value's tag in bytes: what kind of value follows. */
 const TAG_NIL: u8 = 0;
@@ -14,6 +14,8 @@ const TAG_TRUE: u8 = 2;
 const TAG_INT: u8 = 3;
 const TAG_STR: u8 = 4;
 const TAG_REFUSED: u8 = 5;
+const TAG_ARR: u8 = 6;
+const TAG_REC: u8 = 7;
 
 /** Adds `n` as 2 little-endian bytes. */
 fun put_u16(mut out: u8[], n: u16) {
@@ -45,7 +47,11 @@ fun put_len(mut out: u8[], n: i64) {
     put_u32(mut out, n.truncate<u32>());
 }
 
-/** Adds a value: its tag, then 8 bytes for an int or the text for a string. */
+/**
+ * Adds a value: its tag, then 8 bytes for an int, the text for a string,
+ * or the count and each part for an array or a record, a field as its name
+ * then its value.
+ */
 fun put_value(mut out: u8[], v: Value) {
     match v {
         .Nil => out.push(TAG_NIL),
@@ -62,6 +68,21 @@ fun put_value(mut out: u8[], v: Value) {
         .Refused(why) => {
             out.push(TAG_REFUSED);
             put_text(mut out, why);
+        }
+        .Arr(items) => {
+            out.push(TAG_ARR);
+            put_len(mut out, items.len);
+            for x of items {
+                put_value(mut out, x);
+            }
+        }
+        .Rec(fields) => {
+            out.push(TAG_REC);
+            put_len(mut out, fields.len);
+            for f of fields {
+                put_text(mut out, f.name);
+                put_value(mut out, f.value);
+            }
         }
     }
 }
@@ -83,6 +104,8 @@ enum ReadError {
     BadValueTag(u8),
     /** Text that isn't UTF-8. */
     BadText,
+    /** An array or record that breaks a rule values keep; holds which. */
+    BadValue(string),
 }
 
 /** Reads from bytes in order, from a position that moves forward. */
@@ -148,7 +171,43 @@ impl Reader {
         Ok(n as i64)
     }
 
-    fun value(mut self): Result<Value, ReadError> = match self.byte()? {
+    fun value(mut self): Result<Value, ReadError> = self.nested(0);
+
+    /**
+     * Reads a value inside `depth` arrays and records, refusing one that
+     * breaks the rules running keeps: too many parts, too deep, or a
+     * record's fields out of order or named twice.
+     */
+    fun nested(mut self, depth: i64): Result<Value, ReadError> = match self.byte()? {
+        t if t == TAG_ARR || t == TAG_REC => {
+            if depth >= MAX_DEPTH {
+                return Err(ReadError.BadValue("values nest over {MAX_DEPTH} deep"));
+            }
+            let n = self.len()?;
+            if t == TAG_ARR {
+                if n > MAX_ITEMS {
+                    return Err(ReadError.BadValue("an array holds over {MAX_ITEMS} elements"));
+                }
+                let mut items: Value[] = [];
+                for _ in 0..n {
+                    items.push(self.nested(depth + 1)?);
+                }
+                return Ok(Value.Arr(items));
+            }
+            if n > MAX_FIELDS {
+                return Err(ReadError.BadValue("a record holds over {MAX_FIELDS} fields"));
+            }
+            let mut fields: Field[] = [];
+            for _ in 0..n {
+                let name = self.text()?;
+                // Sorted and each name once: what running keeps, so equal records save equally.
+                if fields.len > 0 && fields[fields.len - 1].name >= name {
+                    return Err(ReadError.BadValue("a record's fields are out of order"));
+                }
+                fields.push(Field { name: name, value: self.nested(depth + 1)? });
+            }
+            Ok(Value.Rec(fields))
+        }
         t if t == TAG_NIL => Ok(Value.Nil),
         t if t == TAG_FALSE => Ok(Value.Bool(false)),
         t if t == TAG_TRUE => Ok(Value.Bool(true)),

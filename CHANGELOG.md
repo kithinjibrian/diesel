@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## Records and arrays
+
+- Two new kinds of value: arrays, found by position, and records, found by name. Both are
+  immutable, so a value in the journal never changes after it is recorded, and records with the
+  same fields are equal however they were built.
+- Eight instructions: `NEWARR`, `APPEND`, `GETI`, `SETI`, `NEWREC`, `SETF`, `GETF` and `HASF`;
+  `LEN`, `EQ`, `STR` and `PRINT` take arrays and records too. Wrong kinds, an index out of range,
+  a missing field and the size limits are faults, never panics, and saved runs and journals
+  holding values that break the limits are refused.
+- Answers can be records: the example host reads an answer starting with `{` or `[` as JSON. An
+  old answer is read by name after the program changes: `examples/order_fields.dasm` and
+  `order_fields_v2.dasm` show a run moving to a version that reads a field the answer lacks.
+- Saved runs and journals move to their next formats.
+
 ## A branch decides by not running too
 
 - Where a branch's paths meet again, every register either path could have written now depends

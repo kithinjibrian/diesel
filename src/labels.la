@@ -182,5 +182,10 @@ fun data(i: Instr): Option<(u8, u8[])> = match i {
     ),
     .Eq(a, b, c) | .Lt(a, b, c) | .Le(a, b, c) | .Concat(a, b, c) => Some((a, [b, c])),
     .Neg(a, b) | .Not(a, b) | .Len(a, b) | .Str(a, b) | .Refused(a, b) => Some((a, [b])),
+    .NewArr(a) | .NewRec(a) => Some((a, [])),
+    // These change `rA` into a new value, so it rests on its old self too.
+    .Append(a, b) => Some((a, [a, b])),
+    .SetI(a, b, c) | .SetF(a, b, c) => Some((a, [a, b, c])),
+    .GetI(a, b, c) | .GetF(a, b, c) | .HasF(a, b, c) => Some((a, [b, c])),
     _ => None,
 };

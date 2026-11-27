@@ -34,7 +34,7 @@ effect 1 waits: refund(8812, 400), key refund/8812; saved to o.record
   `src/text.la` (how instruction work lives outside the VM), `src/instr.la`.
 - **`src/vm.la` is at 497 lines. Proposed split, part of this PRP:** building a `Request` from an
   effect's declaration and its arguments (`request_for`, about 35 lines) moves to `src/stops.la`
-  as `Request.of`; the new instructions' work goes in `src/compound.la`, as text's does in
+  as `Request.for_effect`; the new instructions' work goes in `src/compound.la`, as text's does in
   `src/text.la`, the VM calling it from one match arm.
 - Changes `src/value.la`, `src/bytes.la`, `src/instr.la`, `src/stops.la`, `src/vm.la`,
   `src/labels.la`, `src/text.la`, `src/snapshot.la`, `src/journal_bytes.la`, the assembler's and
@@ -99,22 +99,22 @@ effect 1 waits: refund(8812, 400), key refund/8812; saved to o.record
   arguments must not depend on the order a program happened to set fields in.
 
 ## TESTS
-- [ ] `test/compound_test.la`: each instruction's happy path and each fault; values unchanged in
+- [x] `test/compound_test.la`: each instruction's happy path and each fault; values unchanged in
       other registers after `APPEND`, `SETI`, `SETF`; two records built in different orders equal;
       `LEN`, `EQ`, `STR`, `PRINT`; the limits; a label carried through `GETF` and through a branch
       not taken that would have set a field; a run holding records saves and restores, and every
       one-byte change of it restores soundly or is refused.
-- [ ] `test/json_values_test.la`: JSON to values and back; a fraction and over-deep JSON refused.
-- [ ] `test/host_test.la` or `test/replay_test.la`: a run started under `order_fields`, moved to
+- [x] `test/json_values_test.la`: JSON to values and back; a fraction and over-deep JSON refused.
+- [x] `test/host_test.la` or `test/replay_test.la`: a run started under `order_fields`, moved to
       `order_fields_v2` by replay, refunding the amount from the old answer.
-- [ ] `test/journal_test.la`, `test/snapshot_test.la`: records in arguments and answers saved and
+- [x] `test/journal_test.la`, `test/snapshot_test.la`: records in arguments and answers saved and
       restored; the old formats refused.
 
 ## ACCEPTANCE
-- [ ] The objective's command, and the move to v2, by hand.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
-- [ ] DECISIONS.md: a decision for records and arrays.
+- [x] The objective's command, and the move to v2, by hand.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
+- [x] DECISIONS.md: a decision for records and arrays.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Eight instructions, ABC form, field names from registers.**

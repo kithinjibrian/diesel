@@ -20,7 +20,7 @@ import stops { Fault, Frame };
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -198,6 +198,7 @@ fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
     .Err(.Truncated) => Err(RestoreError.Truncated),
     .Err(.BadValueTag(t)) => Err(RestoreError.BadTag("a value", t)),
     .Err(.BadText) => Err(RestoreError.BadText),
+    .Err(.BadValue(why)) => Err(RestoreError.Impossible(why)),
 };
 
 /** Checks that a run's parts describe a state the VM could have reached with `program`. */

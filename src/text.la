@@ -20,9 +20,11 @@ fun concat(name: string, b: u8, x: Value, c: u8, y: Value): Result<Value, Fault>
     _ => Err(Fault.WrongKinds(name, b, x, c, y)),
 };
 
-/** Returns how many characters a string holds. */
+/** Returns how many characters a string holds, elements an array, or fields a record. */
 fun length(name: string, b: u8, x: Value): Result<Value, Fault> = match x {
     .Str(s) => Ok(Value.Int(s.chars().count())),
+    .Arr(items) => Ok(Value.Int(items.len)),
+    .Rec(fields) => Ok(Value.Int(fields.len)),
     _ => Err(Fault.WrongKinds(name, b, x, b, x)),
 };
 

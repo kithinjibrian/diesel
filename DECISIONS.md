@@ -1025,3 +1025,26 @@ taint checks are sometimes stricter than they need be, never looser.
 **Rules out, for now:** narrower sets from finer analysis, and fields of records, which will need
 the same rule.
 
+### 37. Records and arrays are values, immutable, records found by name
+
+**Decision:** Two new kinds of value: arrays, found by position, and records, found by name, their
+fields kept sorted by name with each name once. Both are immutable: `APPEND`, `SETI` and `SETF`
+give a new value, so nothing recorded in the journal changes after. Eight instructions build, read
+and change them (`NEWARR`, `APPEND`, `GETI`, `SETI`, `NEWREC`, `SETF`, `GETF`, `HASF`), field
+names coming from string registers; `LEN`, `EQ`, `STR` and `PRINT` take them too. Limits: 65 536
+elements, 1 024 fields, 32 deep, checked when running and when restoring. One provenance label
+covers a whole value. JSON is the boundary format: objects become records, arrays arrays, a
+fraction is refused.
+
+**Why records, not only arrays:** values cross versions in diesel. The journal keeps answers and
+arguments as recorded and replay gives them to code fixed later. By position, a field added in a
+new version shifts an old answer's elements and the new code reads the wrong one silently; by name
+it finds the field or faults, and `HASF` lets it handle an answer that predates the field. Arrays
+are for lists. Immutability keeps the journal's values fixed; sorted fields make equal records
+equal and save to the same bytes. Names come from registers because an instruction has no room to
+name a constant.
+
+**Rules out, for now:** labels per field or element (safe but coarse), maps, sum types (a record
+with a `tag` field serves), field paths in `identity`, record and array constants, and shapes
+declared on effects.
+

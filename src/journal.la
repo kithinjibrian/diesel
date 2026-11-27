@@ -457,6 +457,8 @@ public enum JournalRestoreError {
     BadTag(string, u8),
     /** Text that isn't UTF-8. */
     BadText,
+    /** An array or record that breaks a rule values keep; holds which. */
+    BadValue(string),
 } with Eq
 
 impl Display for JournalRestoreError {
@@ -467,6 +469,7 @@ impl Display for JournalRestoreError {
         .TrailingBytes(n) => "{n} bytes follow the end of the journal",
         .BadTag(what, tag) => "{what} has the unknown tag {tag}",
         .BadText => "the journal holds text that isn't UTF-8",
+        .BadValue(why) => "the journal holds a value that can't be: {why}",
     };
 }
 

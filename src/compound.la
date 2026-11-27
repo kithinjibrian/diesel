@@ -1,0 +1,169 @@
+/**
+ * The work of the array and record instructions: building, reading and
+ * changing them. A change never touches the value it was given: it gives
+ * back a new one, so a value already recorded in the journal stays as it
+ * was. Records keep their fields sorted by name, so records with the same
+ * fields are equal however they were built.
+ *
+ * Takes the registers' values and gives back a value or the `Fault` the
+ * instruction stops at, like `text`.
+ */
+
+import instr { Instr };
+import stops { Fault };
+import value { Value, Field, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
+
+/**
+ * Runs one array or record instruction on the registers of the frame at
+ * `base` of `stack`; any other instruction is left alone. `load` checked
+ * that every register is in the frame.
+ */
+fun step(i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
+    // Values are read by index, and an array being changed is taken out of its
+    // slot and unpacked here, not in a helper: a value passed to a function
+    // stays shared with the caller, and a shared array is copied on every
+    // change instead of growing in place.
+    let at = fun(r: u8): i64 = base + r as i64;
+    let (a, v) = match i {
+        .NewArr(a) => (a, Value.Arr([])),
+        .NewRec(a) => (a, Value.Rec([])),
+        .GetI(a, b, c) => (a, get_index(b, stack[at(b)], c, stack[at(c)])?),
+        .GetF(a, b, c) => (a, get_field(b, stack[at(b)], c, stack[at(c)])?),
+        .HasF(a, b, c) => (a, has_field(b, stack[at(b)], c, stack[at(c)])?),
+        .SetF(a, b, c) => (a, set_field(a, stack[at(a)], b, stack[at(b)], stack[at(c)])?),
+        .Append(a, b) => {
+            let y = stack[at(b)];
+            nests("APPEND", y)?;
+            let mut items = match taken(mut stack, at(a)) {
+                .Arr(items) => items,
+                other => {
+                    return Err(Fault.NotAnArray("APPEND", a, other));
+                }
+            };
+            if items.len >= MAX_ITEMS {
+                return Err(Fault.TooBig("APPEND", "an array of over {MAX_ITEMS} elements"));
+            }
+            items.push(y);
+            (a, Value.Arr(items))
+        }
+        .SetI(a, b, c) => {
+            let (n, y) = (stack[at(b)], stack[at(c)]);
+            nests("SETI", y)?;
+            let mut items = match taken(mut stack, at(a)) {
+                .Arr(items) => items,
+                other => {
+                    return Err(Fault.NotAnArray("SETI", a, other));
+                }
+            };
+            items[index("SETI", b, n, items.len)?] = y;
+            (a, Value.Arr(items))
+        }
+        _ => {
+            return Ok(());
+        }
+    };
+    stack[at(a)] = v;
+    Ok(())
+}
+
+/**
+ * Takes the value out of slot `at`, leaving nil, so the array or record
+ * being changed isn't shared and grows in place instead of being copied.
+ * A fault leaves nil there, but a run that faulted never goes on.
+ */
+fun taken(mut stack: Value[], at: i64): Value {
+    let v = stack[at];
+    stack[at] = Value.Nil;
+    v
+}
+
+/** Returns element `i`, from register `c`, of array `x`, from register `b`. */
+fun get_index(b: u8, x: Value, c: u8, i: Value): Result<Value, Fault> {
+    let items = array("GETI", b, x)?;
+    let n = index("GETI", c, i, items.len)?;
+    Ok(items[n])
+}
+
+/** Returns record `x`, from register `a`, with the field named `name`, from register `b`, set to `y`. */
+fun set_field(a: u8, x: Value, b: u8, name: Value, y: Value): Result<Value, Fault> {
+    let fields = record("SETF", a, x)?;
+    let key = field_name("SETF", b, name)?;
+    nests("SETF", y)?;
+    // Kept sorted: copied up to where the name goes, then it, then the rest.
+    let mut out: Field[] = [];
+    let mut placed = false;
+    for f of fields {
+        if !placed && f.name >= key {
+            out.push(Field { name: key, value: y });
+            placed = true;
+            if f.name == key {
+                continue;
+            }
+        }
+        out.push(f);
+    }
+    if !placed {
+        out.push(Field { name: key, value: y });
+    }
+    if out.len > MAX_FIELDS {
+        return Err(Fault.TooBig("SETF", "a record of over {MAX_FIELDS} fields"));
+    }
+    Ok(Value.Rec(out))
+}
+
+/** Returns the field named `name`, from register `c`, of record `x`, from register `b`. */
+fun get_field(b: u8, x: Value, c: u8, name: Value): Result<Value, Fault> {
+    let fields = record("GETF", b, x)?;
+    let key = field_name("GETF", c, name)?;
+    match find(fields, key) {
+        .Some(v) => Ok(v),
+        .None => Err(Fault.NoField("GETF", key)),
+    }
+}
+
+/** Returns whether record `x`, from register `b`, has a field named `name`, from register `c`. */
+fun has_field(b: u8, x: Value, c: u8, name: Value): Result<Value, Fault> {
+    let fields = record("HASF", b, x)?;
+    let key = field_name("HASF", c, name)?;
+    Ok(Value.Bool(find(fields, key).is_some()))
+}
+
+/** Returns the value of the field named `key`, if there is one. */
+fun find(fields: Field[], key: string): Option<Value> {
+    for f of fields {
+        if f.name == key {
+            return Some(f.value);
+        }
+    }
+    None
+}
+
+fun array(name: string, r: u8, x: Value): Result<Value[], Fault> = match x {
+    .Arr(items) => Ok(items),
+    _ => Err(Fault.NotAnArray(name, r, x)),
+};
+
+fun record(name: string, r: u8, x: Value): Result<Field[], Fault> = match x {
+    .Rec(fields) => Ok(fields),
+    _ => Err(Fault.NotARecord(name, r, x)),
+};
+
+fun field_name(name: string, r: u8, x: Value): Result<string, Fault> = match x {
+    .Str(s) => Ok(s),
+    _ => Err(Fault.NotAString(name, r, x)),
+};
+
+/** Returns an index into an array of `len` elements, refusing one outside it. */
+fun index(name: string, r: u8, i: Value, len: i64): Result<i64, Fault> = match i {
+    .Int(n) if n >= 0 && n < len => Ok(n),
+    .Int(n) => Err(Fault.OutOfRange(name, n, len)),
+    _ => Err(Fault.NotAnInt(name, r, i)),
+};
+
+/** Refuses to put `y` inside an array or record when that would nest values over the limit. */
+fun nests(name: string, y: Value): Result<(), Fault> {
+    if 1 + value.depth(y) > MAX_DEPTH {
+        return Err(Fault.TooBig(name, "values nested over {MAX_DEPTH} deep"));
+    }
+    Ok(())
+}

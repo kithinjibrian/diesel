@@ -151,6 +151,14 @@ fun line(
     .Len(a, b) => op("LEN", [reg(a), reg(b)]),
     .Str(a, b) => op("STR", [reg(a), reg(b)]),
     .Refused(a, b) => op("REFUSED", [reg(a), reg(b)]),
+    .NewArr(a) => op("NEWARR", [reg(a)]),
+    .Append(a, b) => op("APPEND", [reg(a), reg(b)]),
+    .GetI(a, b, c) => op("GETI", [reg(a), reg(b), reg(c)]),
+    .SetI(a, b, c) => op("SETI", [reg(a), reg(b), reg(c)]),
+    .NewRec(a) => op("NEWREC", [reg(a)]),
+    .SetF(a, b, c) => op("SETF", [reg(a), reg(b), reg(c)]),
+    .GetF(a, b, c) => op("GETF", [reg(a), reg(b), reg(c)]),
+    .HasF(a, b, c) => op("HASF", [reg(a), reg(b), reg(c)]),
 };
 
 /**

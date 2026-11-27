@@ -16,7 +16,7 @@
  * journal, saves the run and its journal together in `RUN.record`, and
  * exits. `answer`
  * gives effect SEQ what the world replied: done, with VALUE (true, false,
- * nil, an integer or "text"); `refused` with a reason; or `unknown`, which
+ * nil, an integer, "text", or JSON for a record or an array); `refused` with a reason; or `unknown`, which
  * leaves a keyed effect waiting to be sent again with the same key and an
  * irreversible one to its doubt policy. It then carries on the same way; answering an effect twice is refused. When the
  * run ends, its record is emptied. `tick` lets time pass: a wait past
@@ -56,6 +56,7 @@ import diesel.runs;
 import diesel.store { Store, Stored, Conflict };
 import diesel.journal { Reply };
 import diesel.runner { Outcome };
+import diesel.json_values;
 import diesel.value { Value };
 
 const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN | repair PROGRAM RUN [--apply] | answer PROGRAM RUN undo SEQ (VALUE | refused REASON | unknown)";
@@ -133,7 +134,7 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             (.Some(s), .Some(r)) => (s, r),
             _ => {
                 console.eprintln(
-                    "answer needs an effect's number and a reply: a value (true, false, nil, an integer or \"text\"), refused REASON, or unknown",
+                    "answer needs an effect's number and a reply: a value (true, false, nil, an integer, \"text\", or JSON for a record or an array), refused REASON, or unknown",
                 );
                 return 2;
             }
@@ -308,8 +309,12 @@ fun waits(w: Waiting): string {
     "{what} {i.seq} waits: {call}, key {i.key}{doubt}"
 }
 
-/** Returns the value an answer on the command line names, if it names one. */
+/**
+ * Returns the value an answer on the command line names, if it names one:
+ * JSON when it starts with `{` or `[`, so records and arrays can be given.
+ */
 fun value_of(word: string): Option<Value> = match word {
+    w if w.starts_with("{{") || w.starts_with("[") => json_values.from_json(w).ok(),
     "true" => Some(Value.Bool(true)),
     "false" => Some(Value.Bool(false)),
     "nil" => Some(Value.Nil),

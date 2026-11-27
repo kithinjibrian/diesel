@@ -1,0 +1,383 @@
+import diesel.assembler;
+import diesel.bytes;
+import diesel.disassembler;
+import diesel.host;
+import diesel.journal;
+import diesel.load { Loaded };
+import diesel.runner { Outcome };
+import diesel.snapshot;
+import diesel.stops { Stop, Fault };
+import diesel.value { Value, Field };
+import diesel.vm { Vm };
+
+// Arrays and records: values found by position and by name, never
+// changed in place.
+
+fun run(body: string[]): Outcome {
+    let mut lines = [".function main 0 8"];
+    for l of body {
+        lines.push("    " + l);
+    }
+    runner.run_text(lines.join("\n"))
+}
+
+/** What a program printed; the test fails if it faulted. */
+fun printed(body: string[]): string[] {
+    let o = run(body);
+    match o.result {
+        .Ok(_) => o.output,
+        other => panic("expected it to run, got {other.debug()}"),
+    }
+}
+
+/** The fault a program stops at; the test fails if it doesn't. */
+fun fault_of(body: string[]): Fault = match run(body).result {
+    .Err(.Running(e)) => e.fault,
+    other => panic("expected a fault, got {other.debug()}"),
+};
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun str(s: string): Value = Value.Str(s);
+
+fun field(name: string, v: Value): Field = Field { name: name, value: v };
+
+@test
+fun an_array_is_built_read_and_changed_into_a_new_one() {
+    assert_eq(
+        printed([
+            "NEWARR  r0",
+            "LOADK   r1, 10",
+            "APPEND  r0, r1",
+            "LOADK   r1, 20",
+            "APPEND  r0, r1",
+            "MOVE    r2, r0",
+            "LOADK   r3, 1",
+            "LOADK   r4, 99",
+            "SETI    r2, r3, r4",
+            "GETI    r5, r0, r3",
+            "PRINT   r0",
+            "PRINT   r2",
+            "PRINT   r5",
+            "LEN     r6, r0",
+            "PRINT   r6",
+            "RETNIL",
+        ]),
+        // r0 is unchanged by the SETI on its copy in r2.
+        ["[10, 20]", "[10, 99]", "20", "2"],
+    );
+}
+
+@test
+fun a_record_is_built_read_and_changed_into_a_new_one() {
+    assert_eq(
+        printed([
+            "NEWREC  r0",
+            "LOADK   r1, \"currency\"",
+            "LOADK   r2, \"EUR\"",
+            "SETF    r0, r1, r2",
+            "LOADK   r1, \"amount\"",
+            "LOADK   r2, 400",
+            "SETF    r0, r1, r2",
+            "MOVE    r3, r0",
+            "LOADK   r2, 350",
+            "SETF    r3, r1, r2",
+            "GETF    r4, r0, r1",
+            "LOADK   r5, \"customer\"",
+            "HASF    r6, r0, r5",
+            "HASF    r7, r0, r1",
+            "PRINT   r0",
+            "PRINT   r3",
+            "PRINT   r4",
+            "PRINT   r6",
+            "PRINT   r7",
+            "LEN     r6, r0",
+            "PRINT   r6",
+            "RETNIL",
+        ]),
+        // Fields read in name order, whatever order they were set in.
+        [
+            "{{amount: 400, currency: \"EUR\"}}",
+            "{{amount: 350, currency: \"EUR\"}}",
+            "400",
+            "false",
+            "true",
+            "2",
+        ],
+    );
+}
+
+@test
+fun records_with_the_same_fields_are_equal_however_built() {
+    assert_eq(
+        printed([
+            "LOADK   r1, \"a\"",
+            "LOADK   r2, \"b\"",
+            "LOADK   r3, 1",
+            "NEWREC  r0",
+            "SETF    r0, r1, r3",
+            "SETF    r0, r2, r3",
+            "NEWREC  r4",
+            "SETF    r4, r2, r3",
+            "SETF    r4, r1, r3",
+            "EQ      r5, r0, r4",
+            "PRINT   r5",
+            "NEWARR  r6",
+            "EQ      r5, r6, r0",
+            "PRINT   r5",
+            "STR     r7, r0",
+            "PRINT   r7",
+            "RETNIL",
+        ]),
+        ["true", "false", "{{a: 1, b: 1}}"],
+    );
+}
+
+@test
+fun the_wrong_kind_of_value_faults() {
+    assert_eq(
+        fault_of(["LOADK r0, 1", "LOADK r1, 0", "GETI r2, r0, r1", "RETNIL"]),
+        Fault.NotAnArray("GETI", 0, int(1)),
+    );
+    assert_eq(
+        fault_of(["NEWARR r0", "LOADK r1, 0", "GETF r2, r0, r1", "RETNIL"]),
+        Fault.NotARecord("GETF", 0, Value.Arr([])),
+    );
+    assert_eq(
+        fault_of(["NEWREC r0", "LOADK r1, 0", "SETF r0, r1, r1", "RETNIL"]),
+        Fault.NotAString("SETF", 1, int(0)),
+    );
+    assert_eq(
+        fault_of(["NEWARR r0", "LOADK r1, \"x\"", "GETI r2, r0, r1", "RETNIL"]),
+        Fault.NotAnInt("GETI", 1, str("x")),
+    );
+}
+
+@test
+fun an_index_out_of_range_or_a_missing_field_faults() {
+    assert_eq(
+        fault_of(["NEWARR r0", "LOADK r1, 0", "GETI r2, r0, r1", "RETNIL"]),
+        Fault.OutOfRange("GETI", 0, 0),
+    );
+    assert_eq(
+        fault_of([
+            "NEWARR r0",
+            "APPEND r0, r0",
+            "LOADK r1, -1",
+            "LOADK r2, 5",
+            "SETI r0, r1, r2",
+            "RETNIL",
+        ]),
+        Fault.OutOfRange("SETI", -1, 1),
+    );
+    assert_eq(
+        fault_of(["NEWREC r0", "LOADK r1, \"amount\"", "GETF r2, r0, r1", "RETNIL"]),
+        Fault.NoField("GETF", "amount"),
+    );
+    assert_eq(Fault.NoField("GETF", "amount").show(), "GETF found no field \"amount\"");
+}
+
+@test
+fun arrays_stop_growing_at_their_limits() {
+    // Nesting: an array put inside itself, 33 times.
+    let mut deep = ["NEWARR r0"];
+    for _ in 0..33 {
+        deep.push("NEWARR r1");
+        deep.push("APPEND r1, r0");
+        deep.push("MOVE r0, r1");
+    }
+    deep.push("RETNIL");
+    match fault_of(deep) {
+        .TooBig("APPEND", _) => {}
+        other => panic("{other.debug()}"),
+    }
+    // Length: doubling an array of 1 until it would pass 65 536 elements.
+    let long = [
+        "NEWARR r0",
+        "LOADK r1, 1",
+        "APPEND r0, r1",
+        "LOADK r2, 0",
+        "LOADK r3, 70000",
+        "loop:",
+        "APPEND r0, r1",
+        "ADD r2, r2, r1",
+        "LT r4, r2, r3",
+        "JMPF r4, done",
+        "JMP loop",
+        "done:",
+        "RETNIL",
+    ];
+    match fault_of(long) {
+        .TooBig("APPEND", _) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun arrays_and_records_print_back_and_assemble_again() {
+    let text = [
+        ".function main 0 4",
+        "    NEWARR  r0",
+        "    APPEND  r0, r1",
+        "    GETI    r2, r0, r1",
+        "    SETI    r0, r1, r2",
+        "    NEWREC  r3",
+        "    SETF    r3, r1, r2",
+        "    GETF    r2, r3, r1",
+        "    HASF    r2, r3, r1",
+        "    RETNIL",
+    ].join("\n");
+    let p = assembler.assemble(text).unwrap();
+    let printed = disassembler.disassemble(p).unwrap();
+    assert(printed.contains("HASF     r2, r3, r1"));
+    assert_eq(assembler.assemble(printed), Ok(p));
+}
+
+// Provenance and saving.
+
+fun loaded(lines: string[]): Loaded = load.load(
+    assembler.assemble(lines.join("\n")).unwrap(),
+).unwrap();
+
+/** An order answered as a record, read by field, then a note: waiting at the note. */
+fun order_then_note(): (Loaded, Vm) {
+    let l = loaded([
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 4",
+        "    LOADK   r0, 8812",
+        "    EFFECT  r0, order",
+        "    LOADK   r1, \"amount\"",
+        "    GETF    r2, r0, r1",
+        "    EFFECT  r2, note",
+        "    RETNIL",
+    ]);
+    let mut m = Vm.new(l);
+    let _ = m.run();
+    let answer = Value.Rec([field("amount", int(400)), field("currency", str("EUR"))]);
+    match m.resume(answer) {
+        .Ok(.Yield(r)) => {
+            assert_eq(r.args, [int(400)]);
+            // The amount rests on the order it was read from.
+            assert_eq(r.depends, [0]);
+        }
+        other => panic("{other.debug()}"),
+    }
+    (l, m)
+}
+
+@test
+fun a_field_read_from_an_answer_rests_on_it() {
+    let _ = order_then_note();
+}
+
+@test
+fun a_field_a_branch_not_taken_would_have_set_rests_on_the_branch() {
+    let l = loaded([
+        ".effect decision 1 read",
+        ".effect note 1 read",
+        ".function main 0 4",
+        "    NEWREC  r1",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, decision",
+        "    JMPF    r0, skip",
+        "    LOADK   r2, \"approved\"",
+        "    SETF    r1, r2, r0",
+        "skip:",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ]);
+    let mut m = Vm.new(l);
+    let _ = m.run();
+    match m.resume(Value.Bool(false)) {
+        .Ok(.Yield(r)) => assert_eq(r.depends, [0]),
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_run_holding_records_saves_and_restores() {
+    let (l, m) = order_then_note();
+    let b = snapshot.save(m).unwrap();
+    let back = snapshot.restore(l, b).unwrap();
+    assert_eq(snapshot.save(back).unwrap(), b);
+    // Every one-byte change restores soundly or is refused, never a panic.
+    for n in 0..b.len {
+        let mut c = b;
+        c[n] = (c[n] as i64 + 1).truncate<u8>();
+        let _ = snapshot.restore(l, c);
+    }
+}
+
+@test
+fun a_saved_record_out_of_order_is_refused() {
+    let mut out: u8[] = [];
+    bytes.put_value(mut out, Value.Rec([field("b", int(1)), field("a", int(2))]));
+    let mut r = bytes.Reader.new(out);
+    match r.value() {
+        .Err(.BadValue(_)) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+// Records crossing versions.
+
+fun order_fields(v2: bool): string {
+    let mut lines = [
+        ".effect order 1 read",
+        ".effect refund 2 change identity 0",
+        ".function main 0 4",
+        "    LOADK   r0, 8812",
+        "    EFFECT  r0, order",
+        "    MOVE    r3, r0",
+        "    LOADK   r2, \"amount\"",
+        "    GETF    r1, r3, r2",
+    ];
+    if v2 {
+        for l of [
+            "    LOADK   r2, \"customer\"",
+            "    HASF    r0, r3, r2",
+            "    JMPF    r0, refund",
+            "    GETF    r0, r3, r2",
+            "    PRINT   r0",
+            "refund:",
+        ] {
+            lines.push(l);
+        }
+    }
+    for l of ["    LOADK   r0, 8812", "    EFFECT  r0, refund", "    PRINT   r0", "    RETNIL"] {
+        lines.push(l);
+    }
+    lines.join("\n")
+}
+
+fun waiting(s: host.Step): host.Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+@test
+fun an_old_answer_is_read_by_name_after_the_program_changes() {
+    let order = Value.Rec([field("amount", int(400)), field("currency", str("EUR"))]);
+    let first = waiting(host.start(order_fields(false), "o", 0));
+    let w = waiting(
+        host.answer(order_fields(false), first.run, first.journal, 0, journal.Reply.Done(order), 0),
+    );
+    assert_eq(w.intent.args, [int(8812), int(400)]);
+    // The journal keeps the record as answered.
+    let j = journal.restore(w.journal).unwrap();
+    assert_eq(journal.restore(j.save()), Ok(j));
+    // v2 reads a field the old answer lacks; the run moves to it by replay and refunds the same.
+    assert_eq(host.check(order_fields(true), w.journal), host.Check.Fits(1));
+    match host.answer(
+        order_fields(true),
+        w.run,
+        w.journal,
+        1,
+        journal.Reply.Done(Value.Bool(true)),
+        0,
+    ) {
+        .Ended(o) => assert_eq(o.output, ["true"]),
+        other => panic("{other.debug()}"),
+    }
+}

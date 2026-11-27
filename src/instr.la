@@ -36,6 +36,14 @@ const OP_CONCAT: u8 = 22;
 const OP_LEN: u8 = 23;
 const OP_STR: u8 = 24;
 const OP_REFUSED: u8 = 25;
+const OP_NEWARR: u8 = 26;
+const OP_APPEND: u8 = 27;
+const OP_GETI: u8 = 28;
+const OP_SETI: u8 = 29;
+const OP_NEWREC: u8 = 30;
+const OP_SETF: u8 = 31;
+const OP_GETF: u8 = 32;
+const OP_HASF: u8 = 33;
 
 /** One instruction, decoded: what it does and the operands it names. */
 public enum Instr {
@@ -89,6 +97,22 @@ public enum Instr {
     Str(u8, u8),
     /** `rA` = whether `rB` is a refusal */
     Refused(u8, u8),
+    /** `rA` = an empty array */
+    NewArr(u8),
+    /** `rA` = `rA` with `rB` added at the end */
+    Append(u8, u8),
+    /** `rA` = element `rC` of array `rB` */
+    GetI(u8, u8, u8),
+    /** `rA` = `rA` with element `rB` replaced by `rC` */
+    SetI(u8, u8, u8),
+    /** `rA` = an empty record */
+    NewRec(u8),
+    /** `rA` = `rA` with the field named by string `rB` set to `rC` */
+    SetF(u8, u8, u8),
+    /** `rA` = the field named by string `rC` of record `rB` */
+    GetF(u8, u8, u8),
+    /** `rA` = whether record `rB` has a field named by string `rC` */
+    HasF(u8, u8, u8),
 } with Eq
 
 /** Why an instruction can't be turned into a word. */
@@ -236,6 +260,14 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .Len(a, b) => Ok(abc(OP_LEN, a, b, 0)),
     .Str(a, b) => Ok(abc(OP_STR, a, b, 0)),
     .Refused(a, b) => Ok(abc(OP_REFUSED, a, b, 0)),
+    .NewArr(a) => Ok(abc(OP_NEWARR, a, 0, 0)),
+    .Append(a, b) => Ok(abc(OP_APPEND, a, b, 0)),
+    .GetI(a, b, c) => Ok(abc(OP_GETI, a, b, c)),
+    .SetI(a, b, c) => Ok(abc(OP_SETI, a, b, c)),
+    .NewRec(a) => Ok(abc(OP_NEWREC, a, 0, 0)),
+    .SetF(a, b, c) => Ok(abc(OP_SETF, a, b, c)),
+    .GetF(a, b, c) => Ok(abc(OP_GETF, a, b, c)),
+    .HasF(a, b, c) => Ok(abc(OP_HASF, a, b, c)),
 };
 
 /**
@@ -313,6 +345,20 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
             unused(op, c)?;
             Ok(Instr.Refused(a, b))
         }
+        op if op == OP_NEWARR || op == OP_NEWREC => {
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(if op == OP_NEWARR { Instr.NewArr(a) } else { Instr.NewRec(a) })
+        }
+        op if op == OP_APPEND => {
+            unused(op, c)?;
+            Ok(Instr.Append(a, b))
+        }
+        op if op == OP_GETI => Ok(Instr.GetI(a, b, c)),
+        op if op == OP_SETI => Ok(Instr.SetI(a, b, c)),
+        op if op == OP_SETF => Ok(Instr.SetF(a, b, c)),
+        op if op == OP_GETF => Ok(Instr.GetF(a, b, c)),
+        op if op == OP_HASF => Ok(Instr.HasF(a, b, c)),
         op => Err(DecodeError.UnknownOpcode(op)),
     }
 }

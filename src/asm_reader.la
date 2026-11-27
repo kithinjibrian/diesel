@@ -335,6 +335,26 @@ fun read_instruction(
             count(mnemonic, at, o, 2)?;
             ready(Instr.Refused(reg(o[0])?, reg(o[1])?))
         }
+        "NEWARR" | "NEWREC" => {
+            count(mnemonic, at, o, 1)?;
+            let a = reg(o[0])?;
+            ready(if mnemonic == "NEWARR" { Instr.NewArr(a) } else { Instr.NewRec(a) })
+        }
+        "APPEND" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.Append(reg(o[0])?, reg(o[1])?))
+        }
+        "GETI" | "SETI" | "SETF" | "GETF" | "HASF" => {
+            count(mnemonic, at, o, 3)?;
+            let (a, b, c) = (reg(o[0])?, reg(o[1])?, reg(o[2])?);
+            ready(match mnemonic {
+                "GETI" => Instr.GetI(a, b, c),
+                "SETI" => Instr.SetI(a, b, c),
+                "SETF" => Instr.SetF(a, b, c),
+                "GETF" => Instr.GetF(a, b, c),
+                _ => Instr.HasF(a, b, c),
+            })
+        }
         "EFFECT" => {
             count(mnemonic, at, o, 2)?;
             let a = reg(o[0])?;

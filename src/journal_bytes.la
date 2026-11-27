@@ -11,7 +11,7 @@ import value { Value };
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -200,6 +200,7 @@ fun read<T>(r: Result<T, ReadError>): Result<T, JournalRestoreError> = match r {
     .Err(.Truncated) => Err(JournalRestoreError.Truncated),
     .Err(.BadValueTag(t)) => Err(JournalRestoreError.BadTag("a value", t)),
     .Err(.BadText) => Err(JournalRestoreError.BadText),
+    .Err(.BadValue(why)) => Err(JournalRestoreError.BadValue(why)),
 };
 
 fun kind_code(k: EffectKind): u8 = match k {

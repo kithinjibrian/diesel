@@ -1,0 +1,20 @@
+; Reads order 8812, answered as a record such as {"amount": 400,
+; "currency": "EUR"}, and refunds its amount, found by name.
+;   lughac run examples/host.la -- start examples/order_fields.dasm o
+;   lughac run examples/host.la -- answer examples/order_fields.dasm o 0 '{"amount": 400, "currency": "EUR"}'
+; examples/order_fields_v2.dasm reads a field this one doesn't; a run
+; started here moves to it by replay and still refunds the right amount:
+;   lughac run examples/host.la -- answer examples/order_fields_v2.dasm o 1 true
+
+.effect order 1 read
+.effect refund 2 change identity 0
+
+.function main 0 4
+    LOADK   r0, 8812
+    EFFECT  r0, order             ; r0 = the order, a record
+    LOADK   r2, "amount"
+    GETF    r1, r0, r2            ; r1 = r0.amount
+    LOADK   r0, 8812
+    EFFECT  r0, refund            ; refund(8812, amount)
+    PRINT   r0
+    RETNIL

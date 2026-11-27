@@ -16,6 +16,7 @@ import program { EffectKind };
 import stops { RunError, Fault, Stop, Request, Frame };
 import instr { Instr };
 import labels { Tracker };
+import compound;
 import text;
 import numbers;
 
@@ -339,6 +340,10 @@ impl Vm {
             .Not(a, b) => {
                 self.set(a, Value.Bool(self.get(b).is_false()));
             }
+            .NewArr(_) | .NewRec(_) | .Append(_, _) | .GetI(_, _, _) | .SetI(_, _, _) | .SetF(_, _, _) | .GetF(_, _, _) | .HasF(_, _, _) => {
+                let base = self.base();
+                compound.step(i, mut self.stack, base)?;
+            }
             .Jmp(d) => {
                 self.jump(d as i64);
             }
@@ -387,28 +392,11 @@ impl Vm {
         for i in 0..effect.params as i64 {
             args.push(self.stack[self.base() + a as i64 + i]);
         }
-        // `load` checked that every identity position is an argument.
-        let identity = effect.identity.map(fun(p) = args[p as i64]);
         let mut depends = self.tracker.branch();
         for i in 0..effect.params as i64 {
             depends = labels.union(depends, self.tracker.labels[self.base() + a as i64 + i]);
         }
-        Request {
-            seq: seq,
-            effect: e,
-            name: effect.name,
-            kind: effect.kind,
-            doubt: effect.doubt,
-            timeout: effect.timeout,
-            keys: effect.keys,
-            fresh: effect.fresh,
-            untrusted: effect.untrusted,
-            vouches: effect.vouches,
-            trusted: effect.trusted,
-            args: args,
-            identity: identity,
-            depends: depends,
-        }
+        Request.for_effect(effect, e, seq, args, depends)
     }
 
     /**

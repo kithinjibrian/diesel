@@ -7,7 +7,7 @@
  */
 
 import value { Value };
-import program { EffectKind, Doubt, Fresh };
+import program { Effect, EffectKind, Doubt, Fresh };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -42,6 +42,18 @@ public enum Fault {
     StillWaiting(string),
     /** `run` or `resume` was called after the program returned or stopped at a fault. */
     Finished,
+    /** An instruction that needs an array got something else; holds its name, the register and its value. */
+    NotAnArray(string, u8, Value),
+    /** An instruction that needs a record got something else; holds its name, the register and its value. */
+    NotARecord(string, u8, Value),
+    /** A field's name isn't a string; holds the instruction's name, the register and its value. */
+    NotAString(string, u8, Value),
+    /** An index outside an array; holds the instruction's name, the index and the array's length. */
+    OutOfRange(string, i64, i64),
+    /** A record has no field of that name; holds the instruction's name and the field's. */
+    NoField(string, string),
+    /** An array or record would pass a limit; holds the instruction's name and which. */
+    TooBig(string, string),
 } with Eq
 
 impl Display for Fault {
@@ -55,6 +67,12 @@ impl Display for Fault {
         .NotWaiting => "resumed, but no effect is waiting",
         .StillWaiting(name) => "run again while waiting for effect \"{name}\"",
         .Finished => "the program has already ended",
+        .NotAnArray(name, r, v) => "{name} needs an array, but r{r} holds {v.kind()} {v}",
+        .NotARecord(name, r, v) => "{name} needs a record, but r{r} holds {v.kind()} {v}",
+        .NotAString(name, r, v) => "{name} needs a field's name as a string, but r{r} holds {v.kind()} {v}",
+        .OutOfRange(name, i, n) => "{name}'s index {i} is outside an array of {n}",
+        .NoField(name, field) => "{name} found no field {field.debug()}",
+        .TooBig(name, why) => "{name} would make {why}",
     };
 }
 
@@ -116,4 +134,28 @@ struct Frame {
     base: i64,
     /** The caller's register waiting for this call's result; the entry's frame never uses it. */
     result: u8,
+}
+
+impl Request {
+    /**
+     * Returns the request for effect number `e`, declared as `effect`,
+     * asked at place `seq` with `args`, resting on `depends`.
+     */
+    fun for_effect(effect: Effect, e: u16, seq: i64, args: Value[], depends: i64[]): Request = Request {
+        seq: seq,
+        effect: e,
+        name: effect.name,
+        kind: effect.kind,
+        doubt: effect.doubt,
+        timeout: effect.timeout,
+        keys: effect.keys,
+        fresh: effect.fresh,
+        untrusted: effect.untrusted,
+        vouches: effect.vouches,
+        trusted: effect.trusted,
+        args: args,
+        // `load` checked that every identity position is an argument.
+        identity: effect.identity.map(fun(p) = args[p as i64]),
+        depends: depends,
+    };
 }

@@ -1,0 +1,79 @@
+/**
+ * JSON at the boundary: answers from the world arrive as JSON and become
+ * values, and values go out as JSON. Objects are records, arrays are
+ * arrays, and whole numbers, strings, booleans and `null` are themselves;
+ * a fraction is refused, since a program holds whole numbers only.
+ *
+ * Takes no capabilities: a host reads and writes the text.
+ */
+
+import std.json;
+import text { MAX_BYTES };
+import value { Value, Field, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
+
+/**
+ * Returns the value JSON text stands for.
+ *
+ * Errors: the reason, for text that isn't JSON, holds a fraction, or
+ * breaks a limit values keep.
+ */
+public fun from_json(t: string): Result<Value, string> = match json.parse(t) {
+    .Ok(j) => converted(j, 0),
+    .Err(e) => Err(e.message()),
+};
+
+/** Returns a JSON value inside `depth` arrays and objects as a value. */
+fun converted(j: json.Value, depth: i64): Result<Value, string> = match j {
+    .Null => Ok(Value.Nil),
+    .Bool(b) => Ok(Value.Bool(b)),
+    .Integer(n) => Ok(Value.Int(n)),
+    .Float(f) => Err("{f} isn't a whole number, and a program holds whole numbers only"),
+    .Text(s) => if s.len > MAX_BYTES { Err("a string over 1 MiB") } else { Ok(Value.Str(s)) },
+    .Array(xs) => {
+        if depth >= MAX_DEPTH {
+            return Err("values nest over {MAX_DEPTH} deep");
+        }
+        if xs.len > MAX_ITEMS {
+            return Err("an array of over {MAX_ITEMS} elements");
+        }
+        let mut items: Value[] = [];
+        for x of xs {
+            items.push(converted(x, depth + 1)?);
+        }
+        Ok(Value.Arr(items))
+    }
+    .Object(members) => {
+        if depth >= MAX_DEPTH {
+            return Err("values nest over {MAX_DEPTH} deep");
+        }
+        if members.len > MAX_FIELDS {
+            return Err("a record of over {MAX_FIELDS} fields");
+        }
+        // A record keeps its fields sorted by name, whatever order the text gave.
+        let names = members.keys().sort();
+        let mut fields: Field[] = [];
+        for name of names {
+            fields.push(Field { name: name, value: converted(members[name], depth + 1)? });
+        }
+        Ok(Value.Rec(fields))
+    }
+};
+
+/** Returns a value as JSON text; a refusal is `{"refused": REASON}`. */
+public fun to_json(v: Value): string = json.stringify(json_of(v)).unwrap_or("null");
+
+fun json_of(v: Value): json.Value = match v {
+    .Nil => json.Value.Null,
+    .Bool(b) => json.Value.Bool(b),
+    .Int(n) => json.Value.Integer(n),
+    .Str(s) => json.Value.Text(s),
+    .Refused(why) => json.Value.Object(Map { "refused": json.Value.Text(why) }),
+    .Arr(items) => json.Value.Array(items.map(fun(x) = json_of(x))),
+    .Rec(fields) => {
+        let mut members: Map<string, json.Value> = Map {};
+        for f of fields {
+            members[f.name] = json_of(f.value);
+        }
+        json.Value.Object(members)
+    }
+};

@@ -4,7 +4,7 @@
  * Doesn't do arithmetic or comparisons on them: that's the run loop.
  */
 
-/** A value in a register: an int, a bool, a string, a refusal or nil. */
+/** A value in a register: an int, a bool, a string, a refusal, nil, an array or a record. */
 public enum Value {
     /** A 64-bit whole number. Instructions say whether to read it as signed. */
     Int(i64),
@@ -16,17 +16,57 @@ public enum Value {
     Refused(string),
     /** No value: what a fresh register holds, and what a function returning nothing gives back. */
     Nil,
+    /** Values found by position, from 0. Never changed: changing one makes a new array. */
+    Arr(Value[]),
+    /**
+     * Values found by name, the fields sorted by name and each name once,
+     * so records with the same fields are equal however they were built.
+     * Never changed: changing one makes a new record.
+     */
+    Rec(Field[]),
+} with Key
+
+/** The most elements an array may hold. */
+const MAX_ITEMS: i64 = 65_536;
+
+/** The most fields a record may hold. */
+const MAX_FIELDS: i64 = 1_024;
+
+/** How deep arrays and records may nest: a value inside 32 others is the deepest. */
+const MAX_DEPTH: i64 = 32;
+
+/** Returns how deep a value nests: 0 for a scalar, one more than its deepest part for an array or record. */
+fun depth(v: Value): i64 = match v {
+    .Arr(items) => 1 + items.iter().fold(0, fun(d, x) = bigger(d, depth(x))),
+    .Rec(fields) => 1 + fields.iter().fold(0, fun(d, f) = bigger(d, depth(f.value))),
+    _ => 0,
+};
+
+fun bigger(a: i64, b: i64): i64 = if a > b { a } else { b };
+
+/** One field of a record: its name and its value. */
+public struct Field {
+    public name: string,
+    public value: Value,
 } with Key
 
 impl Display for Value {
     fun show(self): string = match self {
-        .Int(n) => "{n}",
-        .Bool(b) => "{b}",
         .Str(s) => s,
-        .Refused(why) => "refused: {why}",
-        .Nil => "nil",
+        other => inner(other),
     };
 }
+
+/** A value as it reads inside an array or a record: as `PRINT` writes it, but strings quoted. */
+fun inner(v: Value): string = match v {
+    .Int(n) => "{n}",
+    .Bool(b) => "{b}",
+    .Str(s) => s.debug(),
+    .Refused(why) => "refused: {why}",
+    .Nil => "nil",
+    .Arr(items) => "[" + items.map(fun(x) = inner(x)).join(", ") + "]",
+    .Rec(fields) => "{{" + fields.map(fun(f) = "{f.name}: {inner(f.value)}").join(", ") + "}}",
+};
 
 impl Value {
     /** Returns whether the value counts as false in a test: only `false` and `nil` do, not `0`. */
@@ -35,12 +75,17 @@ impl Value {
         _ => false,
     };
 
-    /** Returns the name of the value's kind, for messages: `int`, `bool`, `string`, `refusal` or `nil`. */
+    /**
+     * Returns the name of the value's kind, for messages: `int`, `bool`,
+     * `string`, `refusal`, `nil`, `array` or `record`.
+     */
     public fun kind(self): string = match self {
         .Int(_) => "int",
         .Bool(_) => "bool",
         .Str(_) => "string",
         .Refused(_) => "refusal",
         .Nil => "nil",
+        .Arr(_) => "array",
+        .Rec(_) => "record",
     };
 }

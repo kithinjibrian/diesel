@@ -3,8 +3,9 @@
  *
  * Its modules live beside this file in `src/`:
  * - `instr` encodes instructions into 32-bit words and decodes them;
- * - `value` holds what a register can hold; `text` and `numbers` do the work
- *   of the string and integer instructions;
+ * - `value` holds what a register can hold; `text`, `numbers` and
+ *   `compound` do the work of the string, integer, array and record
+ *   instructions, and `json_values` turns JSON into values and back;
  * - `program` lays a program out as its sections;
  * - `load` checks a program before it runs, with `flow` finding where each
  *   branch's paths meet and what they could write;

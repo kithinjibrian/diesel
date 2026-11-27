@@ -481,4 +481,7 @@ private fun registers(i: Instr): u8[] = match i {
     .Len(a, b) => [a, b],
     .Str(a, b) => [a, b],
     .Refused(a, b) => [a, b],
+    .NewArr(a) | .NewRec(a) => [a],
+    .Append(a, b) => [a, b],
+    .GetI(a, b, c) | .SetI(a, b, c) | .SetF(a, b, c) | .GetF(a, b, c) | .HasF(a, b, c) => [a, b, c],
 };

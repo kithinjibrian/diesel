@@ -148,8 +148,8 @@ fun bytes_that_arent_a_journal_are_refused() {
     wrong[0] = 0;
     assert_eq(journal.restore(wrong), Err(JournalRestoreError.NotAJournal));
     let mut version = b;
-    version[4] = 9;
-    assert_eq(journal.restore(version), Err(JournalRestoreError.UnknownVersion(9)));
+    version[4] = 99;
+    assert_eq(journal.restore(version), Err(JournalRestoreError.UnknownVersion(99)));
     let mut long = b;
     long.push(1);
     assert_eq(journal.restore(long), Err(JournalRestoreError.TrailingBytes(1)));
