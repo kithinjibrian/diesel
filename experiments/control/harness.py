@@ -132,6 +132,11 @@ class World:
         if name == "withdrawn":
             at = s.get("withdrawn_at")
             return at is not None and self.now >= self.start + at
+        if name == "ship":
+            def do():
+                self.did(text)
+                return True
+            return self.keyed("ship", key, None, do)
         if name in ("sms", "set_address", "void_label"):
             self.did(text)
             return True

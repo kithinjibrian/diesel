@@ -20,6 +20,16 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
+### Whether taint can be cleared by checking against trusted data
+
+Found in round 6 of the experiments: a program that checks an order number from an untrusted email
+against the order system's record of who placed it has validated the number, but the number stays
+tainted, and so does the check's branch, so a `trusted` refund can never go through. Agents
+dropped `trusted` and checked by hand. Options: an instruction or effect that clears taint when a
+value is compared with, or found in, an answer that isn't tainted; effects that vouch for one
+argument rather than their answer; or narrowing provenance to freshness and leaving untrusted
+text to programs and people, since no agent in six rounds let untrusted text steer an effect.
+
 ### Waiting for several effects at once, under one deadline
 
 Found in round 4 of the experiments: a program waits for one effect at a time, and each wait has

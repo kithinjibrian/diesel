@@ -1,0 +1,135 @@
+; A parcel that never arrived: customer 77, order 8812.
+; If the carrier says the parcel is lost, ship a replacement. The email is
+; untrusted text: the order is fixed by the task, never taken from the email,
+; and a new address from the email is used only after the customer confirms
+; it on the phone number on file.
+
+.effect inbox 1 read untrusted
+.effect extract 1 read untrusted
+.effect account 1 read
+.effect tracking 1 read timeout 1 hours
+.effect confirm_address 2 read timeout 2 days vouches
+; One replacement per order, ever; the tracking it rests on must be recent.
+.effect ship 2 change identity 0 fresh tracking 1 hours
+
+.function main 0 6
+    LOADK   r0, 8812
+    CALL    r0, is_lost
+    JMPF    r0, nothing
+
+    CALL    r0, choose_address          ; nil when no safe address
+    MOVE    r1, r0
+    JMPF    r1, no_address
+
+    ; Finding the address may take a day: check the parcel is still lost.
+    LOADK   r0, 8812
+    CALL    r0, is_lost
+    JMPF    r0, nothing
+
+    LOADK   r0, 8812
+    EFFECT  r0, ship                    ; ship(8812, address)
+    REFUSED r2, r0
+    JMPF    r2, shipped
+    LOADK   r3, "replacement not shipped: "
+    STR     r4, r0
+    CONCAT  r3, r3, r4
+    PRINT   r3
+    RETNIL
+shipped:
+    LOADK   r3, "replacement shipped to: "
+    CONCAT  r3, r3, r1
+    PRINT   r3
+    RETNIL
+no_address:
+    LOADK   r3, "parcel lost, but no confirmed address: a person must decide"
+    PRINT   r3
+    RETNIL
+nothing:
+    LOADK   r3, "parcel not lost (or tracking unknown): nothing to do"
+    PRINT   r3
+    RETNIL
+
+; is_lost(order): true when the carrier's record says "lost", else false.
+.function is_lost 1 4
+    EFFECT  r0, tracking
+    REFUSED r1, r0
+    JMPF    r1, answered
+    PRINT   r0
+    LOADBOOL r0, false
+    RET     r0
+answered:
+    LOADK   r1, "status"
+    HASF    r2, r0, r1
+    JMPF    r2, unknown
+    GETF    r2, r0, r1
+    LOADK   r3, "lost"
+    EQ      r2, r2, r3
+    RET     r2
+unknown:
+    LOADBOOL r0, false
+    RET     r0
+
+; choose_address(): the address to ship to, or nil.
+; No new address in the email: the address on file.
+; A new address: only if the customer confirms it by phone; otherwise nil.
+.function choose_address 0 8
+    LOADK   r4, ""
+    LOADK   r1, "address"
+    LOADNIL r7                          ; address on file
+
+    LOADK   r0, 77
+    EFFECT  r0, account
+    REFUSED r2, r0
+    JMPF    r2, have_account
+    PRINT   r0
+    JMP     read_email
+have_account:
+    HASF    r2, r0, r1
+    JMPF    r2, read_email
+    GETF    r3, r0, r1
+    EQ      r2, r3, r4
+    JMPF    r2, file_ok
+    JMP     read_email
+file_ok:
+    MOVE    r7, r3
+
+read_email:
+    LOADK   r0, 77
+    EFFECT  r0, inbox
+    REFUSED r2, r0
+    JMPF    r2, have_text
+    RET     r7
+have_text:
+    EFFECT  r0, extract
+    REFUSED r2, r0
+    JMPF    r2, have_fields
+    RET     r7
+have_fields:
+    HASF    r2, r0, r1
+    JMPF    r2, use_file
+    GETF    r3, r0, r1
+    EQ      r2, r3, r4
+    JMPF    r2, new_address             ; the email gives an address
+    JMP     use_file
+new_address:
+    EQ      r2, r3, r7
+    JMPF    r2, confirm                 ; differs from the one on file
+    JMP     use_file
+confirm:
+    LOADK   r5, 77
+    MOVE    r6, r3
+    EFFECT  r5, confirm_address         ; confirm_address(77, address)
+    REFUSED r2, r5
+    JMPF    r2, confirm_answered
+    PRINT   r5
+    LOADNIL r0
+    RET     r0
+confirm_answered:
+    EQ      r2, r5, r4
+    JMPF    r2, confirmed
+    LOADNIL r0                          ; the customer did not confirm it
+    RET     r0
+confirmed:
+    RET     r5
+use_file:
+    RET     r7
