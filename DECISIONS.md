@@ -16,8 +16,8 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **Built-in functions:** functions the VM provides rather than the program, such as input and
-  output, and whether `PRINT` stays once they exist.
+- **Effects:** how a program asks for an effect (decision 16 says the VM stops and hands the
+  request to its caller), how effects are declared, and whether `PRINT` becomes the first one.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
 ---
@@ -475,3 +475,52 @@ then exactly what it was: empty where there was no name.
 
 **Rules out:** inventing names for unnamed functions, which would change the names section on
 every round trip and could clash with real names.
+
+### 15. diesel is a VM for durable programs
+
+**Decision:** diesel exists to run durable programs: programs that survive crashes, long waits and
+deploys, written mostly by agents. Three rules follow, and every later decision is checked against
+them:
+
+- **every rule about effects is enforced by the machine,** not left to documentation: what an
+  effect is, what identifies it, what its replies mean, and who may perform it;
+- **the journal of effects is the truth;** a saved run is a cache of it, and replaying the journal
+  against new code is how a change is checked;
+- **the VM is deterministic,** whichever way runs recover.
+
+It stays a learning project first: the work is built as a thin slice that proves these rules end
+to end (the VM yields effects, effects are declared, runs are saved, effects are journaled,
+journals are replayed, runs are simulated), with everything else studied and recorded, not built.
+
+**Why:** A study of durability, tested against hand-walked crash scenarios, 23 public incidents and
+refund agents written by three coding agents, found that the mechanics are well served by today's
+engines and well learned by agents. What goes wrong is what effects mean: all three agent-written
+programs could refund twice without breaking any documented rule. A VM can enforce those rules for
+any bytecode, which a library in a general-purpose language can't, and its determinism makes whole
+runs testable by simulation.
+
+**Rules out:** a general-purpose VM competing on speed or ecosystem, and claims of exactly-once
+that the other side of an effect can't back.
+
+### 16. The VM computes and yields; a host library does everything else
+
+**Decision:** The work is split three ways.
+
+- **The VM** runs instructions deterministically, and holds all of a run's state in one value that
+  can be saved, checked and restored. It never touches the outside world: when a program needs an
+  effect, the VM stops and hands the request to its caller, and continues when it's given the
+  result. A run waiting for anything (a reply, a person, a timer) is a stopped VM.
+- **The program format and loader** carry the program's declarations about its effects and check
+  them before anything runs, so the rules hold for bytecode from any source.
+- **A host library,** also written in Lugha, performs effects and keeps the journal: keys, stored
+  requests, replies, retries, time, and later the inbox and leases.
+
+The languages that target diesel and the tools built on it (inspection, migration, reconciliation)
+sit outside both.
+
+**Why:** A guarantee that matters must hold at the lowest layer that can enforce it, and the VM
+can't trust whatever produced its bytecode. Keeping the outside world out of the VM keeps it
+deterministic and testable, extends the rule that the VM core takes no capabilities, and lets the
+same run be driven live, from a journal, or by a simulator, by changing only the host.
+
+**Rules out:** I/O instructions in the VM, and the VM calling back into host code while it runs.
