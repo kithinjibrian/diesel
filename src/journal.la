@@ -145,6 +145,19 @@ public struct Journal {
     public entries: Entry[],
     /** Entries set aside by repairs, oldest first: no longer the run's past, but asked all the same. */
     public history: SetAside[],
+    /**
+     * Effects a repair sends to answer what the run did wrongly, in the
+     * order they go; the run waits until all are done.
+     */
+    public compensations: Compensation[],
+} with Eq
+
+/** An effect a repair sends to answer one the run did wrongly. */
+public struct Compensation {
+    /** The place of the effect it answers, now in the history. */
+    public seq: i64,
+    /** The effect sent: unsent while `sent_at` is 0; a refusal leaves it in doubt. */
+    public entry: Entry,
 } with Eq
 
 /** An entry a repair took out of a run's past, kept so the journal still says everything it asked. */
@@ -160,7 +173,12 @@ public struct SetAside {
 
 impl Journal {
     /** Returns an empty journal for the run named `run`. */
-    public fun new(run: string): Self = Self { run: run, entries: [], history: [] };
+    public fun new(run: string): Self = Self {
+        run: run,
+        entries: [],
+        history: [],
+        compensations: [],
+    };
 
     /**
      * Says what a host may do with the effect a run asks for, recording it

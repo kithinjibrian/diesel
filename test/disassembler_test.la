@@ -351,6 +351,7 @@ fun an_effect_prints_by_name() {
                 untrusted: false,
                 vouches: false,
                 trusted: false,
+                compensate: "",
                 identity: [],
             },
         ],

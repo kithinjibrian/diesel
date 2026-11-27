@@ -2,6 +2,22 @@
 
 What each finished piece of work changed, newest first.
 
+## Compensating what a diverging run already did
+
+- An effect may declare `compensate NAME`: the effect that answers it when a repair finds it was
+  done wrongly, given its arguments and then its answer. `load` refuses one on a read, one that
+  isn't declared, the effect itself, a read, and one that doesn't take one more argument.
+- A repair now covers runs whose divergent past did something: each done effect with a
+  compensation is answered by it, last done first, before the fixed code takes over. A refused
+  effect is set aside freely; one that may or may not have happened must be answered first.
+- Compensations are effects like any other, recorded before they are sent and keyed `undo:` and
+  the key of what they answer; a refused one is in doubt, for a person. The run's own effects wait
+  until they are done.
+- The example host answers them with `answer PROGRAM RUN undo SEQ VALUE`.
+  `examples/restock.dasm` refunds the whole order; `examples/restock_fixed.dasm` keeps a 50
+  restocking fee: a run repaired to it reverses the refund, then refunds 350 under a new key.
+- Journals keep their compensations (format 8).
+
 ## Repairing a run that diverges without having acted on the world
 
 - A run whose past no longer fits a fixed program can be repaired, when everything from where

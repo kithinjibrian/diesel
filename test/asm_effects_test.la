@@ -59,6 +59,7 @@ fun effect_lines_build_the_effects_section_in_order() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [],
         },
         Effect {
@@ -72,6 +73,7 @@ fun effect_lines_build_the_effects_section_in_order() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [],
         },
     ]);
@@ -268,6 +270,7 @@ fun each_kind_and_identity_reads() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [],
         },
         Effect {
@@ -281,6 +284,7 @@ fun each_kind_and_identity_reads() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [],
         },
         Effect {
@@ -294,6 +298,7 @@ fun each_kind_and_identity_reads() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [0],
         },
         Effect {
@@ -307,6 +312,7 @@ fun each_kind_and_identity_reads() {
             untrusted: false,
             vouches: false,
             trusted: false,
+            compensate: "",
             identity: [0, 1],
         },
     ]);
@@ -367,7 +373,7 @@ fun identity_needs_positions() {
     assert_eq(
         e2.problem,
         AsmProblem.Expected(
-            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, or the end of the line",
+            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, compensate, or the end of the line",
             "the name \"by\"",
         ),
     );

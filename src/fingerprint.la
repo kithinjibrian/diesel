@@ -41,6 +41,7 @@ fun encoded(p: Program): u8[] {
         out.push(if e.untrusted { 1 } else { 0 });
         out.push(if e.vouches { 1 } else { 0 });
         out.push(if e.trusted { 1 } else { 0 });
+        put_text(mut out, e.compensate);
         put_len(mut out, e.fresh.len);
         for f of e.fresh {
             put_text(mut out, f.effect);

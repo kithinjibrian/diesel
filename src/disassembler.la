@@ -53,7 +53,8 @@ public fun disassemble(p: Program): Result<string, LoadError> {
         } else {
             ""
         }) + (if e.trusted { " trusted" } else { "" });
-        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{fresh}{trust}{identity}\n";
+        let undo = if e.compensate == "" { "" } else { " compensate " + e.compensate };
+        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{fresh}{trust}{undo}{identity}\n";
     }
     if effects.len > 0 {
         text = text + "\n";

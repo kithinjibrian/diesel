@@ -33,7 +33,8 @@ refund that was reversed.
 - **The plan agreed in discussion:** repair in two PRPs; this is the second. It extends the plan
   of decision 32: entries that did something are compensated, then set aside like reads.
 - `src/journal.la` is at 460 lines: compensations get their own module, `src/compensate.la`, which
-  records and answers them in the journal.
+  records and answers them in the journal. `src/host.la` is at 420: repairs for a host move to
+  `src/host_repair.la`.
 - Changes `src/program.la`, `src/asm_effect_line.la`, `src/load.la`, `src/fingerprint.la`,
   `src/disassembler.la`, `src/journal.la`, `src/journal_bytes.la`, `src/repair.la`, `src/host.la`,
   `src/runs.la`, `examples/host.la`; adds `src/compensate.la`, `test/compensate_test.la`,
@@ -67,7 +68,8 @@ refund that was reversed.
   answers is still done, and a person makes it right and answers it `true`.
 - **The run waits until every compensation is done.** `apply` records them; the host gives them
   one at a time, as `Waiting` with `undoing: true` and the intent's `seq` the place it answers;
-  `host.answer_undo(text, run, journal, seq, reply, now)` (and `runs.answer_undo`) answers one;
+  `host_repair.answer_undo(text, journal, seq, reply, now)` (and `runs.answer_undo`) answers one,
+  the run kept by its journal alone while they wait;
   after the last, the repaired run goes on. Answering the run's own effects while a
   compensation waits is refused (`Undoing(seq)`).
 - **No freshness or trust checks on compensations:** they aren't the program's decisions; a person
@@ -99,22 +101,22 @@ refund that was reversed.
   still done; only a person can decide what makes it right.
 
 ## TESTS
-- [ ] `test/compensate_test.la`: the objective's plan, applied, with its compensation recorded
+- [x] `test/compensate_test.la`: the objective's plan, applied, with its compensation recorded
       and keyed; compensations in reverse order; a refused entry set aside without one; a done
       `change` without `compensate`: `NeedsCompensation`; a pending one: `NeedsAnswer`; the run
       waiting until the last compensation is done; answering the run while one waits: `Undoing`;
       `Unknown` sending it again with its key; `NotDone` in doubt; the new refund's key
       `refund/8812~1`; compensations saved and restored.
-- [ ] `test/load_test.la` or `test/asm_effects_test.la`: each `Compensate…` refusal; the clause
+- [x] `test/load_test.la` or `test/asm_effects_test.la`: each `Compensate…` refusal; the clause
       prints back.
-- [ ] `test/repair_test.la`: still passes, sets and irreversible effects now `NeedsCompensation`
+- [x] `test/repair_test.la`: still passes, sets and irreversible effects now `NeedsCompensation`
       only when undeclared.
 
 ## ACCEPTANCE
-- [ ] The objective's three commands work by hand.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
-- [ ] DECISIONS.md: a decision for compensations.
+- [x] The objective's three commands work by hand.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG, TODO and CLAUDE.md updated
+- [x] DECISIONS.md: a decision for compensations.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Compensations are declared in the fixed program,** as an effect given the original's

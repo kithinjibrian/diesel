@@ -1,0 +1,121 @@
+/**
+ * Repairs for a host: previewing and making the repair of a run that no
+ * longer fits a fixed program, and sending the compensations it needs
+ * before the run goes on.
+ *
+ * While compensations wait, the run is kept only by its journal: the
+ * repaired run is rebuilt by replay each time, so a run whose fixed
+ * program ends right after them still has its compensations sent. Takes no
+ * capabilities, like `host`.
+ */
+
+import compensate { Undo };
+import host { Step, Waiting, Refusal };
+import journal { Journal, Reply };
+import load { Loaded };
+import repair as repairs;
+import replay { Replayed };
+import runner { Outcome, Failure };
+import stops { Stop };
+
+/** What a repair through the host gave. */
+public enum Repaired {
+    /** What repairing would do; nothing changed. Also a plan that couldn't be applied. */
+    Preview(repairs.Plan),
+    /** The repair was made: its first compensation, or where the repaired run has got to, saved. */
+    Applied(Step),
+    /** The program or the journal couldn't be read. */
+    Refused(Refusal),
+}
+
+/**
+ * Plans the repair of a run, by its saved journal, against the fixed
+ * program `text`, and, when `apply` is true and the plan is a repair,
+ * makes it: its compensations wait first, then the repaired run goes on
+ * until an effect waits or it ends. Applying is the approval of the
+ * plan's preview; nothing else applies it.
+ */
+public fun repair(text: string, saved_journal: u8[], apply: bool, now: i64): Repaired {
+    let (loaded, log) = match prepared(text, saved_journal) {
+        .Ok(both) => both,
+        .Err(r) => {
+            return Repaired.Refused(r);
+        }
+    };
+    if !apply {
+        return Repaired.Preview(repairs.plan(loaded, log));
+    }
+    match repairs.apply(loaded, log, now) {
+        .Ok((repaired, moved)) => Repaired.Applied(onwards(repaired, moved, now)),
+        .Err(p) => Repaired.Preview(p),
+    }
+}
+
+/**
+ * Records `given` as the reply to the compensation for effect `seq`, which
+ * must be the next one, and goes on: to the next compensation, or, after
+ * the last, to the repaired run.
+ */
+public fun answer_undo(text: string, saved_journal: u8[], seq: i64, given: Reply, now: i64): Step {
+    let (loaded, log) = match prepared(text, saved_journal) {
+        .Ok(both) => both,
+        .Err(r) => {
+            return Step.Refused(r);
+        }
+    };
+    let mut j = log;
+    match compensate.finish(mut j, seq, given, now) {
+        .Ok(_) => onwards(j, replay.replay(loaded, j), now),
+        .Err(e) => Step.Refused(Refusal.Journal(e)),
+    }
+}
+
+/** The fixed program, loaded, and the run's journal. */
+fun prepared(text: string, saved_journal: u8[]): Result<(Loaded, Journal), Refusal> {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Err(Refusal.Failed(f));
+        }
+    };
+    match journal.restore(saved_journal) {
+        .Ok(j) => Ok((loaded, j)),
+        .Err(e) => Err(Refusal.JournalRestoring(e)),
+    }
+}
+
+/**
+ * Goes on with a repaired run: its next compensation waits, if one does;
+ * else the run, as replay left it, goes on.
+ */
+fun onwards(log: Journal, moved: Replayed, now: i64): Step {
+    let mut j = log;
+    let (i, in_doubt) = match compensate.next(mut j, now) {
+        .Some(.Send(i)) => (i, false),
+        .Some(.InDoubt(i)) => (i, true),
+        .None => {
+            return resumed(j, moved, now);
+        }
+    };
+    Step.Waiting(Waiting {
+        intent: i,
+        in_doubt: in_doubt,
+        run: [],
+        journal: j.save(),
+        printed: [],
+        undoing: true,
+    })
+}
+
+/** The repaired run going on once its compensations are done. What replaying printed was printed before. */
+fun resumed(j: Journal, moved: Replayed, now: i64): Step = match moved {
+    .Moved(m) => match m.request() {
+        .Some(r) => host.go(m, j, m.output().len, Ok(Stop.Yield(r)), now),
+        .None => Step.Refused(Refusal.NotWaiting(-1, -1)),
+    },
+    .Ended(_, v) => Step.Ended(Outcome { output: [], result: Ok(v) }),
+    .Diverged(d) => match d.fault {
+        .Some(e) => Step.Ended(Outcome { output: [], result: Err(Failure.Running(e)) }),
+        .None => Step.Refused(Refusal.Diverged(d)),
+    },
+};

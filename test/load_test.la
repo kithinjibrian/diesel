@@ -256,6 +256,7 @@ fun approve(): Effect = Effect {
     untrusted: false,
     vouches: false,
     trusted: false,
+    compensate: "",
     identity: [],
 };
 
@@ -276,6 +277,7 @@ fun a_program_with_effects_loads_and_keeps_them() {
                 untrusted: false,
                 vouches: false,
                 trusted: false,
+                compensate: "",
                 identity: [],
             },
         ],
@@ -303,6 +305,7 @@ fun effect_arguments_past_the_window_are_refused() {
         untrusted: false,
         vouches: false,
         trusted: false,
+        compensate: "",
         identity: [],
     };
     let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
@@ -329,6 +332,7 @@ fun an_effect_with_no_name_is_refused() {
                 untrusted: false,
                 vouches: false,
                 trusted: false,
+                compensate: "",
                 identity: [],
             },
         ],
@@ -368,6 +372,7 @@ fun effects_are_checked_before_the_entry() {
                     untrusted: false,
                     vouches: false,
                     trusted: false,
+                    compensate: "",
                     identity: [],
                 },
             ],
@@ -391,6 +396,7 @@ fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effe
     untrusted: false,
     vouches: false,
     trusted: false,
+    compensate: "",
     identity: identity,
 };
 

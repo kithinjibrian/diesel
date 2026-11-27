@@ -10,6 +10,7 @@
  *     lughac run examples/host.la -- check PROGRAM RUN
  *     lughac run examples/host.la -- tick PROGRAM RUN
  *     lughac run examples/host.la -- repair PROGRAM RUN [--apply]
+ *     lughac run examples/host.la -- answer PROGRAM RUN undo SEQ (VALUE | refused REASON | unknown)
  *
  * `start` runs the program until an effect waits, records it in the
  * journal, saves the run and its journal together in `RUN.record`, and
@@ -37,7 +38,10 @@
  * changes nothing. `repair` says how a run that doesn't fit would be
  * repaired: the reads from where it diverges set aside, and the program
  * taking over from there; or which effect, done or maybe done, stops it.
- * With `--apply` it makes the repair: running it is the approval.
+ * With `--apply` it makes the repair: running it is the approval. Effects
+ * the old code did, answered by a compensation the program declares, wait
+ * first as `compensation for effect SEQ`; `answer … undo SEQ` answers one,
+ * and after the last the run goes on.
  *
  * The host performs nothing itself: a person answers each effect. Exits 0
  * when an effect waits or the run returned; 1 when a stage refused the
@@ -45,7 +49,8 @@
  * or a file that can't be read or written.
  */
 
-import diesel.host { Step, Waiting, Check, Repaired };
+import diesel.host { Step, Waiting, Check };
+import diesel.host_repair { Repaired };
 import diesel.repair { Plan };
 import diesel.runs;
 import diesel.store { Store, Stored, Conflict };
@@ -53,7 +58,7 @@ import diesel.journal { Reply };
 import diesel.runner { Outcome };
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN | repair PROGRAM RUN [--apply]";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN | repair PROGRAM RUN [--apply] | answer PROGRAM RUN undo SEQ (VALUE | refused REASON | unknown)";
 
 fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
     let now = match env.get("DIESEL_NOW") {
@@ -69,7 +74,10 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
     let me = env.get("DIESEL_HOST").unwrap_or("host");
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
-    let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
+    // `answer PROGRAM RUN undo SEQ …` answers a repair's compensation: the reply is one word on.
+    let undoing = args.len >= 5 && args[4] == "undo";
+    let at = if undoing { 5 } else { 4 };
+    let answering = (args.len == at + 2 || args.len == at + 3) && args[1] == "answer";
     let checking = args.len == 4 && args[1] == "check";
     let ticking = args.len == 4 && args[1] == "tick";
     let repairing = (args.len == 4 || args.len == 5 && args[4] == "--apply") && args[1] == "repair";
@@ -112,16 +120,16 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
     } else if ticking {
         runs.tick(mut st, text, run, me, now, LEASE)
     } else {
-        let reply = if args.len == 7 && args[5] == "refused" {
-            Some(Reply.NotDone(args[6]))
-        } else if args.len == 6 && args[5] == "unknown" {
+        let reply = if args.len == at + 3 && args[at + 1] == "refused" {
+            Some(Reply.NotDone(args[at + 2]))
+        } else if args.len == at + 2 && args[at + 1] == "unknown" {
             Some(Reply.Unknown)
-        } else if args.len == 6 {
-            value_of(args[5]).map(fun(v) = Reply.Done(v))
+        } else if args.len == at + 2 {
+            value_of(args[at + 1]).map(fun(v) = Reply.Done(v))
         } else {
             None
         };
-        let (seq, given) = match (parse_i64(args[4]), reply) {
+        let (seq, given) = match (parse_i64(args[at]), reply) {
             (.Some(s), .Some(r)) => (s, r),
             _ => {
                 console.eprintln(
@@ -130,6 +138,14 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
                 return 2;
             }
         };
+        if undoing {
+            return report(
+                console,
+                program,
+                run,
+                runs.answer_undo(mut st, text, run, me, seq, given, now, LEASE),
+            );
+        }
         match runs.journal_of(st, run) {
             .Some(j) if host.late(j, seq, now) => {
                 console.println(
@@ -140,6 +156,11 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
         }
         runs.answer(mut st, text, run, me, seq, given, now, LEASE)
     };
+    report(console, program, run, step)
+}
+
+/** Prints where a run has got to, and returns the exit code. */
+fun report(console: Console, program: string, run: string, step: Step): i32 {
     match step {
         .Waiting(w) => {
             for line of w.printed {
@@ -278,7 +299,8 @@ fun waits(w: Waiting): string {
     } else {
         ""
     };
-    "effect {i.seq} waits: {call}, key {i.key}{doubt}"
+    let what = if w.undoing { "compensation for effect" } else { "effect" };
+    "{what} {i.seq} waits: {call}, key {i.key}{doubt}"
 }
 
 /** Returns the value an answer on the command line names, if it names one. */

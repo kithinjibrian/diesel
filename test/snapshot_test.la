@@ -25,6 +25,7 @@ fun approve(): Effect = Effect {
     untrusted: false,
     vouches: false,
     trusted: false,
+    compensate: "",
     identity: [],
 };
 

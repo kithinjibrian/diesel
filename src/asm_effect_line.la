@@ -2,8 +2,8 @@
  * Reads a `.effect` line on its own: `.effect NAME PARAMS KIND`, then, in
  * any order, at most one each of `doubt ask` or `doubt skip`, `timeout N
  * UNIT`, `keys N UNIT`, and `identity` with argument positions, and any
- * number of `fresh NAME N UNIT` and `fresh N UNIT`, and the words
- * `untrusted`, `vouches` and `trusted`. `UNIT` is `seconds`, `minutes`,
+ * number of `fresh NAME N UNIT` and `fresh N UNIT`, the words
+ * `untrusted`, `vouches` and `trusted`, and `compensate NAME`. `UNIT` is `seconds`, `minutes`,
  * `hours` or `days`.
  *
  * Doesn't know about other effects or the program being read: the reader
@@ -47,6 +47,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
     let mut untrusted = false;
     let mut vouches = false;
     let mut trusted = false;
+    let mut compensate: Option<string> = None;
     let mut at = start + 4;
     while at < end {
         let t = tokens[at];
@@ -88,6 +89,19 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                 trusted = true;
                 at += 1;
             }
+            .Name(word) if word == "compensate" && compensate.is_none() => {
+                if at + 1 >= end {
+                    return Err(fail(line, AsmProblem.BadEffectLine));
+                }
+                let n = tokens[at + 1];
+                compensate = Some(match n.kind {
+                    .Name(named) => named,
+                    k => {
+                        return Err(fail(n, AsmProblem.Expected("an effect's name", "{k}")));
+                    }
+                });
+                at += 2;
+            }
             .Name(word) if word == "keys" && keys.is_none() => {
                 keys = Some(duration_at(tokens, at + 1, end, line)?);
                 at += 3;
@@ -97,7 +111,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                     fail(
                         t,
                         AsmProblem.Expected(
-                            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, or the end of the line",
+                            "identity, doubt, timeout, keys, fresh, untrusted, vouches, trusted, compensate, or the end of the line",
                             "{k}",
                         ),
                     ),
@@ -118,6 +132,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
         untrusted: untrusted,
         vouches: vouches,
         trusted: trusted,
+        compensate: compensate.unwrap_or(""),
     };
     Ok((e, token))
 }

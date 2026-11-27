@@ -1,0 +1,312 @@
+import diesel.assembler;
+import diesel.host { Step, Waiting, Refusal };
+import diesel.host_repair { Repaired };
+import diesel.journal { Journal, Reply };
+import diesel.load { Loaded, Problem };
+import diesel.disassembler;
+import diesel.repair { Plan, Next };
+import diesel.runs;
+import diesel.store { MemoryStore };
+import diesel.value { Value };
+
+// Compensations: a repair answers what the old code did wrongly before the
+// fixed code takes over.
+
+const T: i64 = 1_700_000_000;
+
+/** Refunds the order's amount, then waits for the customer to confirm. */
+fun restock(): string = [
+    ".effect order 1 read",
+    ".effect refund 2 change identity 0",
+    ".effect confirm 1 read",
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, order",
+    "    MOVE    r1, r0",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, refund",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, confirm",
+    "    RET     r0",
+].join("\n");
+
+/** The same, keeping a 50 restocking fee, its refund compensated by reversing it. */
+fun restock_fixed(): string = [
+    ".effect order 1 read",
+    ".effect refund 2 change identity 0 compensate reverse_refund",
+    ".effect reverse_refund 3 change",
+    ".effect confirm 1 read",
+    ".function main 0 3",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, order",
+    "    MOVE    r1, r0",
+    "    LOADK   r2, 50",
+    "    SUB     r1, r1, r2",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, refund",
+    "    LOADK   r0, 8812",
+    "    EFFECT  r0, confirm",
+    "    RET     r0",
+].join("\n");
+
+/** Effects x and y, each with its compensation, and a wait w. */
+fun xyw(): string[] = [
+    ".effect x 1 change compensate ux",
+    ".effect y 1 change compensate uy",
+    ".effect ux 2 change",
+    ".effect uy 2 change",
+    ".effect w 1 read",
+    ".effect plain 1 change",
+];
+
+/** A program asking one effect of each name in `names`, in order, then returning the last answer. */
+fun asks(declared: string[], names: string[]): string {
+    let mut lines = declared;
+    lines.push(".function main 0 2");
+    for n of names {
+        lines.push("    LOADK   r0, 1");
+        lines.push("    EFFECT  r0, " + n);
+    }
+    lines.push("    RET     r0");
+    lines.join("\n")
+}
+
+fun loaded(text: string): Loaded = load.load(assembler.assemble(text).unwrap()).unwrap();
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected an effect to wait, got {other.debug()}"),
+};
+
+/** Starts `text` as run "o" and gives each reply in turn, returning where it waits. */
+fun run_to(text: string, replies: Reply[]): Waiting {
+    let mut w = waiting(host.start(text, "o", T));
+    for r of replies {
+        w = waiting(host.answer(text, w.run, w.journal, w.intent.seq, r, T + 1));
+    }
+    w
+}
+
+fun done(v: Value): Reply = Reply.Done(v);
+
+/** The restock run: refunded 400, waiting for the customer to confirm. */
+fun refunded(): Waiting = run_to(restock(), [done(Value.Int(400)), done(Value.Bool(true))]);
+
+fun log(w: Waiting): Journal = journal.restore(w.journal).unwrap();
+
+fun the_repair(p: Plan): repair.Repair = match p {
+    .Repair(r) => r,
+    other => panic("expected a repair, got {other.debug()}"),
+};
+
+fun applied(r: Repaired): Step = match r {
+    .Applied(s) => s,
+    other => panic("expected it applied, got {other.debug()}"),
+};
+
+@test
+fun a_done_refund_is_compensated_then_set_aside() {
+    let p = repair.plan(loaded(restock_fixed()), log(refunded()));
+    let r = the_repair(p);
+    assert_eq(r.at, 1);
+    assert_eq(r.set_aside.map(fun(e) = e.effect), ["refund", "confirm"]);
+    assert_eq(r.compensations.len, 1);
+    let c = r.compensations[0];
+    assert_eq(c.seq, 1);
+    assert_eq(c.entry.effect, "reverse_refund");
+    assert_eq(c.entry.args, [Value.Int(8812), Value.Int(400), Value.Bool(true)]);
+    assert_eq(c.entry.key, "undo:refund/8812");
+    assert_eq(
+        "{p}",
+        [
+            "diverges at effect 1: the run recorded refund(8812, 400), the new program asks refund(8812, 350)",
+            "repair: compensate effect 1 with reverse_refund(8812, 400, true);",
+            "        set aside effect 1, refund(8812, 400), answered true; effect 2, confirm(8812), not yet answered;",
+            "        then refund(8812, 350) waits",
+        ].join("\n"),
+    );
+}
+
+@test
+fun compensations_go_last_done_first() {
+    let w = run_to(asks(xyw(), ["x", "y", "w"]), [done(Value.Int(1)), done(Value.Int(2))]);
+    let r = the_repair(repair.plan(loaded(asks(xyw(), ["w"])), log(w)));
+    assert_eq(r.compensations.map(fun(c) = c.entry.effect), ["uy", "ux"]);
+    assert_eq(r.compensations.map(fun(c) = c.seq), [1, 0]);
+}
+
+@test
+fun a_refused_entry_changed_nothing_and_is_set_aside_without_one() {
+    let w = run_to(asks(xyw(), ["plain", "w"]), [Reply.NotDone("declined")]);
+    let r = the_repair(repair.plan(loaded(asks(xyw(), ["w"])), log(w)));
+    assert_eq(r.compensations.len, 0);
+    assert_eq(r.set_aside.map(fun(e) = e.effect), ["plain", "w"]);
+}
+
+@test
+fun a_done_effect_without_a_compensation_still_cant_be_repaired() {
+    let w = run_to(asks(xyw(), ["plain", "w"]), [done(Value.Int(1))]);
+    match repair.plan(loaded(asks(xyw(), ["w"])), log(w)) {
+        .NeedsCompensation(seq, e) => {
+            assert_eq(seq, 0);
+            assert_eq(e.effect, "plain");
+        }
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun an_effect_that_may_have_happened_must_be_answered_first() {
+    // Waiting at the refund: it may or may not have been sent.
+    let w = run_to(restock(), [done(Value.Int(400))]);
+    let p = repair.plan(loaded(restock_fixed()), log(w));
+    match p {
+        .NeedsAnswer(seq, e) => {
+            assert_eq(seq, 1);
+            assert_eq(e.effect, "refund");
+        }
+        other => panic("{other.debug()}"),
+    }
+    assert_eq(
+        "{p}",
+        "can't be repaired yet: effect 1, refund(8812, 400), may have been done; answer it first, after checking with the other side",
+    );
+}
+
+@test
+fun the_run_waits_for_its_compensation_then_goes_on_under_a_new_key() {
+    let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
+    assert(undo.undoing);
+    assert(!undo.in_doubt);
+    assert_eq(undo.intent.seq, 1);
+    assert_eq(undo.intent.effect, "reverse_refund");
+    assert_eq(undo.intent.key, "undo:refund/8812");
+    // The run's own effects wait until it is done.
+    assert_eq(
+        host.answer(restock_fixed(), undo.run, undo.journal, 1, done(Value.Bool(true)), T),
+        Step.Refused(Refusal.Undoing(1)),
+    );
+    let next = waiting(
+        host_repair.answer_undo(restock_fixed(), undo.journal, 1, done(Value.Bool(true)), T),
+    );
+    assert(!next.undoing);
+    assert_eq(next.intent.effect, "refund");
+    assert_eq(next.intent.args, [Value.Int(8812), Value.Int(350)]);
+    // Not the reversed refund's key: the other side would take it for that one.
+    assert_eq(next.intent.key, "refund/8812~1");
+}
+
+@test
+fun an_unknown_reply_sends_the_compensation_again_with_its_key() {
+    let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
+    let again = waiting(
+        host_repair.answer_undo(restock_fixed(), undo.journal, 1, Reply.Unknown, T),
+    );
+    assert(again.undoing);
+    assert(!again.in_doubt);
+    assert_eq(again.intent.key, "undo:refund/8812");
+}
+
+@test
+fun a_refused_compensation_is_in_doubt_until_a_person_answers_it() {
+    let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
+    let doubt = waiting(
+        host_repair.answer_undo(
+            restock_fixed(),
+            undo.journal,
+            1,
+            Reply.NotDone("already paid out"),
+            T,
+        ),
+    );
+    assert(doubt.undoing);
+    assert(doubt.in_doubt);
+    // Made right by hand, and answered: the run goes on.
+    let next = waiting(
+        host_repair.answer_undo(restock_fixed(), doubt.journal, 1, done(Value.Bool(true)), T),
+    );
+    assert_eq(next.intent.effect, "refund");
+}
+
+@test
+fun answering_a_compensation_that_doesnt_wait_is_refused() {
+    let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
+    match host_repair.answer_undo(restock_fixed(), undo.journal, 0, done(Value.Bool(true)), T) {
+        .Refused(.Journal(_)) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_run_that_ends_after_its_compensations_ends() {
+    let w = run_to(asks(xyw(), ["x", "w"]), [done(Value.Int(1))]);
+    let fixed = asks(xyw(), []);
+    let undo = waiting(applied(host_repair.repair(fixed, w.journal, true, T)));
+    assert_eq(undo.intent.effect, "ux");
+    match host_repair.answer_undo(fixed, undo.journal, 0, done(Value.Bool(true)), T) {
+        .Ended(_) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun compensations_are_saved_and_restored() {
+    let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
+    let j = log(undo);
+    assert_eq(j.compensations.len, 1);
+    assert_eq(journal.restore(j.save()), Ok(j));
+}
+
+@test
+fun a_run_kept_in_a_store_is_compensated_under_its_lease() {
+    let mut st = MemoryStore.new();
+    let _ = runs.start(mut st, restock(), "o", "A", T, 300);
+    let _ = runs.answer(mut st, restock(), "o", "A", 0, done(Value.Int(400)), T, 300);
+    let _ = runs.answer(mut st, restock(), "o", "A", 1, done(Value.Bool(true)), T, 300);
+    let _ = runs.repair(mut st, restock_fixed(), "o", "A", true, T, 300);
+    // Its name isn't free while it is being repaired.
+    assert_eq(runs.start(mut st, restock(), "o", "A", T, 300), Step.Refused(Refusal.Exists));
+    match runs.answer_undo(mut st, restock_fixed(), "o", "A", 1, done(Value.Bool(true)), T, 300) {
+        .Waiting(w) => assert_eq(w.intent.key, "refund/8812~1"),
+        other => panic("{other.debug()}"),
+    }
+}
+
+// Declarations.
+
+fun problem(lines: string[]): Problem {
+    match load.load(assembler.assemble(asks(lines, [])).unwrap()) {
+        .Err(e) => e.problem,
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+@test
+fun compensations_that_cant_be_are_refused() {
+    assert_eq(
+        problem([".effect r 1 read compensate u", ".effect u 2 change"]),
+        Problem.CompensateOnRead("r"),
+    );
+    assert_eq(
+        problem([".effect x 1 change compensate nope"]),
+        Problem.CompensateUnknown("x", "nope"),
+    );
+    assert_eq(problem([".effect x 1 change compensate x"]), Problem.CompensateSelf("x"));
+    assert_eq(
+        problem([".effect x 1 change compensate u", ".effect u 2 read"]),
+        Problem.CompensateIsRead("x", "u"),
+    );
+    assert_eq(
+        problem([".effect x 1 change compensate u", ".effect u 1 change"]),
+        Problem.CompensateArity("x", "u"),
+    );
+}
+
+@test
+fun compensate_clauses_read_and_print_back() {
+    let p = assembler.assemble(restock_fixed()).unwrap();
+    assert_eq(p.effects[1].compensate, "reverse_refund");
+    let printed = disassembler.disassemble(p).unwrap();
+    assert(printed.contains(".effect refund 2 change compensate reverse_refund identity 0\n"));
+    assert_eq(assembler.assemble(printed), Ok(p));
+}

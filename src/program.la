@@ -94,6 +94,11 @@ public struct Effect {
     public vouches: bool,
     /** Whether it may not rest on untrusted text. */
     public trusted: bool,
+    /**
+     * The effect that answers this one when a repair finds it was done
+     * wrongly, given its arguments and then its answer; empty for none.
+     */
+    public compensate: string,
 } with Eq
 
 /** A whole program: its sections. */

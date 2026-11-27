@@ -942,3 +942,31 @@ everything it asked, for audit and so keys stay unique.
 **Rules out, for now:** compensations (the next step), repairing several divergences at once,
 automatic repairs, and declaring what old runs lacked instead of setting entries aside.
 
+### 33. What a diverging run did is compensated first, by an effect the fixed program declares
+
+**Decision:** A `set`, `change` or `irreversible` effect may declare `compensate NAME`: another
+effect that changes something, given the effect's arguments and then its answer. When a repair
+finds, from the divergence on, an entry that was done, the fixed program's compensation for it is
+sent before the run goes on, last done first, and the entry is then set aside like a read. An
+entry that was refused changed nothing and is set aside without one. A done entry without a
+declared compensation still stops the repair (`NeedsCompensation`), and one that may or may not
+have happened stops it until it is answered (`NeedsAnswer`).
+
+Compensations are recorded in the journal before they are sent, keyed `undo:` and the key of what
+they answer. Their replies follow the rules for any effect: unknown sends again with the key, in
+doubt past its lifetime or for an irreversible one; a refused compensation is in doubt, for a
+person. They carry no freshness or trust checks. While one waits, the run is kept by its journal
+alone and its own effects can't be answered (`Undoing`); after the last, the repaired run, rebuilt
+by replay, goes on.
+
+**Why:** The fixed program declares them because whoever fixes the bug knows what the old code did
+wrong, and the old program may be gone. The answer is an argument because undoing usually needs
+it (a refund's id). Compensating something that may not have happened could do harm, such as
+charging a customer, so its answer comes first. Everything waits for the compensations because
+the fixed code may redo what is being undone. A refused compensation leaves the wrong effect done,
+which only a person can make right. The run is kept by its journal, not a saved run, so a fixed
+program that ends right after the divergence still gets its compensations sent.
+
+**Rules out, for now:** compensating a compensation, compensations in the simulator, answering a
+doubtful entry automatically, and partial repairs.
+

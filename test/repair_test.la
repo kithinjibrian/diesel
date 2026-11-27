@@ -1,5 +1,6 @@
 import diesel.assembler;
-import diesel.host { Step, Waiting, Repaired, Refusal };
+import diesel.host { Step, Waiting, Refusal };
+import diesel.host_repair { Repaired };
 import diesel.journal { Journal, Entry, EntryState, Reply, Begin, SetAside };
 import diesel.load { Loaded };
 import diesel.program { EffectKind };
@@ -193,7 +194,7 @@ fun a_run_past_a_changed_read_is_repaired_and_the_place_gets_a_new_key() {
 }
 
 @test
-fun a_divergent_past_that_may_have_acted_needs_a_compensation() {
+fun a_divergent_past_that_acted_needs_a_compensation_and_one_that_may_have_an_answer() {
     // The refund was done: setting it aside would leave it done.
     let done = run_to(waits(), [Value.Int(400), Value.Bool(true)]);
     let mut j = log(done);
@@ -205,10 +206,11 @@ fun a_divergent_past_that_may_have_acted_needs_a_compensation() {
         "{repair.plan(loaded(waits_fixed()), j)}",
         "can't be repaired: effect 2, refund(8812, 400), was done, and only a compensation can undo it",
     );
-    // Pending: it may have been sent.
-    let pending = log(done);
-    assert_eq(needs(repair.plan(loaded(waits_fixed()), pending)).0, 2);
-    assert("{repair.plan(loaded(waits_fixed()), pending)}".contains("may have been done"));
+    // Pending: it may have been sent, so it must be answered first.
+    match repair.plan(loaded(waits_fixed()), log(done)) {
+        .NeedsAnswer(seq, _) => assert_eq(seq, 2),
+        other => panic("{other.debug()}"),
+    }
 }
 
 @test
@@ -285,11 +287,11 @@ fun a_second_divergence_after_a_repair_is_planned_again() {
 @test
 fun the_host_previews_without_changing_anything_and_applies_when_told() {
     let w = run_to(waits(), [Value.Int(400)]);
-    match host.repair(waits_fixed(), w.journal, false, T) {
+    match host_repair.repair(waits_fixed(), w.journal, false, T) {
         .Preview(p) => assert_eq(the_repair(p).at, 1),
         other => panic("{other.debug()}"),
     }
-    match host.repair(waits_fixed(), w.journal, true, T) {
+    match host_repair.repair(waits_fixed(), w.journal, true, T) {
         .Applied(.Waiting(after)) => {
             assert_eq(after.intent.effect, "refund");
             assert_eq(log(after).history.len, 1);

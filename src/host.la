@@ -21,7 +21,7 @@ import journal {
     Reply,
     After,
 };
-import repair as repairs;
+import compensate;
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot { RestoreError };
@@ -44,6 +44,12 @@ public struct Waiting {
     public journal: u8[],
     /** The lines printed since the run started or was restored. */
     public printed: string[],
+    /**
+     * Whether it is a compensation a repair sends, answered with
+     * `host_repair.answer_undo`; its intent's `seq` is the place of the
+     * effect it answers. The run is then kept only by its journal.
+     */
+    public undoing: bool,
 } with Eq
 
 /** Why a host refused to go on; nothing changed, and there is nothing to save. */
@@ -70,6 +76,8 @@ public enum Refusal {
     Exists,
     /** There is no run of that name. */
     NoRun,
+    /** A repair's compensation for effect `seq` waits, and must be done before the run goes on. */
+    Undoing(i64),
 } with Eq
 
 impl Display for Refusal {
@@ -85,6 +93,7 @@ impl Display for Refusal {
         .Fenced(token) => "the run was taken over (its token is now {token}); nothing was written",
         .Exists => "a run of that name exists already",
         .NoRun => "there is no run of that name",
+        .Undoing(seq) => "the compensation for effect {seq} waits; answer it with undo first",
     };
 }
 
@@ -205,6 +214,13 @@ fun restored(text: string, saved_run: u8[], saved_journal: u8[]): Result<(Vm, Jo
             return Err(Step.Refused(Refusal.JournalRestoring(e)));
         }
     };
+    // A repair's compensations go before anything the run does.
+    match compensate.waiting(log) {
+        .Some(seq) => {
+            return Err(Step.Refused(Refusal.Undoing(seq)));
+        }
+        .None => {}
+    }
     let machine = match snapshot.restore(loaded, saved_run) {
         .Ok(m) => m,
         // The program changed since the run was saved: move the run to it by
@@ -312,6 +328,7 @@ fun waiting(m: Vm, j: Journal, already: i64, i: Intent, in_doubt: bool): Step = 
         run: run,
         journal: j.save(),
         printed: since(m, already),
+        undoing: false,
     }),
     // A run waiting for an effect always saves.
     .Err(_) => panic("a waiting run couldn't be saved"),
@@ -362,59 +379,4 @@ public fun check(text: string, saved_journal: u8[]): Check {
         .Ended(_, _) => Check.Fits(-1),
         .Diverged(d) => Check.Diverges(d),
     }
-}
-
-/** What a repair through the host gave. */
-public enum Repaired {
-    /** What repairing would do; nothing changed. Also a plan that couldn't be applied. */
-    Preview(repairs.Plan),
-    /** The repair was made: where the repaired run has got to, saved. */
-    Applied(Step),
-    /** The program or the journal couldn't be read. */
-    Refused(Refusal),
-}
-
-/**
- * Plans the repair of a run, by its saved journal, against the fixed
- * program `text`, and, when `apply` is true and the plan is a repair,
- * makes it and runs the repaired run on until an effect waits or it ends.
- * Applying is the approval of the plan's preview; nothing else applies it.
- */
-public fun repair(text: string, saved_journal: u8[], apply: bool, now: i64): Repaired {
-    let loaded = match runner.prepared(text) {
-        .Ok(l) => l,
-        .Err(f) => {
-            return Repaired.Refused(Refusal.Failed(f));
-        }
-    };
-    let log = match journal.restore(saved_journal) {
-        .Ok(j) => j,
-        .Err(e) => {
-            return Repaired.Refused(Refusal.JournalRestoring(e));
-        }
-    };
-    if !apply {
-        return Repaired.Preview(repairs.plan(loaded, log));
-    }
-    let (repaired, moved) = match repairs.apply(loaded, log, now) {
-        .Ok(both) => both,
-        .Err(p) => {
-            return Repaired.Preview(p);
-        }
-    };
-    // What replaying printed was printed before: only what follows is new.
-    Repaired.Applied(match moved {
-        .Moved(m) => {
-            let already = m.output().len;
-            match m.request() {
-                .Some(r) => go(m, repaired, already, Ok(Stop.Yield(r)), now),
-                .None => Step.Refused(Refusal.NotWaiting(-1, -1)),
-            }
-        }
-        .Ended(_, v) => Step.Ended(Outcome { output: [], result: Ok(v) }),
-        .Diverged(d) => match d.fault {
-            .Some(e) => Step.Ended(Outcome { output: [], result: Err(Failure.Running(e)) }),
-            .None => Step.Refused(Refusal.Diverged(d)),
-        },
-    })
 }

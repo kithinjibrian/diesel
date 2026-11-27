@@ -5,9 +5,9 @@ What's next, in order. Each becomes a PRP when it's started.
 The thin slice that proves diesel's purpose (decision 15) is done. Next is the core: the rest of
 what makes the durability guarantees complete, each tested in the simulator as it lands.
 
-1. **Compensations:** for a run whose divergent past did something (a refund, a set, an email),
-   a declared compensating effect, rehearsed and approved, so it can be repaired too; the example
-   host falls back to replay for a run file it can't read.
+1. **Repairs in the simulator:** a run repaired to a fixed program under crashes and lost replies,
+   checking no effect is done twice and every compensation once; the example host falls back to
+   replay for a run file it can't read.
 
 Smaller, when needed: races in the simulator; a store backed by a real database (a new `Store`,
 nothing else).

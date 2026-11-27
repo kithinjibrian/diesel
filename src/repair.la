@@ -3,16 +3,20 @@
  * that diverges changed nothing outside: those entries are set aside, and
  * the fixed program takes over from where they began.
  *
- * Only reads can be set aside. A read changed nothing, and the fixed code
- * reads again what it needs. Every other kind may have left a mark the
- * fixed code wouldn't undo: a set it never writes again, a change, an
- * irreversible effect; those need a compensation, and are named instead.
- * Repairs the first divergence only: the repaired run is checked again.
+ * A read, or an effect that was refused, changed nothing, and the fixed
+ * code asks again what it needs: it is set aside. Every other kind may
+ * have left a mark the fixed code wouldn't undo: a set it never writes
+ * again, a change, an irreversible effect. One that was done is answered
+ * by the compensation the fixed program declares for it, sent before the
+ * run goes on, then set aside; without one, it is named instead. One that
+ * may or may not have happened must be answered first. Repairs the first
+ * divergence only: the repaired run is checked again.
  */
 
-import journal { Journal, Entry, EntryState, SetAside };
+import journal { Journal, Entry, EntryState, SetAside, Compensation };
 import load { Loaded };
-import program { EffectKind };
+import compensate;
+import program { Effect, EffectKind };
 import replay { Replayed, Divergence };
 import stops { Request, RunError };
 import value { Value };
@@ -33,8 +37,10 @@ public struct Repair {
     public at: i64,
     /** How they disagree there. */
     public why: Divergence,
-    /** The entries from `at` on, in order, all reads: what the repair sets aside. */
+    /** The entries from `at` on, in order: what the repair sets aside. */
     public set_aside: Entry[],
+    /** What it sends first to answer those that were done, last done first. */
+    public compensations: Compensation[],
     /** What the run would do next. */
     public then: Next,
 } with Eq
@@ -46,10 +52,17 @@ public enum Plan {
     /** It doesn't, and setting aside the divergent past repairs it. */
     Repair(Repair),
     /**
-     * It doesn't, and the entry at this place, from the divergence on, may
-     * have changed the world: only a compensation can answer it.
+     * It doesn't, and the entry at this place, from the divergence on,
+     * changed the world, and the fixed program declares no compensation
+     * for it.
      */
     NeedsCompensation(i64, Entry),
+    /**
+     * It doesn't, and the entry at this place, from the divergence on, may
+     * or may not have happened: it must be answered before anything can
+     * be compensated.
+     */
+    NeedsAnswer(i64, Entry),
 } with Eq
 
 impl Display for Plan {
@@ -62,7 +75,13 @@ impl Display for Plan {
                 parts.push("effect {r.at + i}, {call(e.effect, e.args)}, {state(e.state)}");
             }
             let what = if parts.len == 0 { "nothing" } else { parts.join("; ") };
-            "diverges {r.why}\nrepair: set aside {what}; then {next(r.then)}"
+            if r.compensations.len == 0 {
+                return "diverges {r.why}\nrepair: set aside {what}; then {next(r.then)}";
+            }
+            let undo = r.compensations.map(
+                fun(c) = "effect {c.seq} with {call(c.entry.effect, c.entry.args)}",
+            ).join("; ");
+            "diverges {r.why}\nrepair: compensate {undo};\n        set aside {what};\n        then {next(r.then)}"
         }
         .NeedsCompensation(seq, e) => {
             let did = match e.state {
@@ -71,6 +90,7 @@ impl Display for Plan {
             };
             "can't be repaired: effect {seq}, {call(e.effect, e.args)}, {did}, and only a compensation can undo it"
         }
+        .NeedsAnswer(seq, e) => "can't be repaired yet: effect {seq}, {call(e.effect, e.args)}, may have been done; answer it first, after checking with the other side",
     };
 }
 
@@ -86,9 +106,30 @@ public fun plan(fixed: Loaded, j: Journal): Plan {
         }
     };
     let at = clamp(d.seq, j.entries.len);
+    let mut compensations: Compensation[] = [];
     for i in at..j.entries.len {
-        if j.entries[i].kind != EffectKind.Read {
-            return Plan.NeedsCompensation(i, j.entries[i]);
+        let e = j.entries[i];
+        if e.kind == EffectKind.Read {
+            continue;
+        }
+        match e.state {
+            .Refused(_) => {}
+            .Pending => {
+                return Plan.NeedsAnswer(i, e);
+            }
+            .Done(v) => {
+                let by: Effect[] = fixed.effects().iter().filter(
+                    fun(o) = o.name == e.effect && o.compensate != "",
+                ).collect();
+                if by.len == 0 {
+                    return Plan.NeedsCompensation(i, e);
+                }
+                let undo: Effect[] = fixed.effects().iter().filter(
+                    fun(o) = o.name == by[0].compensate,
+                ).collect();
+                // The last thing done is undone first, as sagas do.
+                compensations = [compensate.planned(i, e, undo[0], v)] + compensations;
+            }
         }
     }
     let mut set_aside: Entry[] = [];
@@ -99,6 +140,7 @@ public fun plan(fixed: Loaded, j: Journal): Plan {
         at: at,
         why: d,
         set_aside: set_aside,
+        compensations: compensations,
         then: next_of(replay.replay(fixed, before(j, at))),
     })
 }
@@ -126,6 +168,9 @@ public fun apply(fixed: Loaded, j: Journal, now: i64): Result<(Journal, Replayed
             reason: REASON,
             set_aside_at: now,
         });
+    }
+    for c of r.compensations {
+        repaired.compensations.push(c);
     }
     Ok((repaired, replay.replay(fixed, repaired)))
 }

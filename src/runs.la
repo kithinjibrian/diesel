@@ -10,7 +10,8 @@
  */
 
 import bytes { Reader, put_len, put_i64, put_text };
-import host { Step, Refusal, Check, Repaired };
+import host { Step, Refusal, Check };
+import host_repair { Repaired };
 import journal { Reply };
 import store { Store, Stored };
 
@@ -159,7 +160,8 @@ public fun start<S: Store>(
             return Step.Refused(r);
         }
     };
-    if held.record.run.len > 0 {
+    // A run being compensated is kept by its journal alone: it exists too.
+    if held.record.journal.len > 0 {
         let _ = release(mut st, run, held, now);
         return Step.Refused(Refusal.Exists);
     }
@@ -183,7 +185,7 @@ public fun answer<S: Store>(
             return Step.Refused(r);
         }
     };
-    if held.record.run.len == 0 {
+    if held.record.journal.len == 0 {
         let _ = release(mut st, run, held, now);
         return Step.Refused(Refusal.NoRun);
     }
@@ -206,7 +208,7 @@ public fun tick<S: Store>(
             return Step.Refused(r);
         }
     };
-    if held.record.run.len == 0 {
+    if held.record.journal.len == 0 {
         let _ = release(mut st, run, held, now);
         return Step.Refused(Refusal.NoRun);
     }
@@ -239,7 +241,7 @@ public fun repair<S: Store>(
 ): Repaired {
     if !apply {
         return match journal_of(st, run) {
-            .Some(j) => host.repair(text, j, false, now),
+            .Some(j) => host_repair.repair(text, j, false, now),
             .None => Repaired.Refused(Refusal.NoRun),
         };
     }
@@ -253,13 +255,38 @@ public fun repair<S: Store>(
         let _ = release(mut st, run, held, now);
         return Repaired.Refused(Refusal.NoRun);
     }
-    match host.repair(text, held.record.journal, true, now) {
+    match host_repair.repair(text, held.record.journal, true, now) {
         .Applied(step) => Repaired.Applied(finish(mut st, run, held, step, now)),
         other => {
             let _ = release(mut st, run, held, now);
             other
         }
     }
+}
+
+/** Gives the compensation for effect `seq` of run `run` its reply, holding the run's lease for the command. */
+public fun answer_undo<S: Store>(
+    mut st: S,
+    text: string,
+    run: string,
+    holder: string,
+    seq: i64,
+    given: Reply,
+    now: i64,
+    length: i64,
+): Step {
+    let held = match acquire(mut st, run, holder, now, length) {
+        .Ok(h) => h,
+        .Err(r) => {
+            return Step.Refused(r);
+        }
+    };
+    if held.record.journal.len == 0 {
+        let _ = release(mut st, run, held, now);
+        return Step.Refused(Refusal.NoRun);
+    }
+    let step = host_repair.answer_undo(text, held.record.journal, seq, given, now);
+    finish(mut st, run, held, step, now)
 }
 
 /**

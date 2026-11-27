@@ -1,0 +1,136 @@
+/**
+ * The compensations a repair leaves in a run's journal: which one goes
+ * next, and recording their replies.
+ *
+ * A compensation is an effect like any other, recorded before it is sent
+ * and sent again with its key when its reply is unknown, but it isn't the
+ * program's: it answers an effect the old code did wrongly, and a person
+ * approved it with the repair. So it has no freshness or trust checks, and
+ * a refusal leaves the wrong effect done: it is in doubt, for a person to
+ * make right.
+ */
+
+import journal { Journal, Entry, EntryState, Compensation, Intent, JournalError, Reply };
+import program { Effect, EffectKind, Doubt };
+import value { Value };
+
+/** What a host does with the next compensation. */
+public enum Undo {
+    /** Send it, with exactly this key and these arguments, then answer it. */
+    Send(Intent),
+    /**
+     * It may have been done but its reply is unknown, past its key's
+     * lifetime or irreversible; or it was refused: a person checks and answers it.
+     */
+    InDoubt(Intent),
+} with Eq
+
+/**
+ * Returns the compensation that answers entry `e`, done at place `seq`
+ * with `answer`, by the effect `by`: given the entry's arguments and then
+ * its answer, keyed by the entry's own key, which is never used again.
+ */
+fun planned(seq: i64, e: Entry, by: Effect, answer: Value): Compensation {
+    let mut args = e.args;
+    args.push(answer);
+    Compensation {
+        seq: seq,
+        entry: Entry {
+            effect: by.name,
+            kind: by.kind,
+            doubt: Doubt.Ask,
+            timeout: 0,
+            keys: by.keys,
+            sent_at: 0,
+            answered_at: 0,
+            fresh: [],
+            depends: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
+            tainted: false,
+            taint_from: "",
+            args: args,
+            key: "undo:" + e.key,
+            state: EntryState.Pending,
+        },
+    }
+}
+
+/**
+ * Returns what to do with the first compensation not yet done, recording
+ * it as sent at `now` the first time; `None` when every one is done.
+ */
+public fun next(mut j: Journal, now: i64): Option<Undo> {
+    for n in 0..j.compensations.len {
+        let c = j.compensations[n];
+        let i = journal.intent(c.seq, c.entry);
+        match c.entry.state {
+            .Done(_) => {}
+            .Refused(_) => {
+                return Some(Undo.InDoubt(i));
+            }
+            .Pending => {
+                if c.entry.sent_at == 0 {
+                    j.compensations[n].entry.sent_at = now;
+                    return Some(Undo.Send(i));
+                }
+                // Sent before without an answer: as for any effect, it goes again
+                // with its key only while that can't do it twice.
+                let expired = c.entry.keys > 0 && now > c.entry.sent_at + c.entry.keys;
+                if c.entry.kind == EffectKind.Irreversible || expired {
+                    return Some(Undo.InDoubt(i));
+                }
+                return Some(Undo.Send(i));
+            }
+        }
+    }
+    None
+}
+
+/**
+ * Records the reply to the compensation for place `seq`, which must be the
+ * next one: done finishes it; not done leaves it in doubt; unknown leaves
+ * it to be sent again.
+ *
+ * Errors: `NotPending` when the next compensation isn't the one for `seq`.
+ */
+public fun finish(mut j: Journal, seq: i64, reply: Reply, now: i64): Result<(), JournalError> {
+    for n in 0..j.compensations.len {
+        let c = j.compensations[n];
+        match c.entry.state {
+            .Done(_) => {}
+            _ => {
+                if c.seq != seq {
+                    return Err(JournalError.NotPending(seq));
+                }
+                match reply {
+                    .Done(v) => {
+                        j.compensations[n].entry.state = EntryState.Done(v);
+                        j.compensations[n].entry.answered_at = now;
+                    }
+                    .NotDone(why) => {
+                        j.compensations[n].entry.state = EntryState.Refused(why);
+                        j.compensations[n].entry.answered_at = now;
+                    }
+                    .Unknown => {}
+                }
+                return Ok(());
+            }
+        }
+    }
+    Err(JournalError.NotPending(seq))
+}
+
+/** Returns the place answered by the next compensation not yet done, if any. */
+public fun waiting(j: Journal): Option<i64> {
+    for c of j.compensations {
+        match c.entry.state {
+            .Done(_) => {}
+            _ => {
+                return Some(c.seq);
+            }
+        }
+    }
+    None
+}

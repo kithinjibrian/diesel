@@ -4,14 +4,14 @@
  */
 
 import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text };
-import journal { Journal, Entry, EntryState, JournalRestoreError, SetAside };
+import journal { Journal, Entry, EntryState, JournalRestoreError, SetAside, Compensation };
 import program { EffectKind, Doubt, Fresh };
 import value { Value };
 
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -28,6 +28,11 @@ fun encode(j: Journal): u8[] {
         put_entry(mut out, h.entry);
         put_text(mut out, h.reason);
         put_i64(mut out, h.set_aside_at);
+    }
+    put_len(mut out, j.compensations.len);
+    for c of j.compensations {
+        put_i64(mut out, c.seq);
+        put_entry(mut out, c.entry);
     }
     out
 }
@@ -103,10 +108,15 @@ fun decode(saved: u8[]): Result<Journal, JournalRestoreError> {
             set_aside_at: read(r.int())?,
         });
     }
+    let mut compensations: Compensation[] = [];
+    for _ in 0..read(r.len())? {
+        let seq = read(r.int())?;
+        compensations.push(Compensation { seq: seq, entry: get_entry(mut r)? });
+    }
     if r.left() > 0 {
         return Err(JournalRestoreError.TrailingBytes(r.left()));
     }
-    Ok(Journal { run: run, entries: entries, history: history })
+    Ok(Journal { run: run, entries: entries, history: history, compensations: compensations })
 }
 
 /** Reads one entry. */
