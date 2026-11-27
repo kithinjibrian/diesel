@@ -1,0 +1,20 @@
+.effect order 1 read
+.effect refund 2 change identity 0 compensate reverse_refund   ; refund(order, amount)
+.effect reverse_refund 3 change identity 0                     ; reverse_refund(order, amount, result)
+.effect confirm 1 read timeout 30 days                         ; waits for the customer
+
+.function main 0 4
+    LOADK   r0, 8812
+    EFFECT  r0, order             ; the amount paid
+    LOADK   r2, 50                ; the restocking fee the business keeps
+    SUB     r1, r0, r2            ; refund the amount paid less the fee
+    LOADK   r3, 0
+    LT      r2, r3, r1            ; anything left to refund?
+    JMPF    r2, wait              ; paid 50 or less: nothing to refund
+    LOADK   r0, 8812
+    EFFECT  r0, refund            ; refund(order, paid - 50)
+wait:
+    LOADK   r0, 8812
+    EFFECT  r0, confirm           ; true, false, or a refusal (timed out)
+    PRINT   r0
+    RETNIL

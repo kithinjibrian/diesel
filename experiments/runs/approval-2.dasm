@@ -1,0 +1,36 @@
+; A refund of 400 on order 8812 that needs a manager's approval.
+.effect ask_manager 1 change identity 0                ; ask_manager(order): queues one request per order
+.effect decision 1 read timeout 3 days                 ; decision(order): true or false, give up after 3 days
+.effect refund 2 change identity 0 keys 24 hours       ; refund(order, amount): Stripe remembers keys 24 hours
+.effect email 2 irreversible identity 0                ; email(order, text): never sent twice
+
+.function main 0 3
+    LOADK   r0, 8812                  ; the order
+    EFFECT  r0, ask_manager
+    REFUSED r1, r0
+    JMPF    r1, asked                 ; not refused: the request is queued
+    PRINT   r0                        ; the request could not be queued
+    RETNIL
+asked:
+    LOADK   r0, 8812
+    EFFECT  r0, decision              ; true, false, or a refusal (timed out)
+    REFUSED r1, r0
+    JMPF    r1, decided               ; a real answer
+    PRINT   r0                        ; no answer within 3 days: give up, no refund
+    RETNIL
+decided:
+    JMPF    r0, declined              ; false: the manager declined
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund                ; refund(8812, 400)
+    REFUSED r2, r0
+    JMPF    r2, refunded
+    PRINT   r0                        ; the refund didn't happen: don't email
+    RETNIL
+refunded:
+    LOADK   r0, 8812
+    LOADK   r1, "Your refund of 400 for order 8812 is on its way."
+    EFFECT  r0, email                 ; email(8812, text)
+    RETNIL
+declined:
+    RETNIL

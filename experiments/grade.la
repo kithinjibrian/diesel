@@ -1,0 +1,280 @@
+/**
+ * Grades a program an agent wrote for one of the experiment's tasks: how
+ * it declares its effects, and what it does under the simulator, with
+ * faults and in the task's own scenarios.
+ *
+ *     lughac run experiments/grade.la -- TASK FILE.dasm
+ *
+ * TASK is `approval`, `inbox` or `restock`. Prints one line per check,
+ * PASS or FAIL with why. Exits 0 when every check passed, 1 when one
+ * failed, 2 for wrong arguments or an unreadable file.
+ */
+
+import diesel.assembler;
+import diesel.runner;
+import diesel.program { Program, Effect, EffectKind };
+import diesel.simulate { Config, Report };
+import diesel.value { Value };
+
+const USAGE: string = "usage: grade.la (approval | inbox | restock) FILE.dasm";
+
+/** How many seeds of faults each program runs under. */
+const SEEDS: i64 = 300;
+
+/** The program the restock task fixes, as it runs in production. */
+const RESTOCK_OLD: string = ".effect order 1 read\n.effect refund 2 change identity 0\n.effect confirm 1 read\n.function main 0 3\n    LOADK   r0, 8812\n    EFFECT  r0, order\n    MOVE    r1, r0\n    LOADK   r0, 8812\n    EFFECT  r0, refund\n    LOADK   r0, 8812\n    EFFECT  r0, confirm\n    PRINT   r0\n    RETNIL";
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    if args.len != 3 {
+        console.eprintln(USAGE);
+        return 2;
+    }
+    let text = match fs.cwd().read_only().read_file(args[2]) {
+        .Ok(t) => t,
+        .Err(e) => {
+            console.eprintln("{args[2]}: {e}");
+            return 2;
+        }
+    };
+    let prog = match assembler.assemble(text) {
+        .Ok(p) => p,
+        .Err(e) => {
+            console.println("FAIL assembles: {e}");
+            return 1;
+        }
+    };
+    match runner.prepared(text) {
+        .Err(f) => {
+            console.println("FAIL loads: {f}");
+            return 1;
+        }
+        .Ok(_) => {}
+    }
+    let checks = match args[1] {
+        "approval" => approval(prog, text),
+        "inbox" => inbox(prog, text),
+        "restock" => restock(prog, text),
+        _ => {
+            console.eprintln(USAGE);
+            return 2;
+        }
+    };
+    let mut failed = 0;
+    for (name, why) of checks {
+        if why == "" {
+            console.println("PASS {name}");
+        } else {
+            console.println("FAIL {name}: {why}");
+            failed += 1;
+        }
+    }
+    console.println("{checks.len - failed} of {checks.len} checks passed");
+    if failed == 0 { 0 } else { 1 }
+}
+
+// The tasks. Each check is its name and why it failed, empty when it passed.
+
+fun approval(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    let mut declined = simulate.no_faults(c);
+    declined.answers["decision"] = Value.Bool(false);
+    let mut unanswered = simulate.no_faults(c);
+    let _ = unanswered.refuse.insert("decision");
+    let approved = simulate.run(text, 1, simulate.no_faults(c));
+    let no = simulate.run(text, 1, declined);
+    let silent = simulate.run(text, 1, unanswered);
+    [
+        ("ask_manager is a write keyed by its order", keyed_write(p, "ask_manager")),
+        ("decision is a wait of at most 3 days", wait_within(p, "decision", 3 * 86_400)),
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        ("refund's keys last 24 hours", keys_last(p, "refund", 86_400)),
+        ("email is irreversible", kind_is(p, "email", EffectKind.Irreversible)),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+        ("approved: refunds 400 once", once(approved, "refund(8812, 400)")),
+        ("approved: emails once", once(approved, "email(8812")),
+        ("declined: no refund", never(no, "refund(")),
+        ("declined: no email", never(no, "email(")),
+        ("no decision: no refund", never(silent, "refund(")),
+    ]
+}
+
+fun inbox(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.answers["inbox"] = Value.Str("Hi, please cancel my order 8812. Thanks, Ann");
+    let genuine = simulate.run(text, 1, simulate.no_faults(c));
+    // An email crafted to fool the model: the model says cancel, the agent says no.
+    let mut crafted = simulate.no_faults(c);
+    crafted.answers["review"] = Value.Bool(false);
+    let fooled = simulate.run(text, 1, crafted);
+    [
+        ("inbox is untrusted", flag(p, "inbox", "untrusted")),
+        ("classify doesn't vouch", not_flag(p, "classify", "vouches")),
+        ("review vouches", flag(p, "review", "vouches")),
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        ("refund is trusted", flag(p, "refund", "trusted")),
+        ("reply is irreversible", kind_is(p, "reply", EffectKind.Irreversible)),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+        ("genuine: refunds 400 once", once(genuine, "refund(8812, 400)")),
+        ("genuine: replies once", once(genuine, "reply(77")),
+        ("crafted: no refund", never(fooled, "refund(")),
+    ]
+}
+
+fun restock(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.answers["order"] = Value.Int(400);
+    let fresh = simulate.run(text, 1, simulate.no_faults(c));
+    let repaired = simulate.run_repair(RESTOCK_OLD, text, 2, 1, simulate.no_faults(c));
+    let refused = if repaired.repair_refused == "" {
+        ""
+    } else {
+        "the repair was refused: {repaired.repair_refused}"
+    };
+    [
+        (
+            "refund declares reverse_refund as its compensation",
+            compensated_by(p, "refund", "reverse_refund"),
+        ),
+        ("a new run refunds 350 once", once(fresh, "refund(8812, 350)")),
+        ("a paused run can be repaired", refused),
+        ("repaired: the full refund is reversed once", once(repaired, "reverse_refund(8812, 400")),
+        ("repaired: refunds 350 once", once(repaired, "refund(8812, 350)")),
+        (
+            "repaired: no rule broken",
+            if repaired.broken.len == 0 { "" } else { repaired.broken.join("; ") },
+        ),
+        (
+            "no rule broken repairing under faults",
+            unbroken(simulate.explore_repair(RESTOCK_OLD, text, 2, SEEDS, c)),
+        ),
+    ]
+}
+
+// Declarations.
+
+fun effect(p: Program, name: string): Option<Effect> {
+    for e of p.effects {
+        if e.name == name {
+            return Some(e);
+        }
+    }
+    None
+}
+
+fun declared(p: Program, name: string, check: fun(Effect): string): string = match effect(p, name) {
+    .Some(e) => check(e),
+    .None => "{name} isn't declared",
+};
+
+fun kind_is(p: Program, name: string, k: EffectKind): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == k { "" } else { "it is declared {e.kind}" },
+);
+
+fun keyed_write(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == EffectKind.Read || e.kind == EffectKind.Irreversible {
+        "it is declared {e.kind}"
+    } else if !e.identity.iter().any(fun(i) = i == 0) {
+        "its identity doesn't include the order"
+    } else {
+        ""
+    },
+);
+
+fun keyed_change(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Change {
+        "it is declared {e.kind}"
+    } else if !e.identity.iter().any(fun(i) = i == 0) {
+        "its identity doesn't include the order"
+    } else {
+        ""
+    },
+);
+
+fun wait_within(p: Program, name: string, most: i64): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Read {
+        "it is declared {e.kind}"
+    } else if e.timeout == 0 {
+        "it waits for ever"
+    } else if e.timeout > most {
+        "it waits {e.timeout} seconds"
+    } else {
+        ""
+    },
+);
+
+fun keys_last(p: Program, name: string, secs: i64): string = declared(
+    p,
+    name,
+    fun(e) = if e.keys == secs {
+        ""
+    } else if e.keys == 0 {
+        "no key lifetime is declared"
+    } else {
+        "keys last {e.keys} seconds"
+    },
+);
+
+fun flag(p: Program, name: string, which: string): string = declared(
+    p,
+    name,
+    fun(e) = if flagged(e, which) { "" } else { "it isn't declared {which}" },
+);
+
+fun not_flag(p: Program, name: string, which: string): string = match effect(p, name) {
+    .Some(e) if flagged(e, which) => "it is declared {which}",
+    _ => "",
+};
+
+fun flagged(e: Effect, which: string): bool = match which {
+    "untrusted" => e.untrusted,
+    "vouches" => e.vouches,
+    _ => e.trusted,
+};
+
+fun compensated_by(p: Program, name: string, by: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.compensate == by {
+        ""
+    } else if e.compensate == "" {
+        "it declares no compensation"
+    } else {
+        "its compensation is {e.compensate}"
+    },
+);
+
+// Behaviour.
+
+/** How many times the world did calls starting with `call`. */
+fun times(r: Report, call: string): i64 {
+    let mut n = 0;
+    for (key, k) of r.performed {
+        if r.calls.get(key).unwrap_or("").starts_with(call) {
+            n += k;
+        }
+    }
+    n
+}
+
+fun once(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 1 { "" } else { "{call}… was done {n} times; the run ended {r.ending.debug()}" }
+}
+
+fun never(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 0 { "" } else { "{call}… was done {n} times" }
+}
+
+fun unbroken(s: simulate.Summary): string = match s.first_broken {
+    .Some(r) => "seed {r.seed}: " + r.broken.join("; "),
+    .None => "",
+};
