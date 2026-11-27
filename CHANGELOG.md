@@ -2,6 +2,22 @@
 
 What each finished piece of work changed, newest first.
 
+## One run, one host
+
+- Runs live in a store behind an interface with two operations: read a record with its version,
+  and write it only if the version is unchanged. A real database can stand behind it later with
+  no other change; `MemoryStore` keeps runs in memory, and the example host keeps them in a
+  folder, one `RUN.record` each, made atomic across processes by a lock folder.
+- A run's lease, saved run and journal share one record. A host takes the lease for a command and
+  releases it after; a new holder's token is always higher than any before. A write by a host
+  whose lease was taken over is refused, and `runs.touch` lets a host confirm its lease just
+  before sending an effect, so it sends nothing once it has lost it.
+- The example host names itself with `DIESEL_HOST`; a run held by another host is busy until its
+  lease ends. `DIESEL_DIE_HOLDING` shows it, by taking the lease and stopping.
+- A race test pauses one host at each point of sending an effect while a second takes over: the
+  refund is done once each time. A host that lost its lease after confirming it may still send;
+  the other side's key keeps that to once, and irreversible effects remain the exposure.
+
 ## Text from outside can't steer an effect that must not be steered
 
 - Effects declare their trust: `untrusted` for answers that are text from outside (an inbox, a

@@ -18,6 +18,8 @@
  *   untrusted text;
  * - `host` keeps a run and its journal together for a host: starting a
  *   program, and carrying a saved run on with an answer;
+ * - `runs` keeps runs in a `store`, one host at a time, by leases and
+ *   fenced writes;
  * - `replay` replays a run's journal against a changed program, moving the
  *   run to it or saying where they disagree;
  * - `simulate` runs a program under crashes, lost and unknown replies and

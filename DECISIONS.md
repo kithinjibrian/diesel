@@ -889,3 +889,30 @@ programs keep their review before the decision.
 
 **Rules out, for now:** levels or kinds of trust, policies per argument, and taint through
 branches that didn't run (decision 28's known limit).
+
+### 31. Runs live in a store behind an interface, held by leases, every write fenced
+
+**Decision:** A `Store` offers two operations: `get(key)`, a record with its version, and
+`put_if(key, bytes, expected)`, which writes only when the version is still `expected` (0 for
+none) and returns the new one. Everything that keeps runs uses only these, so a database that
+offers compare-and-set can stand behind it with no other change. `MemoryStore` implements it; the
+example host's folder store does too, its compare-and-set made atomic across processes by a lock
+folder that `make_dir` creates only if it doesn't exist.
+
+A run is one record: its lease (holder, token, until), its saved run and its journal. A host takes
+the lease for a command, when it is free, has ended, or is its own, a new holder getting a token
+one above the last; it writes the record by compare-and-set on the version it read, and releases
+the lease. A host whose lease was taken over finds the record changed, and its write is refused
+(`Fenced`). Before sending an effect, a host confirms its lease with a fenced write of the record
+unchanged (`touch`); if refused, it sends nothing. A run waiting days holds no lease.
+
+**Why:** The user's condition was that a real store later must not mean changing this code; two
+operations are the least any database has. One record per run means one compare-and-set orders
+every writer and no stale writer can leave half its work. Tokens that only grow are Kleppmann's
+fencing; confirming just before a send narrows a host's window to the moment between that and the
+send. The rest belongs to the other side: a remote service that doesn't check tokens may receive
+an effect from a host that has just lost its lease. Keys make that harmless for keyed effects; for
+irreversible ones it is the exposure P9 records.
+
+**Rules out, for now:** renewing a lease within a command, a real database, races in the
+simulator, and clearing a lock folder left by a host that died while writing.

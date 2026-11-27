@@ -1,0 +1,247 @@
+import diesel.host { Step, Refusal };
+import diesel.journal { Reply };
+import diesel.runs { Held };
+import diesel.store { Store, MemoryStore, Stored, Conflict };
+import diesel.value { Value };
+
+// One run, one host: a store with compare-and-set, leases with tokens
+// that only grow, and writes fenced by them.
+
+const T: i64 = 1_700_000_000;
+const LEASE: i64 = 300;
+
+fun refund_text(): string = [
+    ".effect refund 2 change identity 0",
+    ".function main 0 2",
+    "    LOADK   r0, 8812",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "    RET     r0",
+].join("\n");
+
+@test
+fun a_store_writes_only_over_the_version_it_read() {
+    let mut s = MemoryStore.new();
+    assert_eq(s.put_if("k", [1], 0), Ok(1));
+    assert_eq(s.put_if("k", [2], 0), Err(Conflict { found: 1 }));
+    assert_eq(s.put_if("k", [2], 1), Ok(2));
+    assert_eq(s.get("k"), Some(Stored { bytes: [2], version: 2 }));
+    assert_eq(s.get("none"), None);
+}
+
+/** The refusal of an attempt that should have failed. */
+fun refused(r: Result<Held, Refusal>): Refusal = match r {
+    .Err(e) => e,
+    .Ok(_) => panic("expected a refusal"),
+};
+
+fun held(r: Result<Held, Refusal>): Held = match r {
+    .Ok(h) => h,
+    .Err(e) => panic("expected the lease, got {e}"),
+};
+
+@test
+fun a_lease_is_taken_when_free_ended_or_already_ones_own() {
+    let mut s = MemoryStore.new();
+    let a = held(runs.acquire(mut s, "r", "A", T, LEASE));
+    assert_eq(a.token, 1);
+    // A again, while it holds it: same token.
+    assert_eq(held(runs.acquire(mut s, "r", "A", T + 1, LEASE)).token, 1);
+    // B while A holds it: busy.
+    assert_eq(
+        refused(runs.acquire(mut s, "r", "B", T + 2, LEASE)),
+        Refusal.Busy("A", T + 1 + LEASE),
+    );
+    // B once A's lease has ended: a higher token.
+    let b = held(runs.acquire(mut s, "r", "B", T + 1 + LEASE + 1, LEASE));
+    assert_eq(b.token, 2);
+    // A back after B released: higher still, never 1 again.
+    let _ = runs.release(mut s, "r", b, T + 1000);
+    assert_eq(held(runs.acquire(mut s, "r", "A", T + 1000, LEASE)).token, 3);
+}
+
+@test
+fun a_write_by_a_host_whose_lease_was_taken_over_is_fenced() {
+    let mut s = MemoryStore.new();
+    let a = held(runs.acquire(mut s, "r", "A", T, LEASE));
+    let b = held(runs.acquire(mut s, "r", "B", T + LEASE + 1, LEASE));
+    assert_eq(refused(runs.touch(mut s, "r", a)), Refusal.Fenced(2));
+    assert(runs.touch(mut s, "r", b).is_ok());
+}
+
+@test
+fun a_command_on_a_held_run_is_busy() {
+    let mut s = MemoryStore.new();
+    let _ = runs.start(mut s, refund_text(), "r", "A", T, LEASE);
+    let _ = runs.acquire(mut s, "r", "A", T + 10, LEASE);
+    match runs.answer(
+        mut s,
+        refund_text(),
+        "r",
+        "B",
+        0,
+        Reply.Done(Value.Bool(true)),
+        T + 20,
+        LEASE,
+    ) {
+        .Refused(.Busy(holder, _)) => assert_eq(holder, "A"),
+        other => panic("expected Busy, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_run_kept_in_a_store_goes_start_to_finish() {
+    let mut s = MemoryStore.new();
+    match runs.start(mut s, refund_text(), "r", "A", T, LEASE) {
+        .Waiting(w) => assert_eq(w.intent.key, "refund/8812"),
+        other => panic("{other.debug()}"),
+    }
+    match runs.answer(
+        mut s,
+        refund_text(),
+        "r",
+        "B",
+        0,
+        Reply.Done(Value.Bool(true)),
+        T + 1,
+        LEASE,
+    ) {
+        .Ended(o) => assert_eq(o.result, Ok(Value.Bool(true))),
+        other => panic("{other.debug()}"),
+    }
+    // The run ended, so its name can start a new run.
+    match runs.start(mut s, refund_text(), "r", "A", T + 2, LEASE) {
+        .Waiting(_) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+// Two hosts racing on one run, the first pausing at each point of
+// performing its effect while its lease ends and the second takes over.
+
+/** Where host A pauses, long enough for its lease to end. */
+enum Pause {
+    /** After taking the lease, before confirming it to send. */
+    BeforeTouch,
+    /** After confirming its lease, before sending. */
+    BeforeSend,
+    /** After sending, before recording the answer. */
+    BeforeRecording,
+}
+
+/** A payments service that ignores a key it has seen, counting what it really did. */
+struct Payments {
+    seen: Set<string>,
+    done: i64,
+}
+
+fun pay(mut p: Payments, key: string) {
+    if p.seen.insert(key) {
+        p.done += 1;
+    }
+}
+
+/** Host `who` performs the waiting refund of run "r": takes the lease, confirms it, sends, records. */
+fun perform(mut s: MemoryStore, mut p: Payments, who: string, now: i64): Step {
+    let h = match runs.acquire(mut s, "r", who, now, LEASE) {
+        .Ok(h) => h,
+        .Err(e) => {
+            return Step.Refused(e);
+        }
+    };
+    let h2 = match runs.touch(mut s, "r", h) {
+        .Ok(h2) => h2,
+        .Err(e) => {
+            return Step.Refused(e);
+        }
+    };
+    pay(mut p, "refund/8812");
+    let step = host.answer(
+        refund_text(),
+        h2.record.run,
+        h2.record.journal,
+        0,
+        Reply.Done(Value.Bool(true)),
+        now,
+    );
+    match step {
+        .Ended(_) => match runs.write(mut s, "r", h2, runs.Record {
+            run: [],
+            journal: [],
+            ..h2.record,
+        }) {
+            .Ok(_) => step,
+            .Err(e) => Step.Refused(e),
+        },
+        other => other,
+    }
+}
+
+fun race(pause: Pause): (i64, bool, bool) {
+    let mut s = MemoryStore.new();
+    let mut p = Payments { seen: Set {}, done: 0 };
+    let _ = runs.start(mut s, refund_text(), "r", "starter", T, LEASE);
+    // A takes the lease and gets as far as its pause.
+    let a = held(runs.acquire(mut s, "r", "A", T + 1, LEASE));
+    let mut a_sent = false;
+    let mut a_touched: Option<Held> = None;
+    match pause {
+        .BeforeTouch => {}
+        .BeforeSend => {
+            a_touched = Some(held(runs.touch(mut s, "r", a)));
+        }
+        .BeforeRecording => {
+            a_touched = Some(held(runs.touch(mut s, "r", a)));
+            pay(mut p, "refund/8812");
+            a_sent = true;
+        }
+    }
+    // A's lease ends; B takes over and performs the refund.
+    let b_done = match perform(mut s, mut p, "B", T + 1 + LEASE + 1) {
+        .Ended(_) => true,
+        _ => false,
+    };
+    // A wakes and carries on from where it paused.
+    let a_fenced = match pause {
+        .BeforeTouch => match runs.touch(mut s, "r", a) {
+            .Err(.Fenced(_)) => true,
+            _ => {
+                pay(mut p, "refund/8812");
+                a_sent = true;
+                false
+            }
+        },
+        .BeforeSend => {
+            pay(mut p, "refund/8812");
+            a_sent = true;
+            runs.touch(mut s, "r", a_touched.unwrap()).is_err()
+        }
+        .BeforeRecording => runs.touch(mut s, "r", a_touched.unwrap()).is_err(),
+    };
+    assert(b_done);
+    assert(a_fenced);
+    (p.done, a_sent, a_fenced)
+}
+
+@test
+fun a_host_that_lost_its_lease_before_confirming_it_sends_nothing() {
+    let (done, a_sent, _) = race(Pause.BeforeTouch);
+    assert_eq(done, 1);
+    assert(!a_sent);
+}
+
+@test
+fun a_host_that_lost_its_lease_after_confirming_it_may_send_but_the_key_holds() {
+    // The remaining exposure: the payments service doesn't check tokens, but
+    // it ignores a key it has seen, so the refund is done once.
+    let (done, a_sent, _) = race(Pause.BeforeSend);
+    assert_eq(done, 1);
+    assert(a_sent);
+}
+
+@test
+fun a_host_that_lost_its_lease_after_sending_records_nothing() {
+    let (done, _, fenced) = race(Pause.BeforeRecording);
+    assert_eq(done, 1);
+    assert(fenced);
+}

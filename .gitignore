@@ -10,3 +10,6 @@ CLAUDE.md
 .claude/
 *.run
 *.journal
+*.record
+*.lock
+*.new

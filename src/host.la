@@ -61,6 +61,14 @@ public enum Refusal {
     Failed(Failure),
     /** The saved run belongs to an older program, and its past doesn't fit this one. */
     Diverged(Divergence),
+    /** Another host holds the run's lease: who, and until when. */
+    Busy(string, i64),
+    /** This host's lease was taken over; the run's token is now this. Nothing was written. */
+    Fenced(i64),
+    /** A run of that name exists already. */
+    Exists,
+    /** There is no run of that name. */
+    NoRun,
 } with Eq
 
 impl Display for Refusal {
@@ -72,6 +80,10 @@ impl Display for Refusal {
         .Journal(e) => "{e}",
         .Failed(f) => "{f}",
         .Diverged(d) => "this run doesn't fit the new program {d}",
+        .Busy(holder, until) => "the run is held by {holder} until {until}",
+        .Fenced(token) => "the run was taken over (its token is now {token}); nothing was written",
+        .Exists => "a run of that name exists already",
+        .NoRun => "there is no run of that name",
     };
 }
 

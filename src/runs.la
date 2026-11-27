@@ -1,0 +1,299 @@
+/**
+ * Runs kept in a store, one record per run: its lease, the saved run and
+ * its journal, changed together by one compare-and-set. A host takes a
+ * run's lease for a command and releases it after; every write names the
+ * lease's token, and a write by a host whose lease was taken over is
+ * refused, so it records nothing and, since the journal is written before
+ * every effect is sent, sends nothing.
+ *
+ * Written only against `Store`, so any store can keep runs.
+ */
+
+import bytes { Reader, put_len, put_i64, put_text };
+import host { Step, Refusal, Check };
+import journal { Reply };
+import store { Store, Stored };
+
+/** The first bytes of every run record. */
+const MAGIC: string = "DSLK";
+/** The format this module writes and reads. */
+const VERSION: u8 = 1;
+
+/** Who holds a run, under which token, and until when, in seconds since 1970. */
+public struct Lease {
+    public holder: string,
+    /** One more than the last token given for the run; it never goes back. */
+    public token: i64,
+    /** When the lease ends; at or before now, it is free. */
+    public until: i64,
+} with Eq
+
+/** One run's record: its lease, the saved run and its journal; both empty before it starts and after it ends. */
+public struct Record {
+    public lease: Lease,
+    public run: u8[],
+    public journal: u8[],
+} with Eq
+
+/** A run's record as read, with its version, and the token this host holds on it. */
+public struct Held {
+    public record: Record,
+    public version: i64,
+    public token: i64,
+}
+
+/**
+ * Takes run `run`'s lease for `holder` until `now + length`: when it is
+ * free, has ended, or is already the holder's. A new holder gets a token
+ * one higher than the last; a run with no record yet gets one, empty.
+ *
+ * Errors: `Busy` while another holder's lease lasts, or when another host
+ * changed the record at the same moment.
+ */
+public fun acquire<S: Store>(
+    mut st: S,
+    run: string,
+    holder: string,
+    now: i64,
+    length: i64,
+): Result<Held, Refusal> {
+    let (record, version) = match st.get(run) {
+        .Some(s) => match decode(s.bytes) {
+            .Some(r) => (r, s.version),
+            .None => {
+                return Err(Refusal.NoRun);
+            }
+        },
+        .None => (
+            Record { lease: Lease { holder: "", token: 0, until: 0 }, run: [], journal: [] },
+            0,
+        ),
+    };
+    let l = record.lease;
+    if l.holder != holder && l.until > now {
+        return Err(Refusal.Busy(l.holder, l.until));
+    }
+    let token = if l.holder == holder && l.until > now { l.token } else { l.token + 1 };
+    let taken = Record {
+        lease: Lease { holder: holder, token: token, until: now + length },
+        ..record,
+    };
+    match st.put_if(run, encode(taken), version) {
+        .Ok(v) => Ok(Held { record: taken, version: v, token: token }),
+        .Err(_) => Err(Refusal.Busy("another host", now)),
+    }
+}
+
+/**
+ * Writes a run's record as the holder of `held`, keeping its lease, and
+ * returns what it now holds.
+ *
+ * Errors: `Fenced` with the run's token now, when the lease was taken over
+ * or the record changed since it was read.
+ */
+public fun write<S: Store>(
+    mut st: S,
+    run: string,
+    held: Held,
+    record: Record,
+): Result<Held, Refusal> {
+    let mine = Record { lease: held.record.lease, ..record };
+    match st.put_if(run, encode(mine), held.version) {
+        .Ok(v) => Ok(Held { record: mine, version: v, token: held.token }),
+        .Err(_) => Err(Refusal.Fenced(current_token(st, run))),
+    }
+}
+
+/**
+ * Confirms, with a fenced write of the record unchanged, that `held`'s
+ * lease still stands. A host performing effects calls it just before each
+ * send: if the lease was taken over, it is `Fenced` and sends nothing.
+ */
+public fun touch<S: Store>(mut st: S, run: string, held: Held): Result<Held, Refusal> = write(
+    mut st,
+    run,
+    held,
+    held.record,
+);
+
+/** Ends the lease of `held`, keeping its token, so the next holder's is higher. */
+public fun release<S: Store>(mut st: S, run: string, held: Held, now: i64): Result<Held, Refusal> {
+    let lease = Lease { until: now, ..held.record.lease };
+    let freed = Record { lease: lease, ..held.record };
+    match st.put_if(run, encode(freed), held.version) {
+        .Ok(v) => Ok(Held { record: freed, version: v, token: held.token }),
+        .Err(_) => Err(Refusal.Fenced(current_token(st, run))),
+    }
+}
+
+/** Returns the token a run's record holds now; 0 when there is none. */
+fun current_token<S: Store>(st: S, run: string): i64 = match st.get(run) {
+    .Some(s) => match decode(s.bytes) {
+        .Some(r) => r.lease.token,
+        .None => 0,
+    },
+    .None => 0,
+};
+
+/** Returns run `run`'s saved journal, if it has one, to read without taking its lease. */
+public fun journal_of<S: Store>(st: S, run: string): Option<u8[]> = match st.get(run) {
+    .Some(s) => match decode(s.bytes) {
+        .Some(r) if r.journal.len > 0 => Some(r.journal),
+        _ => None,
+    },
+    .None => None,
+};
+
+/** Starts a program as run `run`, holding its lease for the command. */
+public fun start<S: Store>(
+    mut st: S,
+    text: string,
+    run: string,
+    holder: string,
+    now: i64,
+    length: i64,
+): Step {
+    let held = match acquire(mut st, run, holder, now, length) {
+        .Ok(h) => h,
+        .Err(r) => {
+            return Step.Refused(r);
+        }
+    };
+    if held.record.run.len > 0 {
+        let _ = release(mut st, run, held, now);
+        return Step.Refused(Refusal.Exists);
+    }
+    finish(mut st, run, held, host.start(text, run, now), now)
+}
+
+/** Gives effect `seq` of run `run` its reply, holding the run's lease for the command. */
+public fun answer<S: Store>(
+    mut st: S,
+    text: string,
+    run: string,
+    holder: string,
+    seq: i64,
+    given: Reply,
+    now: i64,
+    length: i64,
+): Step {
+    let held = match acquire(mut st, run, holder, now, length) {
+        .Ok(h) => h,
+        .Err(r) => {
+            return Step.Refused(r);
+        }
+    };
+    if held.record.run.len == 0 {
+        let _ = release(mut st, run, held, now);
+        return Step.Refused(Refusal.NoRun);
+    }
+    let step = host.answer(text, held.record.run, held.record.journal, seq, given, now);
+    finish(mut st, run, held, step, now)
+}
+
+/** Lets time pass for run `run`, holding its lease for the command. */
+public fun tick<S: Store>(
+    mut st: S,
+    text: string,
+    run: string,
+    holder: string,
+    now: i64,
+    length: i64,
+): Step {
+    let held = match acquire(mut st, run, holder, now, length) {
+        .Ok(h) => h,
+        .Err(r) => {
+            return Step.Refused(r);
+        }
+    };
+    if held.record.run.len == 0 {
+        let _ = release(mut st, run, held, now);
+        return Step.Refused(Refusal.NoRun);
+    }
+    let step = host.tick(text, held.record.run, held.record.journal, now);
+    finish(mut st, run, held, step, now)
+}
+
+/** Says whether run `run` fits a program; reads only, so it takes no lease. */
+public fun check<S: Store>(st: S, text: string, run: string): Check = match st.get(run) {
+    .Some(s) => match decode(s.bytes) {
+        .Some(r) if r.journal.len > 0 => host.check(text, r.journal),
+        _ => Check.Refused(Refusal.NoRun),
+    },
+    .None => Check.Refused(Refusal.NoRun),
+};
+
+/**
+ * Writes what a command left, fenced by its lease, and releases the lease:
+ * a waiting run's record; an ended run's emptied; nothing for a refusal.
+ */
+fun finish<S: Store>(mut st: S, run: string, held: Held, step: Step, now: i64): Step {
+    let record = match step {
+        .Waiting(w) => Some(Record { run: w.run, journal: w.journal, ..held.record }),
+        .Ended(_) => Some(Record { run: [], journal: [], ..held.record }),
+        .Refused(_) => None,
+    };
+    let kept = match record {
+        .Some(r) => match write(mut st, run, held, r) {
+            .Ok(h) => h,
+            .Err(refusal) => {
+                return Step.Refused(refusal);
+            }
+        },
+        .None => held,
+    };
+    match release(mut st, run, kept, now) {
+        .Ok(_) => step,
+        .Err(refusal) => Step.Refused(refusal),
+    }
+}
+
+/** Returns a record as bytes. */
+fun encode(r: Record): u8[] {
+    let mut out = MAGIC.to_bytes();
+    out.push(VERSION);
+    put_text(mut out, r.lease.holder);
+    put_i64(mut out, r.lease.token);
+    put_i64(mut out, r.lease.until);
+    put_len(mut out, r.run.len);
+    for b of r.run {
+        out.push(b);
+    }
+    put_len(mut out, r.journal.len);
+    for b of r.journal {
+        out.push(b);
+    }
+    out
+}
+
+/** Returns the record in `saved`, or `None` for bytes that aren't one. */
+fun decode(saved: u8[]): Option<Record> {
+    let mut r = Reader.new(saved);
+    match r.take(4) {
+        .Ok(m) if m == MAGIC.to_bytes() => {}
+        _ => {
+            return None;
+        }
+    }
+    match r.byte() {
+        .Ok(v) if v == VERSION => {}
+        _ => {
+            return None;
+        }
+    }
+    let holder = r.text().ok()?;
+    let token = r.int().ok()?;
+    let until = r.int().ok()?;
+    let n = r.len().ok()?;
+    let run = r.take(n).ok()?;
+    let m = r.len().ok()?;
+    let log = r.take(m).ok()?;
+    if r.left() > 0 {
+        return None;
+    }
+    Some(Record {
+        lease: Lease { holder: holder, token: token, until: until },
+        run: run,
+        journal: log,
+    })
+}
