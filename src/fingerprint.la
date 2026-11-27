@@ -1,0 +1,52 @@
+/**
+ * A program's fingerprint: the SHA-256 of everything that decides how it
+ * runs. A saved run names its program by it, so it can only continue on
+ * exactly the code it started with.
+ *
+ * Leaves out what doesn't change how a run continues: the names of
+ * functions.
+ */
+
+import std.crypto;
+import bytes { put_u16, put_len, put_value, put_text };
+import program { Program, EffectKind };
+
+/** Returns the program's fingerprint: 32 bytes. */
+public fun fingerprint(p: Program): u8[] = crypto.sha256(encoded(p));
+
+/** Returns the parts of a program that decide how it runs, as bytes, in a fixed order. */
+fun encoded(p: Program): u8[] {
+    let mut out: u8[] = [];
+    put_len(mut out, p.constants.len);
+    for v of p.constants {
+        put_value(mut out, v);
+    }
+    put_len(mut out, p.functions.len);
+    for f of p.functions {
+        put_u16(mut out, f.params);
+        put_u16(mut out, f.registers);
+        put_len(mut out, f.code.len);
+        for w of f.code {
+            put_len(mut out, w as i64);
+        }
+    }
+    put_len(mut out, p.effects.len);
+    for e of p.effects {
+        put_text(mut out, e.name);
+        put_u16(mut out, e.params);
+        out.push(kind_code(e.kind));
+        put_len(mut out, e.identity.len);
+        for i of e.identity {
+            put_u16(mut out, i);
+        }
+    }
+    put_u16(mut out, p.entry);
+    out
+}
+
+fun kind_code(k: EffectKind): u8 = match k {
+    .Read => 0,
+    .Set => 1,
+    .Change => 2,
+    .Irreversible => 3,
+};

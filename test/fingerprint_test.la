@@ -1,0 +1,66 @@
+import diesel.fingerprint;
+import diesel.load;
+import diesel.value { Value };
+import diesel.program { Program, Function, Effect, EffectKind };
+import diesel.instr { Instr };
+
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: is.map(fun(i) = instr.encode(i).unwrap()),
+};
+
+fun base(): Program = Program {
+    constants: [Value.Int(5)],
+    functions: [
+        function(0, 2, [Instr.LoadK(0, 0), Instr.Effect(0, 0), Instr.Call(0, 1), Instr.RetNil]),
+        function(1, 1, [Instr.Ret(0)]),
+    ],
+    effects: [Effect { name: "approve", params: 1, kind: EffectKind.Change, identity: [0] }],
+    entry: 0,
+    names: ["main", "echo"],
+};
+
+fun print_of(p: Program): u8[] = fingerprint.fingerprint(p);
+
+@test
+fun the_same_program_has_the_same_fingerprint() {
+    assert_eq(print_of(base()), print_of(base()));
+    assert_eq(print_of(base()).len, 32);
+    assert_eq(load.load(base()).unwrap().fingerprint(), print_of(base()));
+}
+
+@test
+fun what_decides_a_run_changes_the_fingerprint() {
+    let p = base();
+    let f = p.functions;
+    let e = p.effects[0];
+    let changed = [
+        Program { constants: [Value.Int(6)], ..p },
+        Program {
+            functions: [
+                function(0, 2, [
+                    Instr.LoadK(1, 0),
+                    Instr.Effect(0, 0),
+                    Instr.Call(0, 1),
+                    Instr.RetNil,
+                ]),
+                f[1],
+            ],
+            ..p,
+        },
+        Program { functions: [f[0], function(1, 2, [Instr.Ret(0)])], ..p },
+        Program { effects: [Effect { kind: EffectKind.Set, ..e }], ..p },
+        Program { effects: [Effect { identity: [], ..e }], ..p },
+        Program { effects: [Effect { name: "approved", ..e }], ..p },
+        Program { entry: 1, ..p },
+    ];
+    for c of changed {
+        assert(print_of(c) != print_of(p));
+    }
+}
+
+@test
+fun renaming_a_function_keeps_the_fingerprint() {
+    assert_eq(print_of(Program { names: ["start", "again"], ..base() }), print_of(base()));
+}

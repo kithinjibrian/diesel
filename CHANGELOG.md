@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## A run can be saved as bytes and restored, checked
+
+- `snapshot.save(vm)` turns a run that hasn't started, or is waiting for an effect, into bytes:
+  a few dozen for a small program. `snapshot.restore(program, bytes)` gives it back, and
+  `resume` carries on as if it had never stopped.
+- A saved run names its program by fingerprint, the SHA-256 of everything that decides how it
+  runs (not function names): `Loaded.fingerprint()`. It restores only against that program.
+- `restore` trusts no byte. It accepts only a state the VM could have reached: frames that stack
+  exactly, each paused just after a call, a waiting run just after an `EFFECT`. Anything else is a
+  `RestoreError`, never a panic; a test changes every byte of a saved run to make sure.
+- Fix: running or resuming a program that had returned read past the end of its code and
+  panicked. It is now the fault `Finished`, as it is after a fault.
+
 ## Effects declare their kind and identity
 
 - Every effect has a kind: `read`, `set`, `change` or `irreversible`, written after its parameter

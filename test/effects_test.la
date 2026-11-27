@@ -155,11 +155,22 @@ fun resuming_before_running_is_refused_and_changes_nothing() {
 }
 
 @test
-fun resuming_a_finished_program_is_refused() {
+fun resuming_or_running_a_finished_program_is_refused() {
     let mut machine = approval();
     let _ = machine.run();
     let _ = machine.resume(Value.Bool(true));
-    assert_eq(error_of(machine.resume(Value.Bool(true))).fault, Fault.NotWaiting);
+    assert_eq(error_of(machine.resume(Value.Bool(true))).fault, Fault.Finished);
+    let e = error_of(machine.run());
+    assert_eq(e.fault, Fault.Finished);
+    assert_eq("{e.fault}", "the program has already ended");
+}
+
+@test
+fun a_program_that_faulted_cant_go_on() {
+    let main = function(0, 2, [Instr.LoadK(0, 0), Instr.Add(1, 0, 0), Instr.RetNil]);
+    let mut machine = Vm.new(loaded([Value.Bool(true)], [], [main]));
+    assert_eq(error_of(machine.run()).fault, Fault.NotAnInt("ADD", 0, Value.Bool(true)));
+    assert_eq(error_of(machine.run()).fault, Fault.Finished);
 }
 
 @test

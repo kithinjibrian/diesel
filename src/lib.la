@@ -7,6 +7,8 @@
  * - `program` lays a program out as its sections;
  * - `load` checks a program before it runs;
  * - `vm` runs a loaded program;
+ * - `snapshot` saves a run as bytes and restores it, checked, using the
+ *   formats of `bytes` and the program's `fingerprint`;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
  *   `asm_reader` and `asm_operands`, with the errors of `asm_error`;
  * - `disassembler` prints a program back as assembly text;

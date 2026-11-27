@@ -1,0 +1,228 @@
+/**
+ * Saves a run as bytes and restores it. A saved run names its program by
+ * fingerprint, and holds the frames, registers and printed lines of a run
+ * that hasn't started or is waiting for an effect.
+ *
+ * Trusts no byte: `restore` accepts only bytes that describe a state the VM
+ * could have reached with that exact program, so a restored run can't read
+ * outside its program or registers, however the bytes were made.
+ */
+
+import bytes { Reader, ReadError, put_u16, put_len, put_i64, put_value, put_text };
+import instr { Instr };
+import load { Loaded };
+import value { Value };
+import vm { Vm, Frame, Fault };
+
+/** The first bytes of every saved run. */
+const MAGIC: string = "DSLR";
+/** The format this module writes and reads. */
+const VERSION: u8 = 1;
+/** The two states a saved run can be in. */
+const NOT_STARTED: u8 = 0;
+const WAITING: u8 = 1;
+
+/** Why bytes can't become a run. */
+public enum RestoreError {
+    /** The bytes don't start as a saved run does. */
+    NotASnapshot,
+    /** A saved run in a format this VM doesn't read; holds the format's number. */
+    UnknownVersion(u8),
+    /** The run was saved from a different program. */
+    OtherProgram,
+    /** The bytes end before the run does. */
+    Truncated,
+    /** Bytes are left after the run; holds how many. */
+    TrailingBytes(i64),
+    /** A tag names nothing: what it is a tag for, and the tag. */
+    BadTag(string, u8),
+    /** A printed line isn't UTF-8. */
+    BadText,
+    /** The bytes read well, but no run of the program could be in that state; holds why. */
+    Impossible(string),
+} with Eq
+
+impl Display for RestoreError {
+    fun show(self): string = match self {
+        .NotASnapshot => "these bytes aren't a saved run",
+        .UnknownVersion(v) => "saved runs of format {v} can't be read",
+        .OtherProgram => "this run belongs to another program",
+        .Truncated => "the saved run ends too soon",
+        .TrailingBytes(n) => "{n} bytes follow the end of the saved run",
+        .BadTag(what, tag) => "{what} has the unknown tag {tag}",
+        .BadText => "a printed line isn't UTF-8",
+        .Impossible(why) => "the VM can't be in this state: {why}",
+    };
+}
+
+/**
+ * Returns a run as bytes: one that hasn't started, or one waiting for an
+ * effect.
+ *
+ * Errors: `Finished` when the program has returned or stopped at a fault,
+ * since such a run can't go on.
+ */
+public fun save(machine: Vm): Result<u8[], Fault> {
+    if machine.is_finished() {
+        return Err(Fault.Finished);
+    }
+    let mut out = MAGIC.to_bytes();
+    out.push(VERSION);
+    for b of machine.program().fingerprint() {
+        out.push(b);
+    }
+    out.push(if machine.is_waiting() { WAITING } else { NOT_STARTED });
+    put_i64(mut out, machine.frame_limit());
+    let frames = machine.frames();
+    put_len(mut out, frames.len);
+    for f of frames {
+        put_u16(mut out, f.function);
+        put_len(mut out, f.ip);
+        put_len(mut out, f.base);
+        out.push(f.result);
+    }
+    let stack = machine.stack();
+    put_len(mut out, stack.len);
+    for v of stack {
+        put_value(mut out, v);
+    }
+    let output = machine.output();
+    put_len(mut out, output.len);
+    for line of output {
+        put_text(mut out, line);
+    }
+    Ok(out)
+}
+
+/**
+ * Returns the run saved in `saved`, ready to carry on with `program`.
+ *
+ * Errors: a `RestoreError` for bytes that aren't a saved run of this
+ * program, or that describe a state no run of it could be in.
+ */
+public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
+    let mut r = Reader.new(saved);
+    if read(r.take(4))? != MAGIC.to_bytes() {
+        return Err(RestoreError.NotASnapshot);
+    }
+    let version = read(r.byte())?;
+    if version != VERSION {
+        return Err(RestoreError.UnknownVersion(version));
+    }
+    if read(r.take(32))? != program.fingerprint() {
+        return Err(RestoreError.OtherProgram);
+    }
+    let state = read(r.byte())?;
+    if state != NOT_STARTED && state != WAITING {
+        return Err(RestoreError.BadTag("the run's state", state));
+    }
+    let limit = read(r.int())?;
+    let mut frames: Frame[] = [];
+    for _ in 0..read(r.len())? {
+        let function = read(r.short())?;
+        let ip = read(r.len())?;
+        let base = read(r.len())?;
+        let result = read(r.byte())?;
+        frames.push(Frame { function: function, ip: ip, base: base, result: result });
+    }
+    let mut stack: Value[] = [];
+    for _ in 0..read(r.len())? {
+        stack.push(read(r.value())?);
+    }
+    let mut output: string[] = [];
+    for _ in 0..read(r.len())? {
+        output.push(read(r.text())?);
+    }
+    if r.left() > 0 {
+        return Err(RestoreError.TrailingBytes(r.left()));
+    }
+    let waiting = check(program, state, limit, frames, stack, output)?;
+    Ok(Vm.from_saved(program, limit, frames, stack, output, waiting))
+}
+
+/** A reading error, as a restore error. */
+fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
+    .Ok(x) => Ok(x),
+    .Err(.Truncated) => Err(RestoreError.Truncated),
+    .Err(.BadValueTag(t)) => Err(RestoreError.BadTag("a value", t)),
+    .Err(.BadText) => Err(RestoreError.BadText),
+};
+
+/**
+ * Checks that a run's parts describe a state the VM could have reached
+ * with `program`, and returns the register waiting for an effect, if any,
+ * with the effect's name.
+ */
+fun check(
+    program: Loaded,
+    state: u8,
+    limit: i64,
+    frames: Frame[],
+    stack: Value[],
+    output: string[],
+): Result<Option<(i64, string)>, RestoreError> {
+    let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
+    if limit < 1 {
+        return Err(impossible("its frame limit is below 1"));
+    }
+    if frames.len == 0 || frames.len > limit {
+        return Err(impossible("it has {frames.len} frames, but needs 1 to {limit}"));
+    }
+    let functions = program.functions();
+    if frames[0].function != program.entry() {
+        return Err(impossible("its first frame doesn't run the entry function"));
+    }
+    let mut end: i64 = 0;
+    for i in 0..frames.len {
+        let f = frames[i];
+        if f.function as i64 >= functions.len {
+            return Err(impossible("frame {i} runs function {f.function}, which doesn't exist"));
+        }
+        if f.base != end {
+            return Err(impossible("frame {i}'s registers don't start where its caller's end"));
+        }
+        end = f.base + functions[f.function].registers() as i64;
+    }
+    if stack.len != end {
+        return Err(impossible("it holds {stack.len} registers, but its frames need {end}"));
+    }
+    for i in 0..frames.len - 1 {
+        let f = frames[i];
+        let paused_at_call = match before(program, f) {
+            .Some(.Call(a, callee)) => callee == frames[i + 1].function && a == frames[i + 1].result,
+            _ => false,
+        };
+        if !paused_at_call {
+            return Err(
+                impossible("frame {i} isn't paused just after a call of the frame above it"),
+            );
+        }
+    }
+    let top = frames[frames.len - 1];
+    if state == NOT_STARTED {
+        let fresh = frames.len == 1 && top.ip == 0 && output.len == 0 && stack.iter().all(
+            fun(v) = v == Value.Nil,
+        );
+        if !fresh {
+            return Err(
+                impossible(
+                    "a run not yet started must be at its first instruction, with every register nil",
+                ),
+            );
+        }
+        return Ok(None);
+    }
+    match before(program, top) {
+        .Some(.Effect(a, e)) => Ok(Some((top.base + a as i64, program.effects()[e].name))),
+        _ => Err(impossible("a waiting run isn't just after an EFFECT")),
+    }
+}
+
+/** Returns the instruction just before a frame's `ip`: the one it is paused after, if there is one. */
+fun before(program: Loaded, f: Frame): Option<Instr> {
+    let code = program.functions()[f.function].code();
+    if f.ip < 1 || f.ip > code.len {
+        return None;
+    }
+    Some(code[f.ip - 1])
+}

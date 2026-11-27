@@ -10,6 +10,7 @@
 import value { Value };
 import program { Program, Function, Effect, EffectKind };
 import asm_names { is_name };
+import fingerprint;
 import instr { Instr, DecodeError };
 
 /** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
@@ -21,6 +22,7 @@ public struct Loaded {
     private functions: LoadedFunction[],
     private effects: Effect[],
     private entry: u16,
+    private fingerprint: u8[],
 } with Eq
 
 /** A function whose code `load` has checked and decoded. */
@@ -42,6 +44,9 @@ impl Loaded {
 
     /** Returns the effects the program may ask for, in their numbered order. */
     public fun effects(self): Effect[] = self.effects;
+
+    /** Returns the program's fingerprint, which names it in saved runs. */
+    public fun fingerprint(self): u8[] = self.fingerprint;
 }
 
 impl LoadedFunction {
@@ -169,7 +174,13 @@ public fun load(p: Program): Result<Loaded, LoadError> {
     for n in 0..p.functions.len {
         functions.push(load_function(p, n)?);
     }
-    Ok(Loaded { constants: p.constants, functions: functions, effects: p.effects, entry: p.entry })
+    Ok(Loaded {
+        constants: p.constants,
+        functions: functions,
+        effects: p.effects,
+        entry: p.entry,
+        fingerprint: fingerprint.fingerprint(p),
+    })
 }
 
 /**

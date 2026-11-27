@@ -39,6 +39,8 @@ public enum Fault {
     NotWaiting,
     /** `run` was called while an effect is waiting for an answer; holds its name. */
     StillWaiting(string),
+    /** `run` or `resume` was called after the program returned or stopped at a fault. */
+    Finished,
 } with Eq
 
 impl Display for Fault {
@@ -49,6 +51,7 @@ impl Display for Fault {
         .CallStackOverflow(limit) => "more than {limit} calls deep",
         .NotWaiting => "resumed, but no effect is waiting",
         .StillWaiting(name) => "run again while waiting for effect \"{name}\"",
+        .Finished => "the program has already ended",
     };
 }
 
@@ -116,6 +119,8 @@ public struct Vm {
      * and the effect's name; `None` when nothing is waiting.
      */
     private waiting: Option<(i64, string)>,
+    /** Whether the program has returned or stopped at a fault: it can't go on. */
+    private finished: bool,
 }
 
 impl Vm {
@@ -139,8 +144,48 @@ impl Vm {
             output: [],
             frame_limit: if limit < 1 { 1 } else { limit },
             waiting: None,
+            finished: false,
         }
     }
+
+    /**
+     * Returns a VM in a state `snapshot` has rebuilt from a saved run and
+     * checked: one the VM could have reached, and so safe to run on.
+     */
+    fun from_saved(
+        l: Loaded,
+        limit: i64,
+        frames: Frame[],
+        stack: Value[],
+        output: string[],
+        waiting: Option<(i64, string)>,
+    ): Self = Self {
+        program: l,
+        stack: stack,
+        frames: frames,
+        output: output,
+        frame_limit: limit,
+        waiting: waiting,
+        finished: false,
+    };
+
+    /** Returns the program this VM runs. */
+    fun program(self): Loaded = self.program;
+
+    /** Returns the frames, the running one last, for `snapshot` to save. */
+    fun frames(self): Frame[] = self.frames;
+
+    /** Returns every register of every frame, for `snapshot` to save. */
+    fun stack(self): Value[] = self.stack;
+
+    /** Returns the most frames there may be at once. */
+    fun frame_limit(self): i64 = self.frame_limit;
+
+    /** Returns whether an effect is waiting for its answer. */
+    fun is_waiting(self): bool = self.waiting.is_some();
+
+    /** Returns whether the program has returned or stopped at a fault. */
+    fun is_finished(self): bool = self.finished;
 
     /**
      * Runs the program until its entry function returns or it asks for an
@@ -151,6 +196,9 @@ impl Vm {
      * effect is waiting for `resume`, which leaves the VM unchanged.
      */
     public fun run(mut self): Result<Stop, RunError> {
+        if self.finished {
+            return Err(self.misuse(Fault.Finished));
+        }
         match self.waiting {
             .Some((_, name)) => {
                 return Err(self.misuse(Fault.StillWaiting(name)));
@@ -165,9 +213,13 @@ impl Vm {
      * asked, and runs on as `run` does.
      *
      * Errors: as `run`'s, and `NotWaiting` when no effect is waiting, which
-     * leaves the VM unchanged.
+     * leaves the VM unchanged. Either gives `Finished` once the program has
+     * returned or stopped at a fault.
      */
     public fun resume(mut self, answer: Value): Result<Stop, RunError> {
+        if self.finished {
+            return Err(self.misuse(Fault.Finished));
+        }
         match self.waiting {
             .Some((at, _)) => {
                 self.stack[at] = answer;
@@ -199,12 +251,14 @@ impl Vm {
             match self.step(i) {
                 .Ok(.Next) => {}
                 .Ok(.Done(v)) => {
+                    self.finished = true;
                     return Ok(Stop.Done(v));
                 }
                 .Ok(.Yield(r)) => {
                     return Ok(Stop.Yield(r));
                 }
                 .Err(fault) => {
+                    self.finished = true;
                     return Err(RunError {
                         function: frame.function as i64,
                         at: frame.ip,

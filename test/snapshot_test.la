@@ -1,0 +1,220 @@
+import diesel.snapshot { RestoreError };
+import diesel.value { Value };
+import diesel.program { Program, Function, Effect, EffectKind };
+import diesel.instr { Instr };
+import diesel.load { Loaded };
+import diesel.vm { Vm, Stop, Request, Fault, RunError };
+
+// Helpers.
+
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: is.map(fun(i) = instr.encode(i).unwrap()),
+};
+
+fun approve(): Effect = Effect {
+    name: "approve",
+    params: 1,
+    kind: EffectKind.Change,
+    identity: [],
+};
+
+fun built(constants: Value[], functions: Function[]): Program = Program {
+    constants: constants,
+    functions: functions,
+    effects: [approve()],
+    entry: 0,
+    names: [],
+};
+
+fun loaded(p: Program): Loaded = load.load(p).unwrap();
+
+fun int(n: i64): Value = Value.Int(n);
+
+/** The objective's program: asks for approval of 500, and prints the answer if it's true. */
+fun approval(): Loaded = loaded(
+    built([int(500)], [
+        function(0, 1, [
+            Instr.LoadK(0, 0),
+            Instr.Effect(0, 0),
+            Instr.JmpF(0, 1),
+            Instr.Print(0),
+            Instr.RetNil,
+        ]),
+    ]),
+);
+
+/**
+ * Two calls deep: main prints 1 and calls f1(5); f1 calls f2(5); f2 asks
+ * approve(5) and returns the answer plus 5; f1 returns that plus 5; main
+ * prints it. Answered 10, it prints 1 then 20.
+ */
+fun nested(): Loaded = loaded(
+    built([int(1), int(5)], [
+        function(0, 3, [
+            Instr.LoadK(0, 0),
+            Instr.Print(0),
+            Instr.LoadK(1, 1),
+            Instr.Call(1, 1),
+            Instr.Print(1),
+            Instr.RetNil,
+        ]),
+        function(1, 2, [Instr.Move(1, 0), Instr.Call(0, 2), Instr.Add(0, 0, 1), Instr.Ret(0)]),
+        function(1, 2, [Instr.Move(1, 0), Instr.Effect(0, 0), Instr.Add(0, 0, 1), Instr.Ret(0)]),
+    ]),
+);
+
+/** A nested run, run until it waits. */
+fun nested_waiting(): Vm {
+    let mut machine = Vm.new(nested());
+    let _ = machine.run();
+    machine
+}
+
+fun saved(machine: Vm): u8[] = snapshot.save(machine).unwrap();
+
+/** The error restoring gives; the test fails if it restores. */
+fun refused(l: Loaded, b: u8[]): RestoreError = match snapshot.restore(l, b) {
+    .Ok(_) => panic("the bytes restored, but they should have been refused"),
+    .Err(e) => e,
+};
+
+/** The bytes with one changed. */
+fun with_byte(b: u8[], at: i64, to: u8): u8[] {
+    let mut out = b;
+    out[at] = to;
+    out
+}
+
+// Saving and restoring.
+
+@test
+fun a_waiting_run_saves_restores_and_carries_on() {
+    let l = approval();
+    let mut machine = Vm.new(l);
+    assert_eq(
+        machine.run(),
+        Ok(
+            Stop.Yield(Request {
+                effect: 0,
+                name: "approve",
+                kind: EffectKind.Change,
+                args: [int(500)],
+                identity: [],
+            }),
+        ),
+    );
+    let b = saved(machine);
+    let mut again = snapshot.restore(l, b).unwrap();
+    assert_eq(again.resume(Value.Bool(true)), Ok(Stop.Done(Value.Nil)));
+    assert_eq(again.output(), ["true"]);
+}
+
+@test
+fun a_run_not_yet_started_restores_as_a_fresh_one() {
+    let l = approval();
+    let mut again = snapshot.restore(l, saved(Vm.new(l))).unwrap();
+    let mut fresh = Vm.new(l);
+    assert_eq(again.run(), fresh.run());
+}
+
+@test
+fun a_run_waiting_two_calls_deep_finishes_as_if_never_saved() {
+    let mut kept = nested_waiting();
+    let mut again = snapshot.restore(nested(), saved(kept)).unwrap();
+    assert_eq(again.resume(int(10)), kept.resume(int(10)));
+    assert_eq(again.output(), kept.output());
+    assert_eq(again.output(), ["1", "20"]);
+}
+
+@test
+fun saving_is_the_same_bytes_every_time() {
+    let b = saved(nested_waiting());
+    assert_eq(saved(nested_waiting()), b);
+    assert_eq(saved(snapshot.restore(nested(), b).unwrap()), b);
+}
+
+@test
+fun a_finished_run_cant_be_saved() {
+    let mut machine = Vm.new(approval());
+    let _ = machine.run();
+    let _ = machine.resume(Value.Bool(false));
+    assert_eq(snapshot.save(machine), Err(Fault.Finished));
+}
+
+// What restoring refuses.
+
+@test
+fun bytes_that_arent_a_saved_run_are_refused() {
+    let b = saved(nested_waiting());
+    assert_eq(refused(nested(), with_byte(b, 0, 0)), RestoreError.NotASnapshot);
+    assert_eq(refused(nested(), with_byte(b, 4, 2)), RestoreError.UnknownVersion(2));
+    assert_eq("{RestoreError.UnknownVersion(2)}", "saved runs of format 2 can't be read");
+}
+
+@test
+fun a_run_of_another_program_is_refused() {
+    let e = refused(approval(), saved(nested_waiting()));
+    assert_eq(e, RestoreError.OtherProgram);
+    assert_eq("{e}", "this run belongs to another program");
+}
+
+@test
+fun short_and_long_bytes_are_refused() {
+    let b = saved(nested_waiting());
+    for n in 0..b.len {
+        let mut cut: u8[] = [];
+        for i in 0..n {
+            cut.push(b[i]);
+        }
+        let e = refused(nested(), cut);
+        assert(e == RestoreError.Truncated || e == RestoreError.NotASnapshot);
+    }
+    let mut long = b;
+    long.push(0);
+    long.push(0);
+    assert_eq(refused(nested(), long), RestoreError.TrailingBytes(2));
+}
+
+@test
+fun an_unknown_state_or_value_tag_is_refused() {
+    let b = saved(nested_waiting());
+    // The state follows the magic, the version and the fingerprint.
+    assert_eq(refused(nested(), with_byte(b, 37, 9)), RestoreError.BadTag("the run's state", 9));
+    // The last register written is the last value of the stack, just before the output count:
+    // find a value tag by changing the first stack value's tag.
+    let first_value = 4 + 1 + 32 + 1 + 8 + 4 + 3 * 11 + 4;
+    assert_eq(refused(nested(), with_byte(b, first_value, 7)), RestoreError.BadTag("a value", 7));
+}
+
+@test
+fun a_state_the_vm_couldnt_reach_is_refused() {
+    let b = saved(nested_waiting());
+    // The top frame's ip: frames start after 4 + 1 + 32 + 1 + 8 + 4 bytes; ip is 2 bytes into a frame.
+    let top_ip = 4 + 1 + 32 + 1 + 8 + 4 + 2 * 11 + 2;
+    let e = refused(nested(), with_byte(b, top_ip, 1));
+    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after an EFFECT"));
+    assert_eq("{e}", "the VM can't be in this state: a waiting run isn't just after an EFFECT");
+}
+
+// No byte is trusted.
+
+@test
+fun no_change_to_one_byte_makes_a_run_that_panics() {
+    let b = saved(nested_waiting());
+    for at in 0..b.len {
+        let changes: u8[] = [0, 1, 2, 3, 127, 255];
+        for to of changes {
+            match snapshot.restore(nested(), with_byte(b, at, to)) {
+                .Err(_) => {}
+                .Ok(m) => {
+                    // A run that restores must be sound: resuming it returns, whatever it returns.
+                    let mut machine = m;
+                    let _ = machine.resume(int(10));
+                    let _ = machine.resume(int(10));
+                }
+            }
+        }
+    }
+}

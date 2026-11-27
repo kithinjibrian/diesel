@@ -598,3 +598,32 @@ alone.
 **Rules out, for now:** enforcing anything while running, which is the journal's job; identities
 made from anything but whole arguments; and the other declarations the study lists (undo, what to
 do in doubt, reply mapping, freshness, authority, key lifetime), each added when something uses it.
+
+### 20. A saved run names its program by fingerprint, and is checked when restored
+
+**Decision:** `snapshot.save` writes a run that hasn't started or is waiting for an effect as
+bytes, little-endian: the magic `DSLR`, a format version (1), the program's fingerprint, the
+state, the frame limit, the frames, the registers (each value tagged) and the printed lines. The
+waiting register and effect aren't stored: they follow from the `EFFECT` before the top frame's
+`ip`. A finished run, one that returned or stopped at a fault, can't be saved, and running or
+resuming one is the fault `Finished`.
+
+A program's fingerprint is the SHA-256 of its constants, functions, effects and entry, in a fixed
+order; function names aren't in it. `load` computes it.
+
+`snapshot.restore(program, bytes)` accepts only a state the VM could have reached with that
+program: the right magic, version and fingerprint; known tags; UTF-8 lines; nothing missing or
+left over; frames that start at the entry and stack window on window; every frame but the top
+paused just after a `CALL` of the frame above it, whose result register that `CALL` names; a run
+not yet started at its first instruction with every register `nil`; a waiting run just after an
+`EFFECT`.
+
+**Why:** Yielding made a waiting run a value; saving it makes waiting cost a file, not a process.
+A fingerprint instead of a copy of the program keeps saved runs small and pins each run to the
+exact code it started with, which is what replay will check new code against. A saved run is
+input from outside, like a program, so it gets a load check of its own (decision 10's rule):
+every index the run loop uses then comes from fields that were checked. Storing nothing that can
+be derived means a saved run can't disagree with itself.
+
+**Rules out, for now:** migrating a run to another program, encryption and signatures (tampering
+is detected later by the journal's hash chain), and saving a run in any other state.
