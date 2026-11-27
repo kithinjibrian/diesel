@@ -13,3 +13,4 @@ CLAUDE.md
 *.record
 *.lock
 *.new
+__pycache__/
