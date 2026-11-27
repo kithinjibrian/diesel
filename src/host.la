@@ -11,7 +11,16 @@
  * the bytes where it keeps its runs.
  */
 
-import journal { Journal, Begin, Intent, EntryState, JournalError, JournalRestoreError };
+import journal {
+    Journal,
+    Begin,
+    Intent,
+    EntryState,
+    JournalError,
+    JournalRestoreError,
+    Reply,
+    After,
+};
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot { RestoreError };
@@ -103,7 +112,7 @@ public fun answer(
     saved_run: u8[],
     saved_journal: u8[],
     seq: i64,
-    given: Value,
+    given: Reply,
 ): Step {
     let loaded = match runner.prepared(text) {
         .Ok(l) => l,
@@ -170,14 +179,22 @@ public fun answer(
                         },
                     );
                 }
-                match log.finish(seq, given) {
-                    .Ok(_) => {}
-                    .Err(e) => {
-                        return Step.Refused(Refusal.Journal(e));
+                return match log.finish(seq, given) {
+                    .Ok(.Resume(v)) => {
+                        let next = machine.resume(v);
+                        go(machine, log, already, next)
                     }
-                }
-                let next = machine.resume(given);
-                return go(machine, log, already, next);
+                    // Unknown: the run stays where it is, and the effect waits again.
+                    .Ok(.SendAgain(i)) => waiting(machine, log, already, i, false),
+                    .Ok(.InDoubt(e)) => waiting(
+                        machine,
+                        log,
+                        already,
+                        journal.intent(seq, e),
+                        true,
+                    ),
+                    .Err(e) => Step.Refused(Refusal.Journal(e)),
+                };
             }
         }
     }

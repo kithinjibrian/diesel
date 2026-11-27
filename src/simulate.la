@@ -9,7 +9,7 @@
  */
 
 import std.random;
-import journal { Journal, Begin, Intent };
+import journal { Journal, Begin, Intent, Entry, EntryState, Reply, After };
 import load { Loaded };
 import program { EffectKind };
 import replay { Replayed };
@@ -18,11 +18,16 @@ import snapshot;
 import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
+import sim_world { World, Dice, respond, really_do, checked, shown_reply };
 
 /** How a simulation answers effects, and how often each fault happens. */
 public struct Config {
     /** The world's answer to each effect, by name; `true` for one not listed. */
     public answers: Map<string, Value>,
+    /** The effects, by name, the world always refuses, doing nothing. */
+    public refuse: Set<string>,
+    /** The chance that a reply is unknown: the effect may or may not have been done. */
+    public unknown_reply: f64,
     /** The chance of a crash at each of the host's five points of each effect. */
     public crash: f64,
     /** The chance that a performed effect's reply is lost. */
@@ -38,6 +43,8 @@ public struct Config {
 /** A config with every fault turned on, often enough to matter. */
 public fun every_fault(): Config = Config {
     answers: Map {},
+    refuse: Set {},
+    unknown_reply: 0.1,
     crash: 0.1,
     lost_reply: 0.1,
     torn_run: 0.05,
@@ -45,9 +52,11 @@ public fun every_fault(): Config = Config {
     max_faults: 8,
 };
 
-/** A config with no faults: the run as it goes when nothing fails. */
-public fun no_faults(answers: Map<string, Value>): Config = Config {
-    answers: answers,
+/** `c` with no faults: the run as it goes in the same world when nothing fails. */
+public fun no_faults(c: Config): Config = Config {
+    answers: c.answers,
+    refuse: c.refuse,
+    unknown_reply: 0.0,
     crash: 0.0,
     lost_reply: 0.0,
     torn_run: 0.0,
@@ -81,6 +90,8 @@ public struct Report {
     public names: Map<string, string>,
     /** The effects reported in doubt, as `effect (key)`. */
     public doubts: string[],
+    /** The keys of irreversible effects taken as not sent under `doubt skip`. */
+    public skipped: string[],
     /** What happened, in order. */
     public trace: string[],
     /** The rules this run broke; empty when it broke none. */
@@ -134,7 +145,7 @@ public fun run(text: string, seed: u64, config: Config): Report {
             return r;
         }
     };
-    let plain = once(loaded, seed, no_faults(config.answers));
+    let plain = once(loaded, seed, no_faults(config));
     let mut r = once(loaded, seed, config);
     r.broken = broken(r, plain);
     r
@@ -152,53 +163,10 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     kinds: Map {},
     names: Map {},
     doubts: [],
+    skipped: [],
     trace: [],
     broken: [],
 };
-
-/** The world: what each key was answered, how many times it was really done, and its kind. */
-struct World {
-    seen: Map<string, Value>,
-    done: Map<string, i64>,
-    kinds: Map<string, EffectKind>,
-    names: Map<string, string>,
-}
-
-/** Does an intent, as the world would: a keyed effect it has seen is answered and not done again. */
-fun perform(mut w: World, i: Intent, answers: Map<string, Value>): Value {
-    w.kinds[i.key] = i.kind;
-    w.names[i.key] = i.effect;
-    if i.kind != EffectKind.Irreversible {
-        match w.seen.get(i.key) {
-            .Some(v) => {
-                return v;
-            }
-            .None => {}
-        }
-    }
-    w.done[i.key] = w.done.get(i.key).unwrap_or(0) + 1;
-    let v = answers.get(i.effect).unwrap_or(Value.Bool(true));
-    w.seen[i.key] = v;
-    v
-}
-
-/** Draws faults from a seed, at most `max` of them. */
-struct Dice {
-    rng: random.Rng,
-    used: i64,
-    max: i64,
-}
-
-impl Dice {
-    /** Returns whether a fault with chance `p` happens now. */
-    fun roll(mut self, p: f64): bool {
-        if self.used >= self.max || p <= 0.0 || !self.rng.chance(p) {
-            return false;
-        }
-        self.used += 1;
-        true
-    }
-}
 
 /** What the host keeps on disk. */
 struct Disk {
@@ -210,7 +178,7 @@ struct Disk {
 fun once(prog: Loaded, seed: u64, config: Config): Report {
     let mut dice = Dice { rng: random.seeded(seed), used: 0, max: config.max_faults };
     let mut report = simulated(seed, Ending.Stuck("not yet run"));
-    let mut world = World { seen: Map {}, done: Map {}, kinds: Map {}, names: Map {} };
+    let mut world = World { replies: Map {}, done: Map {}, kinds: Map {}, names: Map {} };
     let mut disk = Disk { run: None, journal: None };
     let mut machine = Vm.new(prog);
     let mut log = Journal.new("sim");
@@ -268,35 +236,66 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
                     answer = v;
                 }
                 .InDoubt(e) => {
-                    // A person would check; the world knows.
-                    report.doubts.push("{e.effect} ({e.key})");
-                    let done = world.done.get(e.key).unwrap_or(0) > 0;
-                    answer = if done {
-                        report.trace.push("{at}: in doubt; it had been done");
-                        world.seen.get(e.key).unwrap_or(Value.Bool(true))
-                    } else {
-                        report.trace.push("{at}: in doubt; it hadn't been done, so it is done now");
-                        perform(mut world, journal.intent(r.seq, e), config.answers)
-                    };
-                    log.finish(r.seq, answer).unwrap();
+                    answer = resolve(
+                        mut world,
+                        mut log,
+                        mut report,
+                        at,
+                        r.seq,
+                        e,
+                        config,
+                        mut dice,
+                    );
                     disk.journal = Some(log.save());
                 }
                 .Perform(i) => {
                     if dice.roll(config.crash) {
                         crashed_at = Some("before sending it");
                     } else {
-                        answer = perform(mut world, i, config.answers);
-                        report.trace.push("{at}: performed with key {i.key}");
-                        if dice.roll(config.lost_reply) {
-                            report.lost_replies += 1;
-                            crashed_at = Some("its reply was lost");
-                        } else if dice.roll(config.crash) {
-                            crashed_at = Some("before recording the answer");
-                        } else {
-                            log.finish(i.seq, answer).unwrap();
-                            disk.journal = Some(log.save());
+                        let mut intent = i;
+                        loop {
+                            let reply = respond(mut world, intent, config, mut dice);
+                            report.trace.push(
+                                "{at}: sent with key {intent.key}: {shown_reply(reply)}",
+                            );
+                            if dice.roll(config.lost_reply) {
+                                report.lost_replies += 1;
+                                crashed_at = Some("its reply was lost");
+                                break;
+                            }
                             if dice.roll(config.crash) {
-                                crashed_at = Some("before resuming");
+                                crashed_at = Some("before recording the reply");
+                                break;
+                            }
+                            match log.finish(intent.seq, reply).unwrap() {
+                                .Resume(v) => {
+                                    answer = v;
+                                    disk.journal = Some(log.save());
+                                    if dice.roll(config.crash) {
+                                        crashed_at = Some("before resuming");
+                                    }
+                                    break;
+                                }
+                                .SendAgain(again) => {
+                                    report.trace.push(
+                                        "{at}: unknown, so sent again with the same key",
+                                    );
+                                    intent = again;
+                                }
+                                .InDoubt(e) => {
+                                    answer = resolve(
+                                        mut world,
+                                        mut log,
+                                        mut report,
+                                        at,
+                                        r.seq,
+                                        e,
+                                        config,
+                                        mut dice,
+                                    );
+                                    disk.journal = Some(log.save());
+                                    break;
+                                }
                             }
                         }
                     }
@@ -329,10 +328,50 @@ fun once(prog: Loaded, seed: u64, config: Config): Report {
             }
         }
     }
+    // Irreversible effects `doubt skip` took as not sent: the journal says which.
+    for e of log.entries {
+        if e.state == EntryState.Refused("in doubt") {
+            report.skipped.push(e.key);
+            report.doubts.push("{e.effect} ({e.key})");
+        }
+    }
     report.performed = world.done;
     report.kinds = world.kinds;
     report.names = world.names;
     report
+}
+
+/**
+ * Resolves an irreversible effect in doubt as a person would, by checking
+ * whether it was done: if it was, its reply is recorded; if not, it is done
+ * now. Returns the value the run resumes with.
+ */
+fun resolve(
+    mut world: World,
+    mut log: Journal,
+    mut report: Report,
+    at: string,
+    seq: i64,
+    e: Entry,
+    config: Config,
+    mut dice: Dice,
+): Value {
+    report.doubts.push("{e.effect} ({e.key})");
+    let reply = match checked(world, e.key) {
+        .Some(r) => {
+            report.trace.push("{at}: in doubt; it had been done");
+            r
+        }
+        .None => {
+            report.trace.push("{at}: in doubt; it hadn't been done, so it is done now");
+            really_do(mut world, journal.intent(seq, e), config)
+        }
+    };
+    match log.finish(seq, reply).unwrap() {
+        .Resume(v) => v,
+        // A done or not-done reply always resumes.
+        _ => Value.Nil,
+    }
 }
 
 /**
@@ -375,11 +414,6 @@ fun recover(prog: Loaded, disk: Disk, mut report: Report): Result<(Vm, Journal),
 /** The rules a run broke, judged against the same program run with no faults. */
 fun broken(r: Report, plain: Report): string[] {
     let mut out: string[] = [];
-    if r.ending != plain.ending {
-        out.push(
-            "the run ended as {r.ending.debug()}, but with no faults it ends as {plain.ending.debug()}",
-        );
-    }
     for (key, n) of r.performed {
         let once_only = match r.kinds.get(key) {
             .Some(.Read) => false,
@@ -388,6 +422,16 @@ fun broken(r: Report, plain: Report): string[] {
         if once_only && n > 1 {
             out.push("{shown(r, key)} was performed {n} times");
         }
+    }
+    // A run that took an effect as not sent under `doubt skip` was told so,
+    // and may rightly go another way than a run with no faults.
+    if r.skipped.len > 0 {
+        return out;
+    }
+    if r.ending != plain.ending {
+        out.push(
+            "the run ended as {r.ending.debug()}, but with no faults it ends as {plain.ending.debug()}",
+        );
     }
     for (key, n) of plain.performed {
         if n > 0 && r.performed.get(key).unwrap_or(0) == 0 {

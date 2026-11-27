@@ -3,7 +3,7 @@ import diesel.disassembler;
 import diesel.load;
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
-import diesel.program { Program, Effect, EffectKind };
+import diesel.program { Program, Effect, EffectKind, Doubt };
 import diesel.value { Value };
 import diesel.vm { Vm };
 import diesel.stops { Stop, Request };
@@ -48,8 +48,14 @@ fun effect_lines_build_the_effects_section_in_order() {
         "    RETNIL",
     ]);
     assert_eq(p.effects, [
-        Effect { name: "approve", params: 1, kind: EffectKind.Change, identity: [] },
-        Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] },
+        Effect {
+            name: "approve",
+            params: 1,
+            kind: EffectKind.Change,
+            doubt: Doubt.Ask,
+            identity: [],
+        },
+        Effect { name: "now", params: 0, kind: EffectKind.Change, doubt: Doubt.Ask, identity: [] },
     ]);
     let code = p.functions[0].code;
     assert_eq(instr.decode(code[0]), Ok(Instr.Effect(0, 1)));
@@ -167,6 +173,7 @@ fun the_approve_program_runs_and_yields() {
                 effect: 0,
                 name: "approve",
                 kind: EffectKind.Change,
+                doubt: Doubt.Ask,
                 args: [Value.Int(500)],
                 identity: [],
             }),
@@ -225,10 +232,22 @@ fun objective_source(): string[] = [
 fun each_kind_and_identity_reads() {
     let p = assembled(objective_source());
     assert_eq(p.effects, [
-        Effect { name: "quote", params: 1, kind: EffectKind.Read, identity: [] },
-        Effect { name: "status", params: 2, kind: EffectKind.Set, identity: [] },
-        Effect { name: "refund", params: 2, kind: EffectKind.Change, identity: [0] },
-        Effect { name: "email", params: 2, kind: EffectKind.Irreversible, identity: [0, 1] },
+        Effect { name: "quote", params: 1, kind: EffectKind.Read, doubt: Doubt.Ask, identity: [] },
+        Effect { name: "status", params: 2, kind: EffectKind.Set, doubt: Doubt.Ask, identity: [] },
+        Effect {
+            name: "refund",
+            params: 2,
+            kind: EffectKind.Change,
+            doubt: Doubt.Ask,
+            identity: [0],
+        },
+        Effect {
+            name: "email",
+            params: 2,
+            kind: EffectKind.Irreversible,
+            doubt: Doubt.Ask,
+            identity: [0, 1],
+        },
     ]);
 }
 
@@ -243,6 +262,7 @@ fun the_objective_program_yields_its_kind_and_identity() {
                 effect: 2,
                 name: "refund",
                 kind: EffectKind.Change,
+                doubt: Doubt.Ask,
                 args: [Value.Int(8812), Value.Int(40)],
                 identity: [Value.Int(8812)],
             }),
@@ -268,11 +288,16 @@ fun a_kind_that_isnt_one_is_refused() {
 @test
 fun identity_needs_positions() {
     assert_eq(error_of([".effect refund 2 change identity"]), at(1, 1, AsmProblem.BadEffectLine));
-    let e = error_of([".effect refund 2 change identity r0"]);
-    assert_eq(e.problem, AsmProblem.Expected("an argument's position", "the name \"r0\""));
+    // A name ends the positions, so `identity r0` has none.
+    assert_eq(
+        error_of([".effect refund 2 change identity r0"]),
+        at(1, 1, AsmProblem.BadEffectLine),
+    );
+    let e = error_of([".effect refund 2 change identity 0 -1"]);
+    assert_eq(e.problem, AsmProblem.Expected("an argument's position", "the number -1"));
     let e2 = error_of([".effect refund 2 change by 0"]);
     assert_eq(
         e2.problem,
-        AsmProblem.Expected("identity, or the end of the line", "the name \"by\""),
+        AsmProblem.Expected("identity, doubt, or the end of the line", "the name \"by\""),
     );
 }

@@ -25,6 +25,8 @@ fun refund_then_email(): string = [
 /** A config with only the faults given turned on, each at chance 1 until the cap. */
 fun only(crash: f64, lost_reply: f64, torn_run: f64, lost_run: f64, max: i64): Config = Config {
     answers: Map {},
+    refuse: Set {},
+    unknown_reply: 0.0,
     crash: crash,
     lost_reply: lost_reply,
     torn_run: torn_run,
@@ -43,7 +45,7 @@ fun the_same_seed_gives_the_same_report() {
 
 @test
 fun with_no_faults_the_run_is_a_plain_one() {
-    let r = simulate.run(refund_then_email(), 1, simulate.no_faults(Map {}));
+    let r = simulate.run(refund_then_email(), 1, simulate.no_faults(simulate.every_fault()));
     assert_eq(r.ending, Ending.Returned(Value.Nil));
     assert_eq(r.crashes + r.lost_replies + r.torn_runs + r.lost_runs, 0);
     assert_eq(r.performed, Map { "sim#0": 1, "refund/8812": 1, "sim#2": 1 });
@@ -101,4 +103,62 @@ fun a_program_that_faults_by_itself_isnt_a_broken_rule() {
         other => panic("expected the program's own fault, got {other.debug()}"),
     }
     assert_eq(r.broken, []);
+}
+
+fun refund_refusable(): string = [
+    ".effect refund 2 change identity 0",
+    ".effect email 2 irreversible doubt skip identity 0",
+    ".function main 0 4",
+    "    LOADK   r0, 8812",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "    REFUSED r2, r0",
+    "    JMPF    r2, +2",
+    "    PRINT   r0",
+    "    RETNIL",
+    "    LOADK   r0, \"ann@example.com\"",
+    "    LOADK   r1, \"Refunded $400\"",
+    "    EFFECT  r0, email",
+    "    PRINT   r0",
+    "    RETNIL",
+].join("\n");
+
+@test
+fun unknown_replies_never_lose_or_repeat_an_effect() {
+    let c = Config { unknown_reply: 0.3, ..simulate.every_fault() };
+    for text of [refund_then_email(), refund_refusable()] {
+        let s = simulate.explore(text, 300, c);
+        match s.first_broken {
+            .None => {}
+            .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+        }
+    }
+}
+
+@test
+fun a_refused_effect_is_never_performed_and_the_run_still_agrees() {
+    let c = Config { refuse: Set { "refund" }, ..simulate.every_fault() };
+    let s = simulate.explore(refund_refusable(), 200, c);
+    match s.first_broken {
+        .None => {}
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}"),
+    }
+    let r = simulate.run(refund_refusable(), 1, simulate.no_faults(c));
+    assert_eq(r.performed.get("refund/8812"), None);
+}
+
+@test
+fun an_email_skipped_in_doubt_is_reported() {
+    // Unknown replies only, often: some seed leaves the email in doubt.
+    let c = Config { unknown_reply: 0.9, max_faults: 20, ..only(0.0, 0.0, 0.0, 0.0, 20) };
+    let mut found = false;
+    for seed in 0..100 {
+        let r = simulate.run(refund_refusable(), seed.truncate<u64>(), c);
+        assert_eq(r.broken, []);
+        if r.skipped.len > 0 {
+            assert(r.doubts.len > 0);
+            found = true;
+        }
+    }
+    assert(found);
 }

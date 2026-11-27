@@ -4,7 +4,7 @@
  * Doesn't do arithmetic or comparisons on them: that's the run loop.
  */
 
-/** A value in a register: an int, a bool, a string or nil. */
+/** A value in a register: an int, a bool, a string, a refusal or nil. */
 public enum Value {
     /** A 64-bit whole number. Instructions say whether to read it as signed. */
     Int(i64),
@@ -12,6 +12,8 @@ public enum Value {
     Bool(bool),
     /** UTF-8 text, at most 1 MiB. */
     Str(string),
+    /** An effect that was certainly not done; holds the reason. */
+    Refused(string),
     /** No value: what a fresh register holds, and what a function returning nothing gives back. */
     Nil,
 } with Key
@@ -21,6 +23,7 @@ impl Display for Value {
         .Int(n) => "{n}",
         .Bool(b) => "{b}",
         .Str(s) => s,
+        .Refused(why) => "refused: {why}",
         .Nil => "nil",
     };
 }
@@ -32,11 +35,12 @@ impl Value {
         _ => false,
     };
 
-    /** Returns the name of the value's kind, for messages: `int`, `bool`, `string` or `nil`. */
+    /** Returns the name of the value's kind, for messages: `int`, `bool`, `string`, `refusal` or `nil`. */
     public fun kind(self): string = match self {
         .Int(_) => "int",
         .Bool(_) => "bool",
         .Str(_) => "string",
+        .Refused(_) => "refusal",
         .Nil => "nil",
     };
 }

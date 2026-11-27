@@ -1,0 +1,90 @@
+/**
+ * The simulator's world and its dice: services that reply to effects and
+ * count what they really did, and the faults drawn from a seed.
+ *
+ * Used only by `simulate`.
+ */
+
+import std.random;
+import journal { Intent, Reply };
+import program { EffectKind };
+import simulate { Config };
+import value { Value };
+
+/** The world: its reply to each key, how many times each was really done, and its kind and name. */
+struct World {
+    replies: Map<string, Reply>,
+    done: Map<string, i64>,
+    kinds: Map<string, EffectKind>,
+    names: Map<string, string>,
+}
+
+/**
+ * Replies to an intent, as the world would. A keyed effect whose key it has
+ * seen gets the same reply and isn't done again; an effect it refuses isn't
+ * done; an unknown reply may or may not have been done.
+ */
+fun respond(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
+    w.kinds[i.key] = i.kind;
+    w.names[i.key] = i.effect;
+    if i.kind != EffectKind.Irreversible {
+        match w.replies.get(i.key) {
+            .Some(r) => {
+                return r;
+            }
+            .None => {}
+        }
+    }
+    if c.refuse.has(i.effect) {
+        let r = Reply.NotDone("refused by the world");
+        w.replies[i.key] = r;
+        return r;
+    }
+    if dice.roll(c.unknown_reply) {
+        // The service may or may not have done it; either way, nobody is told.
+        if dice.rng.chance(0.5) {
+            let _ = really_do(mut w, i, c);
+        }
+        return Reply.Unknown;
+    }
+    really_do(mut w, i, c)
+}
+
+/** Does an intent and remembers its reply. */
+fun really_do(mut w: World, i: Intent, c: Config): Reply {
+    w.done[i.key] = w.done.get(i.key).unwrap_or(0) + 1;
+    let r = Reply.Done(c.answers.get(i.effect).unwrap_or(Value.Bool(true)));
+    w.replies[i.key] = r;
+    r
+}
+
+/** What a person checking an effect in doubt would find: done, with its reply, or not. */
+fun checked(w: World, key: string): Option<Reply> = if w.done.get(key).unwrap_or(0) > 0 {
+    w.replies.get(key)
+} else {
+    None
+};
+
+fun shown_reply(r: Reply): string = match r {
+    .Done(v) => "done ({v})",
+    .NotDone(why) => "not done ({why})",
+    .Unknown => "unknown",
+};
+
+/** Draws faults from a seed, at most `max` of them. */
+struct Dice {
+    rng: random.Rng,
+    used: i64,
+    max: i64,
+}
+
+impl Dice {
+    /** Returns whether a fault with chance `p` happens now. */
+    fun roll(mut self, p: f64): bool {
+        if self.used >= self.max || p <= 0.0 || !self.rng.chance(p) {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}

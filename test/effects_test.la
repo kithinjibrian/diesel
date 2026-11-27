@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect, EffectKind };
+import diesel.program { Program, Function, Effect, EffectKind, Doubt };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm };
@@ -31,6 +31,7 @@ fun approve(): Effect = Effect {
     name: "approve",
     params: 1,
     kind: EffectKind.Change,
+    doubt: Doubt.Ask,
     identity: [],
 };
 
@@ -45,6 +46,7 @@ fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
         effect: e,
         name: name,
         kind: EffectKind.Change,
+        doubt: Doubt.Ask,
         args: args,
         identity: [],
     }),
@@ -84,8 +86,20 @@ fun the_answer_decides_what_runs_next() {
 
 @test
 fun arguments_arrive_in_order_whatever_their_number() {
-    let now = Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] };
-    let quote = Effect { name: "quote", params: 3, kind: EffectKind.Change, identity: [] };
+    let now = Effect {
+        name: "now",
+        params: 0,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
+    let quote = Effect {
+        name: "quote",
+        params: 3,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
     let main = function(0, 4, [
         Instr.Effect(0, 0),
         Instr.LoadK(1, 0),
@@ -220,9 +234,27 @@ fun host(machine: Vm, answers: Map<string, Value>): (Result<Value, RunError>, st
 @test
 fun a_host_loop_runs_a_program_with_three_effects_to_the_end() {
     // r0 = price(); r1 = stock(); r2 = r0 * r1; r2 = record(r2); return r2
-    let price = Effect { name: "price", params: 0, kind: EffectKind.Change, identity: [] };
-    let stock = Effect { name: "stock", params: 0, kind: EffectKind.Change, identity: [] };
-    let record = Effect { name: "record", params: 1, kind: EffectKind.Change, identity: [] };
+    let price = Effect {
+        name: "price",
+        params: 0,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
+    let stock = Effect {
+        name: "stock",
+        params: 0,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
+    let record = Effect {
+        name: "record",
+        params: 1,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
     let main = function(0, 3, [
         Instr.Effect(0, 0),
         Instr.Effect(1, 1),
@@ -243,6 +275,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
         name: "email",
         params: 3,
         kind: EffectKind.Irreversible,
+        doubt: Doubt.Ask,
         identity: [2, 0],
     };
     let main = function(0, 3, [
@@ -261,6 +294,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
                 effect: 0,
                 name: "email",
                 kind: EffectKind.Irreversible,
+                doubt: Doubt.Ask,
                 args: [int(7), int(8), int(9)],
                 identity: [int(9), int(7)],
             }),

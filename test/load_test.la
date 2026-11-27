@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect, EffectKind };
+import diesel.program { Program, Function, Effect, EffectKind, Doubt };
 import diesel.instr { Instr, DecodeError };
 import diesel.load { LoadError, Problem };
 
@@ -249,6 +249,7 @@ fun approve(): Effect = Effect {
     name: "approve",
     params: 1,
     kind: EffectKind.Change,
+    doubt: Doubt.Ask,
     identity: [],
 };
 
@@ -256,7 +257,16 @@ fun approve(): Effect = Effect {
 fun a_program_with_effects_loads_and_keeps_them() {
     let main = function(0, 2, [Instr.Effect(0, 0), Instr.RetNil]);
     let p = with_effects(
-        [approve(), Effect { name: "now", params: 0, kind: EffectKind.Change, identity: [] }],
+        [
+            approve(),
+            Effect {
+                name: "now",
+                params: 0,
+                kind: EffectKind.Change,
+                doubt: Doubt.Ask,
+                identity: [],
+            },
+        ],
         [main],
     );
     assert_eq(load.load(p).unwrap().effects(), p.effects);
@@ -270,7 +280,13 @@ fun an_effect_that_doesnt_exist_is_refused() {
 
 @test
 fun effect_arguments_past_the_window_are_refused() {
-    let three = Effect { name: "quote", params: 3, kind: EffectKind.Change, identity: [] };
+    let three = Effect {
+        name: "quote",
+        params: 3,
+        kind: EffectKind.Change,
+        doubt: Doubt.Ask,
+        identity: [],
+    };
     let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
     assert_eq(error_of(p), LoadError {
         function: 0,
@@ -282,7 +298,10 @@ fun effect_arguments_past_the_window_are_refused() {
 @test
 fun an_effect_with_no_name_is_refused() {
     let p = with_effects(
-        [approve(), Effect { name: "", params: 0, kind: EffectKind.Change, identity: [] }],
+        [
+            approve(),
+            Effect { name: "", params: 0, kind: EffectKind.Change, doubt: Doubt.Ask, identity: [] },
+        ],
         [function(0, 1, [Instr.RetNil])],
     );
     let e = error_of(p);
@@ -306,7 +325,18 @@ fun two_effects_with_one_name_are_refused() {
 fun effects_are_checked_before_the_entry() {
     let p = Program {
         entry: 9,
-        ..with_effects([Effect { name: "", params: 0, kind: EffectKind.Change, identity: [] }], []),
+        ..with_effects(
+            [
+                Effect {
+                    name: "",
+                    params: 0,
+                    kind: EffectKind.Change,
+                    doubt: Doubt.Ask,
+                    identity: [],
+                },
+            ],
+            [],
+        ),
     };
     assert_eq(error_of(p).problem, Problem.EffectUnnamed(0));
 }
@@ -318,6 +348,7 @@ fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effe
     name: name,
     params: params,
     kind: kind,
+    doubt: Doubt.Ask,
     identity: identity,
 };
 

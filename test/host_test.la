@@ -1,5 +1,5 @@
 import diesel.host { Step, Waiting, Refusal, Check };
-import diesel.journal { JournalError };
+import diesel.journal { JournalError, Reply };
 import diesel.runner { Outcome, Failure };
 import diesel.snapshot { RestoreError };
 import diesel.value { Value };
@@ -56,7 +56,7 @@ fun answered(text: string, w: Waiting, seq: i64, v: Value): Step = host.answer(
     w.run,
     w.journal,
     seq,
-    v,
+    Reply.Done(v),
 );
 
 @test
@@ -113,7 +113,7 @@ fun an_irreversible_effect_recorded_without_an_answer_is_in_doubt() {
     // A crash after the email was recorded and saved but before it was answered:
     // starting from those same files again, it is in doubt.
     let saved = third;
-    let again = host.answer(text, saved.run, saved.journal, 9, yes());
+    let again = host.answer(text, saved.run, saved.journal, 9, Reply.Done(yes()));
     assert_eq(again, Step.Refused(Refusal.NotWaiting(9, 2)));
     let resolved = ended(answered(text, saved, 2, Value.Bool(false)));
     assert_eq(resolved.result, Ok(Value.Nil));
@@ -192,4 +192,41 @@ fun a_program_that_doesnt_assemble_is_refused() {
         .Refused(.Failed(.Assembly(_))) => {}
         other => panic("expected an assembly refusal, got {other.debug()}"),
     }
+}
+
+@test
+fun a_refused_answer_reaches_the_program() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    // The program tests approval with JMPF, and a refusal is true, so it goes
+    // on to the refund: what matters here is that the refusal was recorded and
+    // the run moved on, not asked again.
+    let next = waiting(
+        host.answer(refund_dasm(), first.run, first.journal, 0, Reply.NotDone("over budget")),
+    );
+    assert_eq(next.intent.effect, "refund");
+    assert_eq(
+        host.answer(refund_dasm(), next.run, next.journal, 0, Reply.Done(yes())),
+        Step.Refused(Refusal.AlreadyAnswered(0, 1)),
+    );
+}
+
+@test
+fun an_unknown_answer_leaves_a_keyed_effect_waiting_with_its_key() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let again = waiting(host.answer(refund_dasm(), first.run, first.journal, 0, Reply.Unknown));
+    assert_eq(again.intent, first.intent);
+    assert(!again.in_doubt);
+    let second = waiting(answered(refund_dasm(), again, 0, yes()));
+    assert_eq(second.intent.effect, "refund");
+}
+
+@test
+fun an_unknown_answer_to_an_irreversible_effect_is_in_doubt() {
+    let text = refund_with("400", true);
+    let first = waiting(host.start(text, "refund"));
+    let second = waiting(answered(text, first, 0, yes()));
+    let third = waiting(answered(text, second, 1, yes()));
+    let doubt = waiting(host.answer(text, third.run, third.journal, 2, Reply.Unknown));
+    assert(doubt.in_doubt);
+    assert_eq(doubt.intent.effect, "email");
 }

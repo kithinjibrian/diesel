@@ -2,6 +2,24 @@
 
 What each finished piece of work changed, newest first.
 
+## An effect's reply is done, not done or unknown
+
+- A host tells the journal what the world replied: `Done(value)`, `NotDone(reason)` or `Unknown`.
+  `finish` says what to do next: resume, send again with the same key, or follow the effect's
+  doubt policy.
+- Not done reaches the program as a refusal, a new kind of value: it prints as
+  `refused: card expired`, and `REFUSED rA, rB` tests for it. It is never sent again.
+- Unknown never reaches the program and is never taken as not done: a keyed effect is sent again
+  with its recorded key and arguments; an irreversible one follows its declared policy,
+  `doubt ask` (a person decides, the default) or `doubt skip` (taken as not sent, with the
+  reason `in doubt`).
+- A refused identity may be tried again, under a new key (`refund/8812~1`), since the other side
+  remembers the refusal under the old one.
+- `examples/host.la answer … SEQ refused REASON` and `… SEQ unknown`; string answers in quotes.
+  `examples/refund_refusable.dasm` handles both.
+- The simulator replies unknown and refuses effects; a journal that takes an unknown reply as not
+  done is caught by it. Saved runs are format 4, journals format 3.
+
 ## Text is a value
 
 - Registers hold strings: UTF-8 text, at most 1 MiB. `LOADK` loads a string constant, written

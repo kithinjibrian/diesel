@@ -7,7 +7,7 @@
  */
 
 import value { Value };
-import program { EffectKind };
+import program { EffectKind, Doubt };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -80,6 +80,8 @@ public struct Request {
     public name: string,
     /** What it does to the world. */
     public kind: EffectKind,
+    /** For an irreversible effect, what happens when its reply is unknown. */
+    public doubt: Doubt,
     /** The arguments, in order. */
     public args: Value[],
     /** The values of the arguments that identify this use, in declared order; empty when none do. */

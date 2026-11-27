@@ -754,3 +754,32 @@ build and send a message; `ADD` stays numeric so one instruction never means two
 
 **Rules out, for now:** indexing, slicing, searching and changing case; parsing numbers from text;
 Unicode escapes in literals.
+
+### 26. A reply is done, not done or unknown, and unknown never reaches the program
+
+**Decision:** A host records what the world replied to an effect: `Done(value)`, `NotDone(reason)`
+or `Unknown`. The journal records the first two as final and says what to do:
+- done: resume with the value;
+- not done: resume with a refusal, `Value.Refused(reason)`, a new kind of value that prints as
+  `refused: {reason}`, is true like every value but `false` and `nil`, and is tested by
+  `REFUSED rA, rB` (opcode 25);
+- unknown: nothing is recorded. A `read`, `set` or `change` effect is sent again with its recorded
+  key and arguments. An `irreversible` effect follows its doubt policy, declared after its kind:
+  `doubt ask`, the default, leaves it in doubt for a person; `doubt skip` records it refused with
+  the reason `in doubt`. The same policy applies to an irreversible effect found pending after a
+  crash. A doubt policy on any other kind is refused by `load`.
+
+An identity whose earlier use was refused isn't answered from it: the new use is sent, under the
+key with an attempt number (`refund/8812~1`). Refusals are value tag 5; saved runs become format
+4 and journals format 3; the doubt policy is in the fingerprint.
+
+**Why:** Two of three agent-written programs read a replayed error as "no money moved", and real
+incidents show the same shape. Keeping unknown out of the program means the decision whether to
+retry is made from the effect's kind by the machine, never guessed by a program. A refusal as a
+value lets a program tell it from every real answer without a second result register, and using it
+as a number already faults. A refused attempt happened nowhere, so trying again is allowed, but the
+other side remembers the refusal under its key, so the new attempt needs a key of its own. The
+simulator, given unknown replies, catches a journal that takes them as not done.
+
+**Rules out, for now:** mapping raw service replies to the three (an adapter's job), retry limits
+and key lifetimes (they need a clock), and compensation as a doubt policy.

@@ -1,7 +1,7 @@
 import diesel.fingerprint;
 import diesel.load;
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect, EffectKind };
+import diesel.program { Program, Function, Effect, EffectKind, Doubt };
 import diesel.instr { Instr };
 
 fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
@@ -16,7 +16,15 @@ fun base(): Program = Program {
         function(0, 2, [Instr.LoadK(0, 0), Instr.Effect(0, 0), Instr.Call(0, 1), Instr.RetNil]),
         function(1, 1, [Instr.Ret(0)]),
     ],
-    effects: [Effect { name: "approve", params: 1, kind: EffectKind.Change, identity: [0] }],
+    effects: [
+        Effect {
+            name: "approve",
+            params: 1,
+            kind: EffectKind.Change,
+            doubt: Doubt.Ask,
+            identity: [0],
+        },
+    ],
     entry: 0,
     names: ["main", "echo"],
 };
@@ -50,7 +58,7 @@ fun what_decides_a_run_changes_the_fingerprint() {
             ..p,
         },
         Program { functions: [f[0], function(1, 2, [Instr.Ret(0)])], ..p },
-        Program { effects: [Effect { kind: EffectKind.Set, ..e }], ..p },
+        Program { effects: [Effect { kind: EffectKind.Set, doubt: Doubt.Ask, ..e }], ..p },
         Program { effects: [Effect { identity: [], ..e }], ..p },
         Program { effects: [Effect { name: "approved", ..e }], ..p },
         Program { entry: 1, ..p },

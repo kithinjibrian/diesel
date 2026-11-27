@@ -22,7 +22,8 @@ import asm_operands {
     fail,
 };
 import instr { Instr };
-import program { Effect, EffectKind };
+import program { Effect };
+import asm_effect_line { effect_line };
 import value { Value };
 
 /** The most different `LOADK` values a program can have: a constant's number is 16 bits. */
@@ -169,80 +170,17 @@ fun read_statement(
 }
 
 /**
- * Reads a `.effect NAME PARAMS KIND` line, with `identity` and argument
- * positions after it if the effect has an identity, adding an effect. It
- * belongs to the program, so it doesn't end the function being read.
- * Whether the positions make sense is `load`'s to check.
+ * Reads a `.effect` line, adding an effect. It belongs to the program, so
+ * it doesn't end the function being read.
  */
 fun read_effect(mut reading: Reading, tokens: Token[], start: i64, end: i64): Result<(), AsmError> {
-    let line = tokens[start];
-    if end - start < 4 {
-        return Err(fail(line, AsmProblem.BadEffectLine));
+    let (e, token) = effect_line(tokens, start, end)?;
+    if reading.effect_numbers.has(e.name) {
+        return Err(fail(token, AsmProblem.DuplicateEffect(e.name)));
     }
-    let token = tokens[start + 1];
-    let name = match token.kind {
-        .Name(name) => name,
-        _ => {
-            return Err(fail(line, AsmProblem.BadEffectLine));
-        }
-    };
-    let params = match count_at(tokens[start + 2], line) {
-        .Ok(n) => n,
-        .Err(_) => {
-            return Err(fail(line, AsmProblem.BadEffectLine));
-        }
-    };
-    let kind = effect_kind(tokens[start + 3], line)?;
-    let identity = identity_at(tokens, start + 4, end, line)?;
-    check_name(name, token)?;
-    if reading.effect_numbers.has(name) {
-        return Err(fail(token, AsmProblem.DuplicateEffect(name)));
-    }
-    reading.effect_numbers[name] = reading.effects.len;
-    reading.effects.push(Effect { name: name, params: params, kind: kind, identity: identity });
+    reading.effect_numbers[e.name] = reading.effects.len;
+    reading.effects.push(e);
     Ok(())
-}
-
-/** Returns the kind a `.effect` line names: `read`, `set`, `change` or `irreversible`. */
-fun effect_kind(t: Token, line: Token): Result<EffectKind, AsmError> = match t.kind {
-    .Name(word) if word == "read" => Ok(EffectKind.Read),
-    .Name(word) if word == "set" => Ok(EffectKind.Set),
-    .Name(word) if word == "change" => Ok(EffectKind.Change),
-    .Name(word) if word == "irreversible" => Ok(EffectKind.Irreversible),
-    .Name(word) => Err(fail(t, AsmProblem.UnknownKind(word))),
-    _ => Err(fail(line, AsmProblem.BadEffectLine)),
-};
-
-/**
- * Returns the identity positions after a `.effect` line's kind, from `at`
- * to `end`: nothing, or `identity` and one or more positions.
- */
-fun identity_at(tokens: Token[], at: i64, end: i64, line: Token): Result<u16[], AsmError> {
-    if at == end {
-        return Ok([]);
-    }
-    match tokens[at].kind {
-        .Name(word) if word == "identity" => {}
-        k => {
-            return Err(
-                fail(tokens[at], AsmProblem.Expected("identity, or the end of the line", "{k}")),
-            );
-        }
-    }
-    if at + 1 == end {
-        return Err(fail(line, AsmProblem.BadEffectLine));
-    }
-    let mut positions: u16[] = [];
-    for i in at + 1..end {
-        let t = tokens[i];
-        match t.kind {
-            .Int(n, false) if n.try_into<u16>().is_some() => positions.push(n.truncate<u16>()),
-            k => {
-                return Err(fail(t, AsmProblem.Expected("an argument's position", "{k}")));
-            }
-        }
-    }
-    Ok(positions)
 }
 
 /** Reads a `.function NAME PARAMS REGISTERS` line, starting a new function. */
@@ -392,6 +330,10 @@ fun read_instruction(
         "STR" => {
             count(mnemonic, at, o, 2)?;
             ready(Instr.Str(reg(o[0])?, reg(o[1])?))
+        }
+        "REFUSED" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.Refused(reg(o[0])?, reg(o[1])?))
         }
         "EFFECT" => {
             count(mnemonic, at, o, 2)?;

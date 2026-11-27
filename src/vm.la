@@ -300,6 +300,13 @@ impl Vm {
             .Str(a, b) => {
                 self.set(a, text.to_text("STR", self.get(b))?);
             }
+            .Refused(a, b) => {
+                let refused = match self.get(b) {
+                    .Refused(_) => true,
+                    _ => false,
+                };
+                self.set(a, Value.Bool(refused));
+            }
             .Not(a, b) => {
                 self.set(a, Value.Bool(self.get(b).is_false()));
             }
@@ -357,6 +364,7 @@ impl Vm {
             effect: e,
             name: effect.name,
             kind: effect.kind,
+            doubt: effect.doubt,
             args: args,
             identity: identity,
         }

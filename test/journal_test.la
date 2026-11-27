@@ -6,8 +6,9 @@ import diesel.journal {
     EntryState,
     JournalError,
     JournalRestoreError,
+    Reply,
 };
-import diesel.program { EffectKind };
+import diesel.program { EffectKind, Doubt };
 import diesel.stops { Request };
 import diesel.value { Value };
 
@@ -25,6 +26,7 @@ fun req(
     effect: 0,
     name: name,
     kind: kind,
+    doubt: Doubt.Ask,
     args: args,
     identity: identity,
 };
@@ -46,7 +48,7 @@ fun keys_come_from_identity_or_from_the_run_and_place() {
     let mut j = Journal.new("refund-8812");
     let first = performed(j.begin(email(0)));
     assert_eq(first.key, "refund-8812#0");
-    j.finish(first.seq, Value.Bool(true)).unwrap();
+    let _ = j.finish(first.seq, Reply.Done(Value.Bool(true))).unwrap();
     let second = performed(j.begin(refund(1)));
     assert_eq(second.key, "refund/8812");
     assert_eq(second.args, [int(8812), int(400)]);
@@ -57,7 +59,7 @@ fun keys_come_from_identity_or_from_the_run_and_place() {
 fun a_finished_effect_is_answered_from_the_journal() {
     let mut j = Journal.new("r");
     let i = performed(j.begin(refund(0)));
-    j.finish(i.seq, Value.Bool(true)).unwrap();
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
     assert_eq(j.begin(refund(0)), Ok(Begin.Answered(Value.Bool(true))));
 }
 
@@ -88,7 +90,7 @@ fun a_pending_irreversible_effect_is_in_doubt() {
 fun an_identity_already_done_is_answered_without_sending() {
     let mut j = Journal.new("r");
     let i = performed(j.begin(refund(0)));
-    j.finish(i.seq, Value.Bool(true)).unwrap();
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
     // A second decision to refund the same order, later in the run.
     assert_eq(j.begin(refund(1)), Ok(Begin.Answered(Value.Bool(true))));
     assert_eq(j.entries.len, 2);
@@ -116,16 +118,16 @@ fun a_run_ahead_of_its_journal_is_a_gap() {
 fun finishing_twice_or_nothing_is_refused() {
     let mut j = Journal.new("r");
     let i = performed(j.begin(refund(0)));
-    j.finish(i.seq, Value.Bool(true)).unwrap();
-    assert_eq(j.finish(0, Value.Bool(true)), Err(JournalError.NotPending(0)));
-    assert_eq(j.finish(5, Value.Nil), Err(JournalError.NotPending(5)));
+    let _ = j.finish(i.seq, Reply.Done(Value.Bool(true))).unwrap();
+    assert_eq(j.finish(0, Reply.Done(Value.Bool(true))), Err(JournalError.NotPending(0)));
+    assert_eq(j.finish(5, Reply.Done(Value.Nil)), Err(JournalError.NotPending(5)));
 }
 
 @test
 fun a_journal_saves_and_restores() {
     let mut j = Journal.new("refund-8812");
     let i = performed(j.begin(refund(0)));
-    j.finish(i.seq, int(42)).unwrap();
+    let _ = j.finish(i.seq, Reply.Done(int(42))).unwrap();
     let _ = j.begin(email(1));
     assert_eq(journal.restore(j.save()), Ok(j));
 }

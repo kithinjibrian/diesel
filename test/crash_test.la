@@ -1,5 +1,5 @@
 import diesel.assembler;
-import diesel.journal { Journal, Begin, Intent };
+import diesel.journal { Journal, Begin, Intent, Reply };
 import diesel.snapshot;
 import diesel.load { Loaded };
 import diesel.stops { Stop, Request };
@@ -132,7 +132,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                 .InDoubt(e) => {
                     // The host's account of what happened: here, that it didn't.
                     doubts.push(e.effect);
-                    log.finish(r.seq, answer).unwrap();
+                    let _ = log.finish(r.seq, Reply.Done(answer)).unwrap();
                     disk.journal = log.save();
                 }
                 .Perform(i) => {
@@ -142,7 +142,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                         fell = here && point == Point.BeforeFinishing;
                     }
                     if !fell {
-                        log.finish(i.seq, answer).unwrap();
+                        let _ = log.finish(i.seq, Reply.Done(answer)).unwrap();
                         disk.journal = log.save();
                         fell = here && point == Point.BeforeResuming;
                     }

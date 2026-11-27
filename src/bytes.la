@@ -13,6 +13,7 @@ const TAG_FALSE: u8 = 1;
 const TAG_TRUE: u8 = 2;
 const TAG_INT: u8 = 3;
 const TAG_STR: u8 = 4;
+const TAG_REFUSED: u8 = 5;
 
 /** Adds `n` as 2 little-endian bytes. */
 fun put_u16(mut out: u8[], n: u16) {
@@ -57,6 +58,10 @@ fun put_value(mut out: u8[], v: Value) {
         .Str(s) => {
             out.push(TAG_STR);
             put_text(mut out, s);
+        }
+        .Refused(why) => {
+            out.push(TAG_REFUSED);
+            put_text(mut out, why);
         }
     }
 }
@@ -149,6 +154,7 @@ impl Reader {
         t if t == TAG_TRUE => Ok(Value.Bool(true)),
         t if t == TAG_INT => Ok(Value.Int(self.int()?)),
         t if t == TAG_STR => Ok(Value.Str(self.text()?)),
+        t if t == TAG_REFUSED => Ok(Value.Refused(self.text()?)),
         t => Err(ReadError.BadValueTag(t)),
     };
 

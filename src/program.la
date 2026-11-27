@@ -39,6 +39,21 @@ impl Display for EffectKind {
     };
 }
 
+/** What happens to an irreversible effect whose reply is unknown. */
+public enum Doubt {
+    /** A person decides: the host shows it in doubt. */
+    Ask,
+    /** It is taken as not sent: recorded refused, with the reason `in doubt`, and the run goes on. */
+    Skip,
+} with Eq
+
+impl Display for Doubt {
+    fun show(self): string = match self {
+        .Ask => "ask",
+        .Skip => "skip",
+    };
+}
+
 /**
  * One effect a program may ask for: something only the outside world can
  * do, which the VM hands to whoever runs it.
@@ -55,6 +70,8 @@ public struct Effect {
      * effect, in order; empty when it has no identity of its own.
      */
     public identity: u16[],
+    /** For an irreversible effect, what happens when its reply is unknown; `Ask` for any other. */
+    public doubt: Doubt,
 } with Eq
 
 /** A whole program: its sections. */

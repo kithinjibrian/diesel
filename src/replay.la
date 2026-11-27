@@ -90,6 +90,9 @@ public fun replay(program: Loaded, j: Journal): Replayed {
             .Done(v) => {
                 s = m.resume(v);
             }
+            .Refused(why) => {
+                s = m.resume(Value.Refused(why));
+            }
             // The old run waited here: so does the moved one.
             .Pending => {
                 return Replayed.Moved(m);

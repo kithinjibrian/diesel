@@ -10,14 +10,14 @@
  */
 
 import bytes { Reader, ReadError, put_len, put_value, put_text };
-import program { EffectKind };
+import program { EffectKind, Doubt };
 import stops { Request };
 import value { Value };
 
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 /** Where one effect has got to. */
 public enum EntryState {
@@ -25,6 +25,28 @@ public enum EntryState {
     Pending,
     /** Answered, with this value. */
     Done(Value),
+    /** Certainly not done; holds the reason. */
+    Refused(string),
+} with Eq
+
+/** What the world replied to an effect. */
+public enum Reply {
+    /** It happened; holds its result. */
+    Done(Value),
+    /** It certainly didn't happen; holds why. */
+    NotDone(string),
+    /** Nobody can tell whether it happened: a timeout, a lost or ambiguous reply. */
+    Unknown,
+} with Eq
+
+/** What a host does after recording a reply. */
+public enum After {
+    /** Resume the run with this value: the effect's result, or a refusal. */
+    Resume(Value),
+    /** Send it again, with exactly this key and these arguments. */
+    SendAgain(Intent),
+    /** An irreversible effect may or may not have happened, and a person decides. */
+    InDoubt(Entry),
 } with Eq
 
 /** One effect the run asked for; its position in the journal is the run's count of effects before it. */
@@ -33,6 +55,8 @@ public struct Entry {
     public effect: string,
     /** What it does to the world. */
     public kind: EffectKind,
+    /** For an irreversible effect, what happens when its reply is unknown. */
+    public doubt: Doubt,
     /** The arguments it was asked with, kept so a retry sends exactly these. */
     public args: Value[],
     /** The key it is sent with, made when it was recorded and never again. */
@@ -115,11 +139,15 @@ impl Journal {
             }
             return Ok(match e.state {
                 .Done(v) => Begin.Answered(v),
+                .Refused(why) => Begin.Answered(Value.Refused(why)),
                 // Recorded but not answered: the host crashed after recording it.
-                .Pending => if e.kind == EffectKind.Irreversible {
-                    Begin.InDoubt(e)
-                } else {
+                .Pending => if e.kind != EffectKind.Irreversible {
                     Begin.Perform(intent(r.seq, e))
+                } else if e.doubt == Doubt.Skip {
+                    self.entries[r.seq].state = EntryState.Refused(IN_DOUBT);
+                    Begin.Answered(Value.Refused(IN_DOUBT))
+                } else {
+                    Begin.InDoubt(e)
                 },
             });
         }
@@ -140,6 +168,7 @@ impl Journal {
                         self.entries.push(Entry {
                             effect: r.name,
                             kind: r.kind,
+                            doubt: r.doubt,
                             args: r.args,
                             key: key,
                             state: EntryState.Done(v),
@@ -153,6 +182,7 @@ impl Journal {
         let e = Entry {
             effect: r.name,
             kind: r.kind,
+            doubt: r.doubt,
             args: r.args,
             key: key,
             state: EntryState.Pending,
@@ -162,16 +192,36 @@ impl Journal {
     }
 
     /**
-     * Records the answer to effect `seq`.
+     * Records the world's reply to effect `seq`, and says what to do next:
+     * resume with its result or its refusal, send it again with the same
+     * key, or, for an irreversible effect, follow its doubt policy.
      *
      * Errors: `NotPending` when there is no such effect or it was answered.
      */
-    public fun finish(mut self, seq: i64, answer: Value): Result<(), JournalError> {
+    public fun finish(mut self, seq: i64, reply: Reply): Result<After, JournalError> {
         if seq < 0 || seq >= self.entries.len || self.entries[seq].state != EntryState.Pending {
             return Err(JournalError.NotPending(seq));
         }
-        self.entries[seq].state = EntryState.Done(answer);
-        Ok(())
+        let e = self.entries[seq];
+        match reply {
+            .Done(v) => {
+                self.entries[seq].state = EntryState.Done(v);
+                Ok(After.Resume(v))
+            }
+            .NotDone(why) => {
+                self.entries[seq].state = EntryState.Refused(why);
+                Ok(After.Resume(Value.Refused(why)))
+            }
+            // Unknown is never taken as not done: a keyed effect goes again with its key.
+            .Unknown => if e.kind != EffectKind.Irreversible {
+                Ok(After.SendAgain(intent(seq, e)))
+            } else if e.doubt == Doubt.Skip {
+                self.entries[seq].state = EntryState.Refused(IN_DOUBT);
+                Ok(After.Resume(Value.Refused(IN_DOUBT)))
+            } else {
+                Ok(After.InDoubt(e))
+            },
+        }
     }
 
     /**
@@ -179,7 +229,14 @@ impl Journal {
      * when it has one, so it holds across runs; else the run and its place.
      */
     fun key_for(self, r: Request): string = if r.identity.len > 0 {
-        r.name + "/" + r.identity.map(fun(v) = "{v}").join("/")
+        let base = r.name + "/" + r.identity.map(fun(v) = "{v}").join("/");
+        // A refused use happened nowhere, so a new one may try again; it needs
+        // a key of its own, since the other side remembers the refusal under
+        // the old one.
+        let refused = self.entries.iter().filter(
+            fun(e) = is_refused(e) && attempt_of(e.key) == base,
+        ).count();
+        if refused == 0 { base } else { "{base}~{refused}" }
     } else {
         // `#`, not `/`, so a run's key can never equal an identity's.
         "{self.run}#{r.seq}"
@@ -194,6 +251,7 @@ impl Journal {
         for e of self.entries {
             put_text(mut out, e.effect);
             out.push(kind_code(e.kind));
+            out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
             put_len(mut out, e.args.len);
             for v of e.args {
                 put_value(mut out, v);
@@ -205,10 +263,34 @@ impl Journal {
                     out.push(1);
                     put_value(mut out, v);
                 }
+                .Refused(why) => {
+                    out.push(2);
+                    put_text(mut out, why);
+                }
             }
         }
         out
     }
+}
+
+/** The reason recorded for an irreversible effect taken as not sent under `doubt skip`. */
+const IN_DOUBT: string = "in doubt";
+
+fun is_refused(e: Entry): bool = match e.state {
+    .Refused(_) => true,
+    _ => false,
+};
+
+/** Returns a key without its attempt number: `refund/8812~2` is `refund/8812`. */
+fun attempt_of(key: string): string {
+    let mut out = "";
+    for c of key.chars() {
+        if c == '~' {
+            return out;
+        }
+        out = out + "{c}";
+    }
+    out
 }
 
 /** Returns the intent to send for entry `seq`. */
@@ -271,6 +353,13 @@ public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
                 return Err(e);
             }
         };
+        let doubt = match read(r.byte())? {
+            0 => Doubt.Ask,
+            1 => Doubt.Skip,
+            t => {
+                return Err(JournalRestoreError.BadTag("an effect's doubt policy", t));
+            }
+        };
         let mut args: Value[] = [];
         for _ in 0..read(r.len())? {
             args.push(read(r.value())?);
@@ -279,11 +368,19 @@ public fun restore(saved: u8[]): Result<Journal, JournalRestoreError> {
         let state = match read(r.byte())? {
             0 => EntryState.Pending,
             1 => EntryState.Done(read(r.value())?),
+            2 => EntryState.Refused(read(r.text())?),
             t => {
                 return Err(JournalRestoreError.BadTag("an entry's state", t));
             }
         };
-        entries.push(Entry { effect: effect, kind: kind, args: args, key: key, state: state });
+        entries.push(Entry {
+            effect: effect,
+            kind: kind,
+            doubt: doubt,
+            args: args,
+            key: key,
+            state: state,
+        });
     }
     if r.left() > 0 {
         return Err(JournalRestoreError.TrailingBytes(r.left()));
