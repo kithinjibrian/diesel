@@ -24,7 +24,7 @@ import journal {
 import compensate;
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
-import snapshot { RestoreError };
+import snapshot;
 import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
@@ -50,6 +50,11 @@ public struct Waiting {
      * effect it answers. The run is then kept only by its journal.
      */
     public undoing: bool,
+    /**
+     * Why the saved run couldn't be read, when it was rebuilt from its
+     * journal instead; empty when it was read.
+     */
+    public rebuilt: string,
 } with Eq
 
 /** Why a host refused to go on; nothing changed, and there is nothing to save. */
@@ -58,8 +63,6 @@ public enum Refusal {
     AlreadyAnswered(i64, i64),
     /** Effect `seq` doesn't wait; effect `next` does. */
     NotWaiting(i64, i64),
-    /** The saved run can't be restored. */
-    Restoring(RestoreError),
     /** The saved journal can't be restored. */
     JournalRestoring(JournalRestoreError),
     /** The run and its journal disagree. */
@@ -84,7 +87,6 @@ impl Display for Refusal {
     fun show(self): string = match self {
         .AlreadyAnswered(seq, next) => "effect {seq} was answered already; effect {next} waits",
         .NotWaiting(seq, next) => "effect {seq} doesn't wait; effect {next} does",
-        .Restoring(e) => "{e}",
         .JournalRestoring(e) => "{e}",
         .Journal(e) => "{e}",
         .Failed(f) => "{f}",
@@ -136,13 +138,15 @@ public fun answer(
     seq: i64,
     given: Reply,
     now: i64,
-): Step {
-    let (mut machine, mut log) = match restored(text, saved_run, saved_journal) {
-        .Ok(both) => both,
-        .Err(step) => {
-            return step;
-        }
-    };
+): Step = match restored(text, saved_run, saved_journal) {
+    .Ok((m, j, rebuilt)) => noted(answer_restored(m, j, seq, given, now), rebuilt),
+    .Err(step) => step,
+};
+
+/** `answer`, for a run and journal restored. */
+fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now: i64): Step {
+    let mut machine = machine_in;
+    let mut log = log_in;
     let already = machine.output().len;
     let mut stop: Result<Stop, RunError> = match machine.request() {
         .Some(r) => Ok(Stop.Yield(r)),
@@ -198,10 +202,16 @@ public fun answer(
 
 /**
  * Restores a run and its journal: the run from its file, or, when the
- * program has changed, by replaying the journal against it. Gives the step
- * to return instead when that can't be done, or when the run has ended.
+ * program has changed or the file can't be read, by replaying the journal
+ * against it. Gives the step to return instead when that can't be done, or
+ * when the run has ended; and, beside the run, why its file couldn't be
+ * read, or nothing.
  */
-fun restored(text: string, saved_run: u8[], saved_journal: u8[]): Result<(Vm, Journal), Step> {
+fun restored(
+    text: string,
+    saved_run: u8[],
+    saved_journal: u8[],
+): Result<(Vm, Journal, string), Step> {
     let loaded = match runner.prepared(text) {
         .Ok(l) => l,
         .Err(f) => {
@@ -221,11 +231,17 @@ fun restored(text: string, saved_run: u8[], saved_journal: u8[]): Result<(Vm, Jo
         }
         .None => {}
     }
-    let machine = match snapshot.restore(loaded, saved_run) {
-        .Ok(m) => m,
-        // The program changed since the run was saved: move the run to it by
-        // replaying its journal, if its past fits.
-        .Err(.OtherProgram) => match replay.replay(loaded, log) {
+    // The saved run is a cache of the journal: when the program changed since
+    // it was saved, or it can't be read at all, replaying the journal rebuilds
+    // it, if its past fits the program.
+    let (from_file, rebuilt) = match snapshot.restore(loaded, saved_run) {
+        .Ok(m) => (Some(m), ""),
+        .Err(.OtherProgram) => (None, ""),
+        .Err(e) => (None, "{e}"),
+    };
+    let machine = match from_file {
+        .Some(m) => m,
+        .None => match replay.replay(loaded, log) {
             .Moved(m) => m,
             // Every effect was answered already: replaying finished the run.
             .Ended(m, v) => {
@@ -235,27 +251,37 @@ fun restored(text: string, saved_run: u8[], saved_journal: u8[]): Result<(Vm, Jo
                 return Err(Step.Refused(Refusal.Diverged(d)));
             }
         },
-        .Err(e) => {
-            return Err(Step.Refused(Refusal.Restoring(e)));
-        }
     };
     if machine.is_finished() {
         return Err(Step.Refused(Refusal.NotWaiting(-1, -1)));
     }
-    Ok((machine, log))
+    Ok((machine, log, rebuilt))
 }
+
+/** `step`, noting on a wait that its saved run was rebuilt, and why. */
+fun noted(step: Step, rebuilt: string): Step = match step {
+    .Waiting(w) if rebuilt != "" => Step.Waiting(Waiting { rebuilt: rebuilt, ..w }),
+    other => other,
+};
 
 /**
  * Lets time pass for a saved run: if the wait it is in has passed its
  * deadline, it times out and the run goes on; otherwise nothing changes.
  */
-public fun tick(text: string, saved_run: u8[], saved_journal: u8[], now: i64): Step {
-    let (mut machine, mut log) = match restored(text, saved_run, saved_journal) {
-        .Ok(both) => both,
-        .Err(step) => {
-            return step;
-        }
-    };
+public fun tick(
+    text: string,
+    saved_run: u8[],
+    saved_journal: u8[],
+    now: i64,
+): Step = match restored(text, saved_run, saved_journal) {
+    .Ok((m, j, rebuilt)) => noted(tick_restored(m, j, now), rebuilt),
+    .Err(step) => step,
+};
+
+/** `tick`, for a run and journal restored. */
+fun tick_restored(machine_in: Vm, log_in: Journal, now: i64): Step {
+    let mut machine = machine_in;
+    let mut log = log_in;
     let already = machine.output().len;
     let r = match machine.request() {
         .Some(r) => r,
@@ -329,6 +355,7 @@ fun waiting(m: Vm, j: Journal, already: i64, i: Intent, in_doubt: bool): Step = 
         journal: j.save(),
         printed: since(m, already),
         undoing: false,
+        rebuilt: "",
     }),
     // A run waiting for an effect always saves.
     .Err(_) => panic("a waiting run couldn't be saved"),

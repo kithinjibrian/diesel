@@ -2,6 +2,14 @@
 
 What each finished piece of work changed, newest first.
 
+## A saved run that can't be read is rebuilt from its journal
+
+- When a saved run is torn, damaged, empty or in a format this VM no longer reads, the host
+  rebuilds it by replaying its journal instead of refusing, and says why:
+  `the saved run couldn't be read (…); rebuilt from its journal`. Runs saved in an old format
+  carry on after the format changes.
+- A journal that can't be read is still refused: there is nothing to rebuild from.
+
 ## Repairs tested under failure
 
 - The simulator repairs runs: the old program runs until a given effect, the fixed one is

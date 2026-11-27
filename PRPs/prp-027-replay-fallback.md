@@ -28,8 +28,8 @@ though its journal held everything needed.
 - **`host.answer` and `host.tick`:** when the saved run can't be restored for any reason, the run
   is rebuilt by replaying its journal against the program. Replay that diverges is refused as
   now (`Diverged`); replay that ends the run ends it, as now.
-- **The host says so:** `Waiting` and the run's outcome carry why the saved run was rebuilt
-  (`rebuilt`, empty when it wasn't); the example host prints
+- **The host says so:** `Waiting` carries why the saved run was rebuilt (`rebuilt`, empty when it
+  wasn't; a run that ends at once is over, and its output says what it did); the example host prints
   `the saved run couldn't be read (WHY); rebuilt from its journal`. A run moved to a changed
   program by replay isn't reported as rebuilt: that is ordinary.
 - **`Refusal.Restoring` goes,** since nothing returns it any more.
@@ -47,16 +47,16 @@ though its journal held everything needed.
   that is damaging files.
 
 ## TESTS
-- [ ] `test/host_test.la`: a torn run, an empty one, and one of an unknown format each carry on by
+- [x] `test/host_test.la`: a torn run, an empty one, and one of an unknown format each carry on by
       replay, saying why; a run that fits a changed program isn't reported rebuilt; a torn run
       whose journal can't be read is still refused; every one-byte change of a saved run still
       carries on or is refused, never panics.
 
 ## ACCEPTANCE
-- [ ] The objective's command, with the run's bytes in `r.record` damaged by hand.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG and TODO updated
-- [ ] DECISIONS.md: decision 23 amended, or a short new one, for rebuilding unreadable runs.
+- [x] The objective's command, with the run's bytes in `r.record` damaged by hand.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG and TODO updated
+- [x] DECISIONS.md: decision 23 amended, or a short new one, for rebuilding unreadable runs.
 
 ## CALLS MADE IN DISCOVERY (for review)
 - **Every reason a saved run can't be read falls back to replay,** not only torn files.

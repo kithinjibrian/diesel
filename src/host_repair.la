@@ -104,6 +104,7 @@ fun onwards(log: Journal, moved: Replayed, now: i64): Step {
         journal: j.save(),
         printed: [],
         undoing: true,
+        rebuilt: "",
     })
 }
 

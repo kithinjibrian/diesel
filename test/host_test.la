@@ -287,3 +287,76 @@ fun an_answer_after_a_deadline_is_late() {
     );
     assert_eq(o.output, ["refused: timed out"]);
 }
+
+// A saved run that can't be read is rebuilt from its journal.
+
+/** The emailing refund, approved, waiting at the refund: its saved run, damaged by `damage`. */
+fun damaged(damage: fun(u8[]): u8[]): Step {
+    let text = refund_with("400", true);
+    let first = waiting(host.start(text, "r", 0));
+    let second = waiting(answered(text, first, 0, yes()));
+    host.answer(text, damage(second.run), second.journal, 1, Reply.Done(yes()), 0)
+}
+
+fun half(b: u8[]): u8[] {
+    let mut out: u8[] = [];
+    for i in 0..b.len / 2 {
+        out.push(b[i]);
+    }
+    out
+}
+
+@test
+fun a_torn_saved_run_is_rebuilt_from_its_journal_and_says_so() {
+    let w = waiting(damaged(half));
+    assert_eq(w.intent.effect, "email");
+    assert_eq(w.printed, ["true"]);
+    assert_eq(w.rebuilt, "the saved run ends too soon");
+}
+
+@test
+fun an_empty_or_unknown_format_saved_run_is_rebuilt_too() {
+    let empty = waiting(damaged(fun(_) = []));
+    assert_eq(empty.intent.effect, "email");
+    assert(empty.rebuilt != "");
+    let other = waiting(damaged(fun(b) {
+        let mut c = b;
+        c[4] = 99;
+        c
+    }));
+    assert_eq(other.intent.effect, "email");
+    assert(other.rebuilt.contains("99"));
+}
+
+@test
+fun a_run_moved_to_a_changed_program_isnt_reported_rebuilt() {
+    let first = waiting(host.start(refund_dasm(), "refund", 0));
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    let third = waiting(answered(refund_with("400", true), second, 1, yes()));
+    assert_eq(third.rebuilt, "");
+}
+
+@test
+fun a_damaged_run_whose_journal_cant_be_read_is_still_refused() {
+    let text = refund_dasm();
+    let first = waiting(host.start(text, "r", 0));
+    match host.answer(text, half(first.run), half(first.journal), 0, Reply.Done(yes()), 0) {
+        .Refused(.JournalRestoring(_)) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun every_one_byte_change_of_a_saved_run_carries_on_or_is_refused() {
+    let text = refund_with("400", true);
+    let first = waiting(host.start(text, "r", 0));
+    let second = waiting(answered(text, first, 0, yes()));
+    for n in 0..second.run.len {
+        let mut b = second.run;
+        b[n] = (b[n] as i64 + 1).truncate<u8>();
+        // Whatever it gives, it gives a step: a damaged file never panics.
+        match host.answer(text, b, second.journal, 1, Reply.Done(yes()), 0) {
+            .Waiting(_) | .Ended(_) | .Refused(_) => {}
+        }
+    }
+}

@@ -989,3 +989,18 @@ before planning means a journal that wasn't saved can't hide.
 **Rules out, for now:** repairs at random points, races between hosts, and repairs of runs with
 an effect pending.
 
+### 35. A saved run that can't be read is rebuilt from its journal, and the host says so
+
+**Decision:** When a host can't restore a saved run for any reason (torn, damaged, empty, or in a
+format this VM doesn't read), it replays the run's journal against the program, as it does when
+the program has changed. A run that waits after a rebuild carries why its file couldn't be read
+(`Waiting.rebuilt`), and the example host prints it; a run moved to a changed program isn't
+reported. A journal that can't be read is still refused. `Refusal.Restoring` is gone.
+
+**Why:** A saved run is a cache of its journal (decision 23), and replay is as safe here as for a
+changed program. Refusing stranded runs whose truth was intact, including every run saved in a
+format the VM has since moved past. Saying so lets a person notice a disk that damages files.
+
+**Rules out, for now:** repairing the file in place (the next save writes a good one), and noting
+a rebuild on a run that ends at once (it is over, and its output says what it did).
+

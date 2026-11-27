@@ -2,14 +2,13 @@
 
 What's next, in order. Each becomes a PRP when it's started.
 
-The thin slice that proves diesel's purpose (decision 15) is done. Next is the core: the rest of
-what makes the durability guarantees complete, each tested in the simulator as it lands.
+The thin slice that proves diesel's purpose (decision 15) is done, and so is the core: replies,
+time, provenance, freshness, untrusted text, one host per run, and repairs with compensations,
+each tested in the simulator.
 
-1. **Replay for an unreadable run file:** the example host falls back to replaying the journal
-   when a run's saved file can't be read, as the simulator's host does.
+1. **Records** as values.
+2. **A front end** for a language that targets diesel.
+3. **The experiment** the research asked for: does it help agents write correct durable code?
 
 Smaller, when needed: races in the simulator; a store backed by a real database (a new `Store`,
 nothing else).
-
-After the core: **records** as values, then **a front end** for a language that targets diesel,
-and the experiment the research asked for: does it help agents write correct durable code?

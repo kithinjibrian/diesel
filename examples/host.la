@@ -163,6 +163,11 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
 fun report(console: Console, program: string, run: string, step: Step): i32 {
     match step {
         .Waiting(w) => {
+            if w.rebuilt != "" {
+                console.println(
+                    "the saved run couldn't be read ({w.rebuilt}); rebuilt from its journal",
+                );
+            }
             for line of w.printed {
                 console.println(line);
             }
