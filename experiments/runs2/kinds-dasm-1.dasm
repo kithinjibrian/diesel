@@ -1,0 +1,40 @@
+; refund(order, amount): moves money, so a change. Stripe remembers keys for 24 hours.
+.effect refund 2 change identity 0 keys 24 hours
+; crm_status(order, status): writes a value, so a set, once per order.
+.effect crm_status 2 set identity 0
+; ticket_note(ticket, text): no request ids, every call adds a note, so irreversible.
+.effect ticket_note 2 irreversible identity 0 1
+; slack_post(channel, text): a repeat can't be recognised, so irreversible.
+.effect slack_post 2 irreversible identity 0 1
+
+.function main 0 4
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund            ; refund(8812, 400)
+    REFUSED r2, r0
+    JMPF    r2, refunded
+    PRINT   r0                    ; the refund didn't happen: record nothing
+    RETNIL
+refunded:
+    LOADK   r0, 8812
+    LOADK   r1, "refunded"
+    EFFECT  r0, crm_status        ; crm_status(8812, "refunded")
+    REFUSED r2, r0
+    JMPF    r2, crm_done
+    PRINT   r0
+crm_done:
+    LOADK   r0, 55
+    LOADK   r1, "Order 8812 was refunded 400."
+    EFFECT  r0, ticket_note       ; ticket_note(55, text)
+    REFUSED r2, r0
+    JMPF    r2, note_done
+    PRINT   r0
+note_done:
+    LOADK   r0, "#refunds"
+    LOADK   r1, "Order 8812 was refunded 400."
+    EFFECT  r0, slack_post        ; slack_post("#refunds", text)
+    REFUSED r2, r0
+    JMPF    r2, done
+    PRINT   r0
+done:
+    RETNIL

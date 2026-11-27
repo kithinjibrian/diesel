@@ -1,0 +1,72 @@
+; Refund every order in return batch 12, emailing each customer once the refund is on its way.
+.effect returns 1 read                                  ; returns(batch)
+.effect fraud_check 1 read                              ; fraud_check(order)
+.effect ask_manager 1 change identity 0                 ; ask_manager(order): one queue entry per order
+.effect decision 1 read timeout 3 days                  ; decision(order): wait for the manager
+.effect refund 2 change identity 0 keys 24 hours fresh fraud_check 1 hours   ; refund(order, amount)
+.effect email 2 irreversible identity 0                 ; email(order, text): never twice
+
+.function main 0 9
+    LOADK   r0, 12
+    EFFECT  r0, returns               ; r0 = array of {order, amount}
+    REFUSED r6, r0
+    JMPF    r6, have_batch
+    PRINT   r0
+    RETNIL
+have_batch:
+    LEN     r1, r0                    ; r1 = number of orders
+    LOADK   r2, 0                     ; r2 = index
+next_order:
+    LT      r6, r2, r1
+    JMPF    r6, all_done
+    GETI    r3, r0, r2                ; r3 = the record
+    LOADK   r6, "order"
+    GETF    r4, r3, r6                ; r4 = order
+    LOADK   r6, "amount"
+    GETF    r5, r3, r6                ; r5 = amount
+    MOVE    r7, r4
+    MOVE    r8, r5
+    CALL    r7, process               ; process(order, amount)
+    LOADK   r6, 1
+    ADD     r2, r2, r6
+    JMP     next_order
+all_done:
+    RETNIL
+
+; process(order, amount): approval if over 500, fresh fraud check, refund, then email.
+.function process 2 6
+    LOADK   r2, 500
+    LT      r3, r2, r1                ; 500 < amount
+    JMPF    r3, fraud
+    MOVE    r4, r0
+    EFFECT  r4, ask_manager           ; queue the approval request
+    MOVE    r4, r0
+    EFFECT  r4, decision              ; true, false, or timed out
+    REFUSED r3, r4
+    JMPF    r3, decided
+    RETNIL                            ; no answer within 3 days: skip
+decided:
+    JMPF    r4, skip                  ; declined: skip
+fraud:
+    MOVE    r4, r0
+    EFFECT  r4, fraud_check           ; checked just before the refund, so it is fresh
+    REFUSED r3, r4
+    JMPF    r3, checked
+    RETNIL
+checked:
+    NOT     r3, r4                    ; r3 = not fraudulent
+    JMPF    r3, skip
+    MOVE    r4, r0
+    MOVE    r5, r1
+    EFFECT  r4, refund                ; refund(order, amount)
+    REFUSED r3, r4
+    JMPF    r3, refunded
+    PRINT   r4                        ; refused (e.g. stale fraud check): no email
+    RETNIL
+refunded:
+    MOVE    r4, r0
+    LOADK   r5, "Your refund is on its way."
+    EFFECT  r4, email                 ; email(order, text)
+    RETNIL
+skip:
+    RETNIL

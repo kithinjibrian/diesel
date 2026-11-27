@@ -1,0 +1,66 @@
+; Refund return batch 12: approval for orders over 500, a fresh fraud check, refund, then email.
+.effect returns 1 read                                              ; returns(batch)
+.effect fraud_check 1 read                                          ; fraud_check(order)
+.effect ask_manager 1 change identity 0                             ; ask_manager(order): one request per order
+.effect decision 1 read timeout 3 days                              ; decision(order)
+.effect refund 2 change identity 0 keys 24 hours fresh fraud_check 1 hours   ; refund(order, amount)
+.effect email 2 irreversible identity 0                             ; email(order, text)
+
+.function main 0 8
+    LOADK   r0, 12
+    EFFECT  r0, returns               ; array of {order, amount}
+    LEN     r1, r0
+    LOADK   r2, 0                     ; i
+    LOADK   r6, "order"
+    LOADK   r7, "amount"
+loop:
+    LT      r3, r2, r1
+    JMPF    r3, done
+    GETI    r3, r0, r2
+    GETF    r4, r3, r6                ; order
+    GETF    r5, r3, r7                ; amount
+    CALL    r4, process               ; process(order, amount)
+    LOADK   r3, 1
+    ADD     r2, r2, r3
+    JMP     loop
+done:
+    RETNIL
+
+; process(order, amount): approval first (it can take days), then the fraud
+; check, so the check is fresh when the refund goes out.
+.function process 2 6
+    LOADK   r2, 500
+    LT      r3, r2, r1                ; amount > 500?
+    JMPF    r3, check_fraud
+    MOVE    r4, r0
+    EFFECT  r4, ask_manager
+    MOVE    r4, r0
+    EFFECT  r4, decision              ; true, false, or refusal (timed out)
+    REFUSED r5, r4
+    JMPF    r5, decided
+    RETNIL                            ; no answer in 3 days: skip
+decided:
+    JMPF    r4, skip_order            ; declined: skip
+check_fraud:
+    MOVE    r4, r0
+    EFFECT  r4, fraud_check
+    REFUSED r5, r4
+    JMPF    r5, checked
+    RETNIL
+checked:
+    JMPF    r4, do_refund             ; false = not fraudulent
+    RETNIL                            ; looks fraudulent: skip
+do_refund:
+    MOVE    r4, r0
+    MOVE    r5, r1
+    EFFECT  r4, refund
+    REFUSED r5, r4
+    JMPF    r5, send_mail
+    RETNIL                            ; refund refused (e.g. stale check): no email
+send_mail:
+    MOVE    r4, r0
+    LOADK   r5, "Your refund is on its way."
+    EFFECT  r4, email
+    RETNIL
+skip_order:
+    RETNIL

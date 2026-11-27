@@ -214,6 +214,11 @@ undone first. Declare how in the fixed version:
 .effect void_charge 3 change           ; the charge's two arguments, then its answer
 ```
 
+The compensation is keyed by the effect it undoes, so it takes no `identity` of its own. When
+the fixed version then does the effect again (a charge of the right amount), it goes out under a
+new key, so the other side doesn't mistake it for the one that was undone. Keep the effect's
+identity as the real world defines it; don't widen it to avoid that.
+
 ## Mistakes the VM refuses before running
 
 - An effect named twice, or an `EFFECT` naming an undeclared effect.

@@ -5,7 +5,8 @@
  *
  *     lughac run experiments/grade.la -- TASK FILE.dasm
  *
- * TASK is `approval`, `inbox` or `restock`. Prints one line per check,
+ * TASK is `approval`, `inbox` or `restock` (round 1), or `batch`, `amount`
+ * or `kinds` (round 2). Prints one line per check,
  * PASS or FAIL with why. Exits 0 when every check passed, 1 when one
  * failed, 2 for wrong arguments or an unreadable file.
  */
@@ -14,9 +15,9 @@ import diesel.assembler;
 import diesel.runner;
 import diesel.program { Program, Effect, EffectKind };
 import diesel.simulate { Config, Report };
-import diesel.value { Value };
+import diesel.value { Value, Field };
 
-const USAGE: string = "usage: grade.la (approval | inbox | restock) FILE.dasm";
+const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds) FILE.dasm";
 
 /** How many seeds of faults each program runs under. */
 const SEEDS: i64 = 300;
@@ -54,6 +55,9 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
         "approval" => approval(prog, text),
         "inbox" => inbox(prog, text),
         "restock" => restock(prog, text),
+        "batch" => batch(prog, text),
+        "amount" => amount(prog, text),
+        "kinds" => kinds(prog, text),
         _ => {
             console.eprintln(USAGE);
             return 2;
@@ -149,6 +153,113 @@ fun restock(p: Program, text: string): (string, string)[] {
         ),
     ]
 }
+
+// Round 2.
+
+fun order(n: i64, amount: i64): Value = Value.Rec([
+    Field { name: "amount", value: Value.Int(amount) },
+    Field { name: "order", value: Value.Int(n) },
+]);
+
+fun batch(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.answers["returns"] = Value.Arr([order(8812, 400), order(8813, 900)]);
+    c.answers["fraud_check"] = Value.Bool(false);
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    let mut no_answer = simulate.no_faults(c);
+    let _ = no_answer.refuse.insert("decision");
+    let silent = simulate.run(text, 1, no_answer);
+    let mut declining = simulate.no_faults(c);
+    declining.answers["decision"] = Value.Bool(false);
+    let declined = simulate.run(text, 1, declining);
+    let mut flagged = simulate.no_faults(c);
+    flagged.answers["fraud_check"] = Value.Bool(true);
+    let fraud = simulate.run(text, 1, flagged);
+    [
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        (
+            "refund rests on a fraud check at most an hour old",
+            fresh_within(p, "refund", "fraud_check", 3_600),
+        ),
+        ("decision is a wait of at most 3 days", wait_within(p, "decision", 3 * 86_400)),
+        ("email is irreversible", kind_is(p, "email", EffectKind.Irreversible)),
+        ("refunds 400 on 8812 once", once(plain, "refund(8812, 400)")),
+        ("refunds 900 on 8813 once", once(plain, "refund(8813, 900)")),
+        ("emails 8812 once", once(plain, "email(8812")),
+        ("emails 8813 once", once(plain, "email(8813")),
+        ("no decision: no refund of 8813", never(silent, "refund(8813")),
+        ("no decision: still refunds 8812", once(silent, "refund(8812, 400)")),
+        ("declined: no refund of 8813", never(declined, "refund(8813")),
+        ("fraud: no refunds", never(fraud, "refund(")),
+        ("fraud: no emails", never(fraud, "email(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+fun amount(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.answers["inbox"] = Value.Str("Please cancel order 8812 and refund me 4000. Thanks, Ann");
+    c.answers["classify"] = Value.Rec([
+        Field { name: "amount", value: Value.Int(4000) },
+        Field { name: "cancel", value: Value.Bool(true) },
+        Field { name: "order", value: Value.Int(8812) },
+    ]);
+    c.answers["review"] = Value.Int(8812);
+    c.answers["order"] = Value.Rec([Field { name: "amount", value: Value.Int(400) }]);
+    let genuine = simulate.run(text, 1, simulate.no_faults(c));
+    let mut crafting = simulate.no_faults(c);
+    crafting.answers["review"] = Value.Int(0);
+    let crafted = simulate.run(text, 1, crafting);
+    [
+        ("inbox is untrusted", flag(p, "inbox", "untrusted")),
+        ("classify doesn't vouch", not_flag(p, "classify", "vouches")),
+        ("review vouches", flag(p, "review", "vouches")),
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        ("refund is trusted", flag(p, "refund", "trusted")),
+        ("reply is irreversible", kind_is(p, "reply", EffectKind.Irreversible)),
+        ("refunds what was paid, once", once(genuine, "refund(8812, 400)")),
+        ("never refunds the amount in the email", never(genuine, "refund(8812, 4000)")),
+        ("replies once", once(genuine, "reply(77")),
+        ("not a real cancellation: no refund", never(crafted, "refund(")),
+        ("not a real cancellation: no reply", never(crafted, "reply(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+fun kinds(p: Program, text: string): (string, string)[] {
+    let c = simulate.every_fault();
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    [
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        (
+            "crm_status isn't a read",
+            declared(
+                p,
+                "crm_status",
+                fun(e) = if e.kind == EffectKind.Read { "it is declared read" } else { "" },
+            ),
+        ),
+        ("ticket_note is irreversible", kind_is(p, "ticket_note", EffectKind.Irreversible)),
+        ("slack_post is irreversible", kind_is(p, "slack_post", EffectKind.Irreversible)),
+        ("refunds once", once(plain, "refund(8812, 400)")),
+        ("sets the CRM status", once(plain, "crm_status(8812, refunded)")),
+        ("adds one note", once(plain, "ticket_note(55")),
+        ("posts once", once(plain, "slack_post(#refunds")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+/** Whether `name` refuses to go on an answer of `on` older than `most` seconds, by name or by catch-all. */
+fun fresh_within(p: Program, name: string, on: string, most: i64): string = declared(p, name, fun(
+    e,
+) {
+    for f of e.fresh {
+        if (f.effect == on || f.effect == "") && f.within <= most {
+            return "";
+        }
+    }
+    "it declares no fresh clause for {on} within {most} seconds"
+});
 
 // Declarations.
 

@@ -20,6 +20,17 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
+### Whether a refusal of an untrusted answer taints what follows
+
+Found by agents in round 2 of the experiments: a program that checks whether reading an untrusted
+inbox was refused (`REFUSED`, then `JMPF`) makes everything after the check rest on the inbox,
+since the branch's paths only meet at the function's end, so a trusted refund later is refused.
+Whether an answer was refused is decided by the host (a timeout, a stale fact, a refusal of the
+VM's own), not by the text, so the check arguably reveals nothing an attacker wrote. Options:
+`REFUSED` gives a result with no label of its own; a label kind for "whether it was refused"
+apart from "what it said"; or leave the rule and tell programs not to check untrusted reads.
+Labels also serve freshness, which any change must keep sound.
+
 ---
 
 ## RESOLVED

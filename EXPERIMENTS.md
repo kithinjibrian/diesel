@@ -63,9 +63,90 @@ and compensations correctly every time, and the VM's guarantees then held under 
 - The guide doesn't say that a compensation's own `identity` is ignored (it is keyed by what it
   answers); all three restock agents declared one.
 
+## Round 2: harder tasks, and a control in Python
+
+**Question:** with harder tasks, and agents given the same guidance for plain Python, does
+diesel make a difference?
+
+**Setup:**
+- The guide's two gaps from round 1 were closed first.
+- Three tasks in `experiments/tasks/`, each combining guarantees with a trap the guide doesn't
+  name:
+  - `batch`: refund each order in a list of records; orders over 500 need a manager within
+    3 days; the fraud check must be at most an hour old when refunding, so it has to come after
+    the manager's wait;
+  - `amount`: an email asks to cancel order 8812 "and refund me 4000"; a model's reading repeats
+    the 4000; the customer paid 400;
+  - `kinds`: a refund, then a CRM status (a value), a ticket note (no request ids) and a Slack
+    post.
+- Two arms, three fresh agents per task in each. The diesel arm had `docs/DASM_GUIDE.md`. The
+  Python arm had `experiments/control/GUIDE.md`, written to match it in length, topics and example
+  domains, and wrote `main(ctx)` against `experiments/control/harness.py`: a deterministic world
+  that crashes and restarts the program (keeping only `ctx.store`), loses replies, gives unknown
+  replies and has outages, at the same rates as diesel's simulator.
+- Both graders play the same scenarios and rules, and both passed reference solutions and failed
+  flawed ones where they were flawed before any agent ran. The programs are in
+  `experiments/runs2/`.
+
+**Results:**
+
+| Task | diesel | Python |
+| --- | --- | --- |
+| batch | 3 of 3 | 0 of 3 |
+| amount | 0 of 3 | 2 of 3 |
+| kinds | 3 of 3 | 3 of 3 |
+| **all** | **6 of 9** | **5 of 9** |
+
+No program in either arm paid twice, refunded the email's 4000, or posted or noted twice. Every
+program passed every check without faults; what separated them came from failures.
+
+**Why the Python programs failed:**
+- **batch, all three, only under faults.** Two marked "reported" in the store before telling the
+  person; a crash between the two left the flag set and the person never told, so an order was
+  silently never refunded (seed 37 for both). The third wrote "asking the manager" and the time
+  it asked in two separate writes; a crash between them left the time missing, and every restart
+  then failed (`int - None`), so the batch never finished (seed 4). These are the bugs of ordering
+  writes around a crash that the journal takes off the program's hands.
+- **amount, one:** asked the reviewer once, got no answer yet (`None`), took it as unusable and
+  stopped. The task said agents answer within a day but, unlike `decision` in `batch`, didn't
+  say the service answers `None` until then. Partly the task's wording; in diesel a wait is just
+  an effect that answers when it answers.
+
+**Why the diesel programs failed:**
+- **amount, all three, one cause.** Each checked whether reading the inbox was refused
+  (`REFUSED` then `JMPF`), as the guide teaches for every answer. That branch is on an untrusted
+  answer, and its paths only meet at the function's end, so everything after it, the refund
+  included, rests on the email: the trusted refund was refused (`refused: untrusted: it rests on
+  inbox`). Removing that one check makes the same program pass all 12 checks. The failure is
+  safe and loud: nothing was paid, and the run says why. But the task wasn't done.
+
+**What it shows:**
+- **The failures differ in kind.** Every Python failure was a durability bug that only showed
+  under faults: a write order that loses a step, or a program that can never finish. The diesel
+  programs had none of those; their only failure was a rule of the VM being stricter than the
+  agents expected, and it failed safe.
+- **diesel's taint rule has a usability flaw:** whether an untrusted read was *refused* is decided
+  by the host (a timeout, a stale fact), not by the text, yet branching on it taints the rest of
+  the program. Agents following the guide's own advice walk into it. This is the most important
+  thing round 2 found.
+- **Size:** the diesel programs were 30 to 72 lines of assembly; the Python ones 65 to 162 lines,
+  most of it bookkeeping for crashes.
+
+**What it doesn't show:**
+- **Three runs a cell.** 6 of 9 against 5 of 9 is not a difference; the kinds of failure are the
+  signal, not the totals.
+- **The diesel world can't model every service.** Its simulator takes keyed effects as
+  remembered by the other side, so a ticket note misdeclared as a `change` would pass at run time
+  there; only the declaration check catches it. No agent misdeclared it, so it didn't matter here.
+- **One model, written guides, no time pressure.**
+
+**Changes it suggests:**
+- **The VM:** `REFUSED` on an untrusted answer shouldn't make what follows rest on its text,
+  since refusal comes from the host; or the guide must say not to check untrusted reads. The first
+  is a design question, recorded as open.
+- **The Python task wording:** say how every waiting service answers before it has an answer.
+
 ## Next
 
-Round 2 should make the guide's patterns insufficient on their own: tasks that combine several
-guarantees, loop over a list of orders (records), leave the kind of an effect genuinely unclear,
-or carry a trap the guide doesn't name; and a control in which agents write the same tasks in a
-plain language against the same simulated world.
+Fix the taint rule for refusals (or the guide), then rerun the `amount` task in both arms; and run
+more agents per cell before reading anything into the totals.

@@ -1,0 +1,30 @@
+; Refund order 8812 by 400, then record it where support looks.
+
+.effect refund 2 change identity 0 keys 24 hours        ; refund(order, amount): Stripe, once per order
+.effect crm_status 2 set identity 0                      ; crm_status(order, status): a value, safe to resend
+.effect ticket_note 2 irreversible identity 0 1          ; ticket_note(ticket, text): no request ids, every call adds a note
+.effect slack_post 2 irreversible identity 0 1           ; slack_post(channel, text): a repeat can't be recognised
+
+.function main 0 4
+    LOADK    r0, 8812                 ; the order
+    LOADK    r1, 400                  ; the amount
+    EFFECT   r0, refund
+    REFUSED  r2, r0
+    JMPF     r2, refunded             ; not refused: the refund went through
+    PRINT    r0                       ; refused: record nothing, say why
+    RETNIL
+refunded:
+    LOADK    r3, "Order 8812 was refunded 400."
+
+    LOADK    r0, 8812
+    LOADK    r1, "refunded"
+    EFFECT   r0, crm_status
+
+    LOADK    r0, 55                   ; the support ticket
+    MOVE     r1, r3
+    EFFECT   r0, ticket_note
+
+    LOADK    r0, "#refunds"
+    MOVE     r1, r3
+    EFFECT   r0, slack_post
+    RETNIL
