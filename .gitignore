@@ -8,3 +8,4 @@
 # Local Claude Code instructions and settings, not shared
 CLAUDE.md
 .claude/
+*.run

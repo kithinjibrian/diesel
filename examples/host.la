@@ -1,0 +1,128 @@
+/**
+ * An example host: runs a diesel program one effect at a time, saving the
+ * run to a file between effects, so no process is alive while it waits.
+ *
+ *     lughac run examples/host.la -- start PROGRAM RUN
+ *     lughac run examples/host.la -- answer PROGRAM RUN VALUE
+ *
+ * `start` runs the program until it asks for an effect, saves the run to
+ * RUN and exits. `answer` restores the run, gives the effect VALUE (true,
+ * false, nil or an integer) and carries on the same way; when the run
+ * ends, RUN is removed.
+ *
+ * This host performs nothing itself and remembers nothing: it answers
+ * what it's told. Exits 0 when the run waits or returned; 1 when a stage
+ * refused it; 2 for wrong arguments, an answer that isn't a value, or a
+ * file that can't be read or written.
+ */
+
+import diesel.runner { Step, Outcome };
+import diesel.value { Value };
+import diesel.vm { Request };
+
+const USAGE: string = "usage: host.la start PROGRAM RUN | host.la answer PROGRAM RUN VALUE";
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    // args[0] is the program's own name.
+    let starting = args.len == 4 && args[1] == "start";
+    let answering = args.len == 5 && args[1] == "answer";
+    if !starting && !answering {
+        console.eprintln(USAGE);
+        return 2;
+    }
+    let (program, run) = (args[2], args[3]);
+    let dir = fs.cwd();
+    let text = match dir.read_file(program) {
+        .Ok(t) => t,
+        .Err(e) => {
+            console.eprintln("{program}: {e}");
+            return 2;
+        }
+    };
+    let step = if starting {
+        runner.start_text(text)
+    } else {
+        let answer = match value_of(args[4]) {
+            .Some(v) => v,
+            .None => {
+                console.eprintln("{args[4]} is not a value: use true, false, nil or an integer");
+                return 2;
+            }
+        };
+        let saved = match dir.read_bytes(run) {
+            .Ok(b) => b,
+            .Err(e) => {
+                console.eprintln("{run}: {e}");
+                return 2;
+            }
+        };
+        runner.answer_text(text, saved, answer)
+    };
+    match step {
+        .Waiting(w) => {
+            for line of w.printed {
+                console.println(line);
+            }
+            match dir.write_bytes(run, w.saved) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    console.eprintln("{run}: {e}");
+                    return 2;
+                }
+            }
+            console.println("waiting for {asked(w.request)}; saved to {run}");
+            0
+        }
+        .Ended(outcome) => ended(console, dir, program, run, answering, outcome),
+    }
+}
+
+/** Prints how a run ended, and removes its file if it was answered from one. */
+fun ended(
+    console: Console,
+    dir: Dir,
+    program: string,
+    run: string,
+    answering: bool,
+    outcome: Outcome,
+): i32 {
+    for line of outcome.output {
+        console.println(line);
+    }
+    match outcome.result {
+        .Ok(_) => {
+            if answering {
+                match dir.remove_file(run) {
+                    .Ok(_) => console.println("finished; {run} removed"),
+                    .Err(e) => console.eprintln("finished, but {run} couldn't be removed: {e}"),
+                }
+            } else {
+                console.println("finished");
+            }
+            0
+        }
+        .Err(failure) => {
+            // A refused run file is named; anything else is about the program.
+            let shown = match failure {
+                .Restoring(_) => run,
+                _ => program,
+            };
+            console.eprintln("{shown}: {failure}");
+            1
+        }
+    }
+}
+
+/** Returns a request as `name(arg, arg)`. */
+fun asked(r: Request): string = "{r.name}(" + r.args.map(fun(v) = "{v}").join(", ") + ")";
+
+/** Returns the value an answer on the command line names, if it names one. */
+fun value_of(word: string): Option<Value> = match word {
+    "true" => Some(Value.Bool(true)),
+    "false" => Some(Value.Bool(false)),
+    "nil" => Some(Value.Nil),
+    _ => match parse_i64(word) {
+        .Some(n) => Some(Value.Int(n)),
+        .None => None,
+    },
+};

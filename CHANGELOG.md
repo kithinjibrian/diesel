@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## A run waits on disk between its effects
+
+- `lughac run examples/host.la -- start PROGRAM RUN` runs a program until it asks for an effect,
+  saves the run to the file `RUN` and exits. `answer PROGRAM RUN VALUE` restores it, gives the
+  effect `VALUE` and carries on; when the run ends, `RUN` is removed. A run file changed by hand is
+  refused.
+- `examples/refund.dasm` asks a manager to approve a refund, then refunds once per order.
+- `runner.start_text` and `runner.answer_text` do the work without files: each returns the run
+  waiting, with its request and saved bytes, or ended. A saved run that can't be restored is the
+  new `Failure.Restoring`.
+- The host answers what it's told: it remembers nothing it sent, and nothing stops two processes
+  answering the same run.
+
 ## A run can be saved as bytes and restored, checked
 
 - `snapshot.save(vm)` turns a run that hasn't started, or is waiting for an effect, into bytes:

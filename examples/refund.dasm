@@ -1,0 +1,21 @@
+; Refunds 400 on order 8812 once a manager approves. The VM has no text
+; yet, so it prints the payment's answer when it refunds, and false when
+; the manager declines. Run it with the host, one effect at a time:
+;   lughac run examples/host.la -- start examples/refund.dasm refund.run
+;   lughac run examples/host.la -- answer examples/refund.dasm refund.run true
+
+.effect approve 1 change
+.effect refund 2 change identity 0
+
+.function main 0 3
+    LOADK   r0, 400
+    EFFECT  r0, approve        ; r0 = approve(400)
+    JMPF    r0, declined
+    LOADK   r1, 8812
+    LOADK   r2, 400
+    EFFECT  r1, refund         ; r1 = refund(8812, 400): one per order
+    PRINT   r1
+    RETNIL
+declined:
+    PRINT   r0
+    RETNIL

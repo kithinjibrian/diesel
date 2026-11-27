@@ -4,15 +4,18 @@
  *
  * Takes no capabilities: it neither reads files nor prints. A program
  * that does those, such as the runner in `examples/`, calls `run_text`
- * and decides what to show. It performs no effects either: a program that
- * asks for one fails with `Unanswered`.
+ * and decides what to show. `run_text` performs no effects: a program that
+ * asks for one fails with `Unanswered`. `start_text` and `answer_text` are
+ * for a host that does: they stop at each effect with the run saved, and
+ * carry a saved run on with an answer.
  */
 
 import asm_error { AsmError };
 import assembler;
 import load { Loaded, LoadError };
 import value { Value };
-import vm { Vm, RunError, Stop };
+import snapshot { RestoreError };
+import vm { Vm, RunError, Stop, Request };
 
 /** Which stage refused a program, and why. */
 public enum Failure {
@@ -24,6 +27,8 @@ public enum Failure {
     Running(RunError),
     /** The program asked for an effect; holds its name. The runner performs none. */
     Unanswered(string),
+    /** Saved bytes `restore` refused. */
+    Restoring(RestoreError),
 } with Eq
 
 impl Display for Failure {
@@ -32,12 +37,16 @@ impl Display for Failure {
         .Loading(e) => "{e}",
         .Running(e) => "{e}",
         .Unanswered(name) => "the program asked for effect \"{name}\", and this runner performs none",
+        .Restoring(e) => "{e}",
     };
 }
 
 /** What running a program's text did. */
 public struct Outcome {
-    /** Every line `PRINT` wrote, including those written before a fault. */
+    /**
+     * Every line `PRINT` wrote since the run started or was restored,
+     * including those written before a fault.
+     */
     public output: string[],
     /** What the entry function returned, or which stage refused the program. */
     public result: Result<Value, Failure>,
@@ -67,4 +76,73 @@ public fun run_text(text: string): Outcome = match prepared(text) {
 fun prepared(text: string): Result<Loaded, Failure> {
     let p = assembler.assemble(text).map_err(fun(e) = Failure.Assembly(e))?;
     load.load(p).map_err(fun(e) = Failure.Loading(e))
+}
+
+/** Where a host's run has got to: waiting for an effect, with the run saved, or ended. */
+public enum Step {
+    /** The run asked for an effect and is saved. */
+    Waiting(Waiting),
+    /** The run returned or failed; nothing is saved. */
+    Ended(Outcome),
+} with Eq
+
+/** A run waiting for an effect. */
+public struct Waiting {
+    /** What the run asked for. */
+    public request: Request,
+    /** The run, saved: give it to `answer_text` with the answer. */
+    public saved: u8[],
+    /** The lines printed since the run started or was restored. */
+    public printed: string[],
+} with Eq
+
+/** Assembles, loads and runs a program's text until it ends or asks for an effect. */
+public fun start_text(text: string): Step = match prepared(text) {
+    .Err(failure) => Step.Ended(Outcome { output: [], result: Err(failure) }),
+    .Ok(loaded) => {
+        let mut machine = Vm.new(loaded);
+        let stop = machine.run();
+        step(machine, 0, stop)
+    }
+};
+
+/**
+ * Assembles and loads a program's text, restores a run saved from it, and
+ * carries it on with `answer` until it ends or asks for another effect.
+ */
+public fun answer_text(text: string, saved: u8[], answer: Value): Step {
+    let loaded = match prepared(text) {
+        .Ok(l) => l,
+        .Err(failure) => {
+            return Step.Ended(Outcome { output: [], result: Err(failure) });
+        }
+    };
+    let mut machine = match snapshot.restore(loaded, saved) {
+        .Ok(m) => m,
+        .Err(e) => {
+            return Step.Ended(Outcome { output: [], result: Err(Failure.Restoring(e)) });
+        }
+    };
+    // The saved run holds every line printed so far; only the new ones are returned.
+    let already = machine.output().len;
+    let stop = machine.resume(answer);
+    step(machine, already, stop)
+}
+
+/** Turns where a run stopped into a host's step, with the lines printed after the first `already`. */
+fun step(machine: Vm, already: i64, stop: Result<Stop, RunError>): Step {
+    let all = machine.output();
+    let mut printed: string[] = [];
+    for i in already..all.len {
+        printed.push(all[i]);
+    }
+    match stop {
+        .Ok(.Yield(r)) => match snapshot.save(machine) {
+            .Ok(saved) => Step.Waiting(Waiting { request: r, saved: saved, printed: printed }),
+            // A run that just yielded is waiting, and a waiting run always saves.
+            .Err(_) => panic("a waiting run couldn't be saved"),
+        },
+        .Ok(.Done(v)) => Step.Ended(Outcome { output: printed, result: Ok(v) }),
+        .Err(e) => Step.Ended(Outcome { output: printed, result: Err(Failure.Running(e)) }),
+    }
 }

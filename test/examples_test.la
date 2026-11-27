@@ -1,4 +1,6 @@
 import diesel.runner { Outcome, Failure };
+import diesel.assembler;
+import diesel.load;
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.value { Value };
 
@@ -153,4 +155,15 @@ fun approve_asks_for_an_effect_the_runner_refuses() {
         output: [],
         result: Err(Failure.Unanswered("approve")),
     });
+}
+
+@test
+fun refund_assembles_and_loads() {
+    let text = [
+        ".effect approve 1 change",
+        ".effect refund 2 change identity 0",
+        ".function main 0 3",
+        "    RETNIL",
+    ].join("\n");
+    assert(load.load(assembler.assemble(text).unwrap()).is_ok());
 }
