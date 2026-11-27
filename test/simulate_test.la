@@ -1,0 +1,104 @@
+import diesel.simulate { Config, Ending, Report };
+import diesel.value { Value };
+
+// The refund program with an email after the refund, line for line.
+fun refund_then_email(): string = [
+    ".effect approve 1 change",
+    ".effect refund 2 change identity 0",
+    ".effect email 1 irreversible",
+    ".function main 0 3",
+    "    LOADK   r0, 400",
+    "    EFFECT  r0, approve",
+    "    JMPF    r0, declined",
+    "    LOADK   r1, 8812",
+    "    LOADK   r2, 400",
+    "    EFFECT  r1, refund",
+    "    PRINT   r1",
+    "    LOADK   r1, 8812",
+    "    EFFECT  r1, email",
+    "    RETNIL",
+    "declined:",
+    "    PRINT   r0",
+    "    RETNIL",
+].join("\n");
+
+/** A config with only the faults given turned on, each at chance 1 until the cap. */
+fun only(crash: f64, lost_reply: f64, torn_run: f64, lost_run: f64, max: i64): Config = Config {
+    answers: Map {},
+    crash: crash,
+    lost_reply: lost_reply,
+    torn_run: torn_run,
+    lost_run: lost_run,
+    max_faults: max,
+};
+
+@test
+fun the_same_seed_gives_the_same_report() {
+    let a = simulate.run(refund_then_email(), 42, simulate.every_fault());
+    let b = simulate.run(refund_then_email(), 42, simulate.every_fault());
+    assert_eq(a.trace, b.trace);
+    assert_eq(a.performed, b.performed);
+    assert_eq(a.ending, b.ending);
+}
+
+@test
+fun with_no_faults_the_run_is_a_plain_one() {
+    let r = simulate.run(refund_then_email(), 1, simulate.no_faults(Map {}));
+    assert_eq(r.ending, Ending.Returned(Value.Nil));
+    assert_eq(r.crashes + r.lost_replies + r.torn_runs + r.lost_runs, 0);
+    assert_eq(r.performed, Map { "sim#0": 1, "refund/8812": 1, "sim#2": 1 });
+    assert_eq(r.broken, []);
+}
+
+@test
+fun five_hundred_histories_of_failure_break_no_rule() {
+    let s = simulate.explore(refund_then_email(), 500, simulate.every_fault());
+    assert(s.crashes > 0 && s.lost_replies > 0 && s.torn_runs > 0 && s.lost_runs > 0);
+    match s.first_broken {
+        .None => {}
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+    }
+}
+
+@test
+fun a_torn_run_file_is_recovered_by_replaying_the_journal() {
+    // The first save of the run is torn, then the first reply is lost: the
+    // host crashes and finds only a torn run file, so it must replay.
+    let r = simulate.run(refund_then_email(), 7, only(0.0, 1.0, 1.0, 0.0, 2));
+    assert(r.torn_runs > 0);
+    assert(r.trace.iter().any(fun(t) = t.contains("replaying the journal")));
+    assert_eq(r.ending, Ending.Returned(Value.Nil));
+    assert_eq(r.broken, []);
+}
+
+@test
+fun an_effect_left_in_doubt_is_resolved_and_reported() {
+    // Lost replies only: the first effect whose reply is lost is retried;
+    // when that is the email, it is in doubt.
+    let mut found = false;
+    for seed in 0..200 {
+        let r = simulate.run(
+            refund_then_email(),
+            seed.truncate<u64>(),
+            only(0.0, 0.5, 0.0, 0.0, 3),
+        );
+        assert_eq(r.broken, []);
+        if r.doubts.len > 0 {
+            assert_eq(r.doubts, ["email (sim#2)"]);
+            assert_eq(r.performed.get("sim#2"), Some(1));
+            found = true;
+        }
+    }
+    assert(found);
+}
+
+@test
+fun a_program_that_faults_by_itself_isnt_a_broken_rule() {
+    let faulty = ".effect ask 0 read\n.function main 0 1\n    EFFECT r0, ask\n    ADD r0, r0, r0\n    RETNIL";
+    let r = simulate.run(faulty, 3, simulate.every_fault());
+    match r.ending {
+        .Faulted(_) => {}
+        other => panic("expected the program's own fault, got {other.debug()}"),
+    }
+    assert_eq(r.broken, []);
+}

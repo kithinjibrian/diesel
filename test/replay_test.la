@@ -74,11 +74,13 @@ fun paused(text: string, answers: Value[]): (Vm, Journal) {
 fun moved(r: Replayed): Vm = match r {
     .Moved(m) => m,
     .Diverged(d) => panic("expected the run to move, but {d}"),
+    .Ended(_, _) => panic("expected the run to move, but it ended"),
 };
 
 fun divergence(r: Replayed): Divergence = match r {
     .Diverged(d) => d,
     .Moved(_) => panic("expected a divergence, but the run moved"),
+    .Ended(_, _) => panic("expected a divergence, but the run ended"),
 };
 
 fun yes(): Value = Value.Bool(true);
@@ -178,4 +180,18 @@ fun a_program_that_ends_with_history_left_diverges() {
     let ends = ".effect approve 1 change\n.function main 0 1\n    RETNIL";
     let d = divergence(replay.replay(loaded(ends), j));
     assert_eq(d.seq, 0);
+}
+
+@test
+fun a_run_whose_every_effect_was_answered_ends_on_replay() {
+    let (_, j) = paused(original(), [yes()]);
+    let mut done = j;
+    done.finish(1, yes()).unwrap();
+    match replay.replay(loaded(original()), done) {
+        .Ended(m, v) => {
+            assert_eq(v, Value.Nil);
+            assert(m.request().is_none());
+        }
+        _ => panic("expected the run to end"),
+    }
 }

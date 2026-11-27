@@ -15,6 +15,8 @@
  *   program, and carrying a saved run on with an answer;
  * - `replay` replays a run's journal against a changed program, moving the
  *   run to it or saying where they disagree;
+ * - `simulate` runs a program under crashes, lost replies and torn files
+ *   chosen by a seed, and checks the world afterwards;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
  *   `asm_reader` and `asm_operands`, with the errors of `asm_error`;
  * - `disassembler` prints a program back as assembly text;

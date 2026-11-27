@@ -1,0 +1,64 @@
+/**
+ * Runs a diesel program through many simulated histories of failure:
+ * crashes, lost replies, torn and lost run files, each chosen by a seed.
+ *
+ *     lughac run examples/simulate.la -- PROGRAM [SEEDS]
+ *
+ * Tries seeds 0 to SEEDS - 1 (1000 unless given) and checks after each
+ * that no keyed effect was repeated, no irreversible one repeated or lost
+ * without being reported, and the run ended as one with no faults does.
+ * Prints the totals, or the first seed that broke a rule with what
+ * happened in it. Exits 0 when no rule broke, 1 when one did, 2 for wrong
+ * arguments or an unreadable file.
+ */
+
+import diesel.simulate { Summary, Report };
+
+const USAGE: string = "usage: simulate.la PROGRAM [SEEDS]";
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    if args.len < 2 || args.len > 3 {
+        console.eprintln(USAGE);
+        return 2;
+    }
+    let seeds = if args.len == 3 {
+        match parse_i64(args[2]) {
+            .Some(n) if n > 0 => n,
+            _ => {
+                console.eprintln(USAGE);
+                return 2;
+            }
+        }
+    } else {
+        1000
+    };
+    let text = match fs.cwd().read_only().read_file(args[1]) {
+        .Ok(t) => t,
+        .Err(e) => {
+            console.eprintln("{args[1]}: {e}");
+            return 2;
+        }
+    };
+    let s = simulate.explore(text, seeds, simulate.every_fault());
+    match s.first_broken {
+        .None => {
+            console.println(totals(s) + ": no effect repeated, none lost");
+            0
+        }
+        .Some(r) => {
+            console.println("seed {r.seed} breaks a rule:");
+            for b of r.broken {
+                console.println("  {b}");
+            }
+            console.println("what happened:");
+            for t of r.trace {
+                console.println("  {t}");
+            }
+            1
+        }
+    }
+}
+
+fun totals(
+    s: Summary,
+): string = "{s.seeds} seeds, {s.crashes} crashes, {s.lost_replies} lost replies, {s.torn_runs} torn and {s.lost_runs} lost run files";

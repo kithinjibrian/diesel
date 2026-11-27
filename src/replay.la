@@ -46,9 +46,15 @@ public enum Replayed {
     /**
      * The run moved to the program: a VM at the same point in the
      * history, waiting at the effect the old run waited at or at a new
-     * one, or ended. Its registers come from the program's own code.
+     * one. Its registers come from the program's own code.
      */
     Moved(Vm),
+    /**
+     * The run's whole past replayed and the program returned this: the
+     * run had already done everything, and has now ended. The VM is
+     * finished, with what it printed.
+     */
+    Ended(Vm, Value),
     /** The program would have done something the run didn't. */
     Diverged(Divergence),
 }
@@ -60,10 +66,10 @@ public fun replay(program: Loaded, j: Journal): Replayed {
     loop {
         let r = match s {
             .Ok(.Yield(r)) => r,
-            .Ok(.Done(_)) => {
+            .Ok(.Done(v)) => {
                 // Ending is fine only when the run's whole past was replayed.
                 if m.asked() == j.entries.len {
-                    return Replayed.Moved(m);
+                    return Replayed.Ended(m, v);
                 }
                 return diverged(m.asked(), j, None, None);
             }

@@ -1,0 +1,410 @@
+/**
+ * A deterministic simulator: runs a program with a simulated host and a
+ * simulated world, under crashes, lost replies and torn or lost run files
+ * drawn from a seed, and checks the world afterwards.
+ *
+ * Everything that varies comes from the seed, so a seed is a complete
+ * description of one history of failure: a failing seed can be run again
+ * and fails the same way. Takes no capabilities.
+ */
+
+import std.random;
+import journal { Journal, Begin, Intent };
+import load { Loaded };
+import program { EffectKind };
+import replay { Replayed };
+import runner;
+import snapshot;
+import stops { Stop, RunError };
+import value { Value };
+import vm { Vm };
+
+/** How a simulation answers effects, and how often each fault happens. */
+public struct Config {
+    /** The world's answer to each effect, by name; `true` for one not listed. */
+    public answers: Map<string, Value>,
+    /** The chance of a crash at each of the host's five points of each effect. */
+    public crash: f64,
+    /** The chance that a performed effect's reply is lost. */
+    public lost_reply: f64,
+    /** The chance that a saved run file is torn. */
+    public torn_run: f64,
+    /** The chance that a saved run file is lost. */
+    public lost_run: f64,
+    /** The most faults in one run, so every run ends. */
+    public max_faults: i64,
+}
+
+/** A config with every fault turned on, often enough to matter. */
+public fun every_fault(): Config = Config {
+    answers: Map {},
+    crash: 0.1,
+    lost_reply: 0.1,
+    torn_run: 0.05,
+    lost_run: 0.05,
+    max_faults: 8,
+};
+
+/** A config with no faults: the run as it goes when nothing fails. */
+public fun no_faults(answers: Map<string, Value>): Config = Config {
+    answers: answers,
+    crash: 0.0,
+    lost_reply: 0.0,
+    torn_run: 0.0,
+    lost_run: 0.0,
+    max_faults: 0,
+};
+
+/** How a simulated run ended. */
+public enum Ending {
+    /** The program returned this. */
+    Returned(Value),
+    /** The program stopped at a fault of its own. */
+    Faulted(RunError),
+    /** The host couldn't go on; holds why. */
+    Stuck(string),
+} with Eq
+
+/** What one simulated run did, and which rules it broke. */
+public struct Report {
+    public seed: u64,
+    public crashes: i64,
+    public lost_replies: i64,
+    public torn_runs: i64,
+    public lost_runs: i64,
+    public ending: Ending,
+    /** How many times the world really did each effect, by key. */
+    public performed: Map<string, i64>,
+    /** The kind of each key's effect. */
+    public kinds: Map<string, EffectKind>,
+    /** The name of each key's effect. */
+    public names: Map<string, string>,
+    /** The effects reported in doubt, as `effect (key)`. */
+    public doubts: string[],
+    /** What happened, in order. */
+    public trace: string[],
+    /** The rules this run broke; empty when it broke none. */
+    public broken: string[],
+}
+
+/** What many simulated runs did together. */
+public struct Summary {
+    public seeds: i64,
+    public crashes: i64,
+    public lost_replies: i64,
+    public torn_runs: i64,
+    public lost_runs: i64,
+    /** The first run that broke a rule, if one did. */
+    public first_broken: Option<Report>,
+}
+
+/** Runs a program's text under the faults seeds `0` to `seeds - 1` choose. */
+public fun explore(text: string, seeds: i64, config: Config): Summary {
+    let mut s = Summary {
+        seeds: seeds,
+        crashes: 0,
+        lost_replies: 0,
+        torn_runs: 0,
+        lost_runs: 0,
+        first_broken: None,
+    };
+    for n in 0..seeds {
+        let r = run(text, n.truncate<u64>(), config);
+        s.crashes += r.crashes;
+        s.lost_replies += r.lost_replies;
+        s.torn_runs += r.torn_runs;
+        s.lost_runs += r.lost_runs;
+        if r.broken.len > 0 && s.first_broken.is_none() {
+            s.first_broken = Some(r);
+        }
+    }
+    s
+}
+
+/**
+ * Runs a program's text once under the faults `seed` chooses, and checks
+ * the result against the same program run with no faults.
+ */
+public fun run(text: string, seed: u64, config: Config): Report {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            let mut r = simulated(seed, Ending.Stuck("{f}"));
+            r.broken.push("the program doesn't assemble or load: {f}");
+            return r;
+        }
+    };
+    let plain = once(loaded, seed, no_faults(config.answers));
+    let mut r = once(loaded, seed, config);
+    r.broken = broken(r, plain);
+    r
+}
+
+/** An empty report. */
+fun simulated(seed: u64, ending: Ending): Report = Report {
+    seed: seed,
+    crashes: 0,
+    lost_replies: 0,
+    torn_runs: 0,
+    lost_runs: 0,
+    ending: ending,
+    performed: Map {},
+    kinds: Map {},
+    names: Map {},
+    doubts: [],
+    trace: [],
+    broken: [],
+};
+
+/** The world: what each key was answered, how many times it was really done, and its kind. */
+struct World {
+    seen: Map<string, Value>,
+    done: Map<string, i64>,
+    kinds: Map<string, EffectKind>,
+    names: Map<string, string>,
+}
+
+/** Does an intent, as the world would: a keyed effect it has seen is answered and not done again. */
+fun perform(mut w: World, i: Intent, answers: Map<string, Value>): Value {
+    w.kinds[i.key] = i.kind;
+    w.names[i.key] = i.effect;
+    if i.kind != EffectKind.Irreversible {
+        match w.seen.get(i.key) {
+            .Some(v) => {
+                return v;
+            }
+            .None => {}
+        }
+    }
+    w.done[i.key] = w.done.get(i.key).unwrap_or(0) + 1;
+    let v = answers.get(i.effect).unwrap_or(Value.Bool(true));
+    w.seen[i.key] = v;
+    v
+}
+
+/** Draws faults from a seed, at most `max` of them. */
+struct Dice {
+    rng: random.Rng,
+    used: i64,
+    max: i64,
+}
+
+impl Dice {
+    /** Returns whether a fault with chance `p` happens now. */
+    fun roll(mut self, p: f64): bool {
+        if self.used >= self.max || p <= 0.0 || !self.rng.chance(p) {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
+
+/** What the host keeps on disk. */
+struct Disk {
+    run: Option<u8[]>,
+    journal: Option<u8[]>,
+}
+
+/** The run once, under `config`'s faults drawn from `seed`. */
+fun once(prog: Loaded, seed: u64, config: Config): Report {
+    let mut dice = Dice { rng: random.seeded(seed), used: 0, max: config.max_faults };
+    let mut report = simulated(seed, Ending.Stuck("not yet run"));
+    let mut world = World { seen: Map {}, done: Map {}, kinds: Map {}, names: Map {} };
+    let mut disk = Disk { run: None, journal: None };
+    let mut machine = Vm.new(prog);
+    let mut log = Journal.new("sim");
+    let mut stop = machine.run();
+    loop {
+        let r = match stop {
+            .Ok(.Done(v)) => {
+                report.ending = Ending.Returned(v);
+                break;
+            }
+            .Err(e) => {
+                report.ending = Ending.Faulted(e);
+                break;
+            }
+            .Ok(.Yield(r)) => r,
+        };
+        let at = "effect {r.seq} {r.name}";
+        let mut crashed_at: Option<string> = None;
+        let mut answer = Value.Nil;
+        if dice.roll(config.crash) {
+            crashed_at = Some("before saving the run");
+        } else {
+            let saved = snapshot.save(machine).unwrap();
+            disk.run = if dice.roll(config.torn_run) {
+                report.torn_runs += 1;
+                report.trace.push("{at}: the run file was torn");
+                let mut half: u8[] = [];
+                for k in 0..saved.len / 2 {
+                    half.push(saved[k]);
+                }
+                Some(half)
+            } else if dice.roll(config.lost_run) {
+                report.lost_runs += 1;
+                report.trace.push("{at}: the run file was lost");
+                None
+            } else {
+                Some(saved)
+            };
+            if dice.roll(config.crash) {
+                crashed_at = Some("before recording it");
+            }
+        }
+        if crashed_at.is_none() {
+            let begun = match log.begin(r) {
+                .Ok(b) => b,
+                .Err(e) => {
+                    report.ending = Ending.Stuck("{e}");
+                    break;
+                }
+            };
+            disk.journal = Some(log.save());
+            match begun {
+                .Answered(v) => {
+                    report.trace.push("{at}: answered from the journal");
+                    answer = v;
+                }
+                .InDoubt(e) => {
+                    // A person would check; the world knows.
+                    report.doubts.push("{e.effect} ({e.key})");
+                    let done = world.done.get(e.key).unwrap_or(0) > 0;
+                    answer = if done {
+                        report.trace.push("{at}: in doubt; it had been done");
+                        world.seen.get(e.key).unwrap_or(Value.Bool(true))
+                    } else {
+                        report.trace.push("{at}: in doubt; it hadn't been done, so it is done now");
+                        perform(mut world, journal.intent(r.seq, e), config.answers)
+                    };
+                    log.finish(r.seq, answer).unwrap();
+                    disk.journal = Some(log.save());
+                }
+                .Perform(i) => {
+                    if dice.roll(config.crash) {
+                        crashed_at = Some("before sending it");
+                    } else {
+                        answer = perform(mut world, i, config.answers);
+                        report.trace.push("{at}: performed with key {i.key}");
+                        if dice.roll(config.lost_reply) {
+                            report.lost_replies += 1;
+                            crashed_at = Some("its reply was lost");
+                        } else if dice.roll(config.crash) {
+                            crashed_at = Some("before recording the answer");
+                        } else {
+                            log.finish(i.seq, answer).unwrap();
+                            disk.journal = Some(log.save());
+                            if dice.roll(config.crash) {
+                                crashed_at = Some("before resuming");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match crashed_at {
+            .None => {
+                stop = machine.resume(answer);
+            }
+            .Some(why) => {
+                if why != "its reply was lost" {
+                    report.crashes += 1;
+                }
+                report.trace.push("{at}: crash: {why}");
+                match recover(prog, disk, mut report) {
+                    .Ok((m, j)) => {
+                        machine = m;
+                        log = j;
+                        stop = match machine.request() {
+                            .Some(waiting) => Ok(Stop.Yield(waiting)),
+                            .None => machine.run(),
+                        };
+                    }
+                    .Err(ending) => {
+                        report.ending = ending;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    report.performed = world.done;
+    report.kinds = world.kinds;
+    report.names = world.names;
+    report
+}
+
+/**
+ * Starts again from the disk, as a new host would: the journal, and the run
+ * file, or a replay of the journal when the run file is missing or refused.
+ * Gives how the run ended instead when it can't go on, or when replaying
+ * found it had already done everything.
+ */
+fun recover(prog: Loaded, disk: Disk, mut report: Report): Result<(Vm, Journal), Ending> {
+    let log = match disk.journal {
+        .Some(b) => match journal.restore(b) {
+            .Ok(j) => j,
+            .Err(e) => {
+                return Err(Ending.Stuck("the journal file can't be read: {e}"));
+            }
+        },
+        .None => Journal.new("sim"),
+    };
+    let from_run = match disk.run {
+        .Some(b) => match snapshot.restore(prog, b) {
+            .Ok(m) => Some(m),
+            .Err(e) => {
+                report.trace.push("the run file is refused ({e}); replaying the journal");
+                None
+            }
+        },
+        .None => None,
+    };
+    match from_run {
+        .Some(m) => Ok((m, log)),
+        .None => match replay.replay(prog, log) {
+            .Moved(m) => Ok((m, log)),
+            // Every effect had its answer: replaying the journal finished the run.
+            .Ended(_, v) => Err(Ending.Returned(v)),
+            .Diverged(d) => Err(Ending.Stuck("replaying the journal diverged {d}")),
+        },
+    }
+}
+
+/** The rules a run broke, judged against the same program run with no faults. */
+fun broken(r: Report, plain: Report): string[] {
+    let mut out: string[] = [];
+    if r.ending != plain.ending {
+        out.push(
+            "the run ended as {r.ending.debug()}, but with no faults it ends as {plain.ending.debug()}",
+        );
+    }
+    for (key, n) of r.performed {
+        let once_only = match r.kinds.get(key) {
+            .Some(.Read) => false,
+            _ => true,
+        };
+        if once_only && n > 1 {
+            out.push("{shown(r, key)} was performed {n} times");
+        }
+    }
+    for (key, n) of plain.performed {
+        if n > 0 && r.performed.get(key).unwrap_or(0) == 0 {
+            out.push(
+                "{shown(plain, key)} was never performed, though a run with no faults performs it",
+            );
+        }
+    }
+    for (key, n) of r.performed {
+        if n > 0 && plain.performed.get(key).unwrap_or(0) == 0 {
+            out.push(
+                "{shown(r, key)} was performed, though a run with no faults never performs it",
+            );
+        }
+    }
+    out
+}
+
+/** Returns a key as `effect (key K)`. */
+fun shown(r: Report, key: string): string = "{r.names.get(key).unwrap_or("an effect")} (key {key})";

@@ -700,3 +700,27 @@ wouldn't: that is exactly the run a person must look at.
 
 **Rules out, for now:** declarations that a known difference in history is harmless, position
 maps, state migration by hand, and compensation for what a diverged run already did.
+
+### 24. A deterministic simulator checks runs under failure, by seed
+
+**Decision:** `simulate.run(text, seed, config)` runs a program with a simulated host, following
+decisions 21–22, and a simulated world: one service per effect, which for `read`, `set` and
+`change` effects ignores a key it has seen, and for `irreversible` ones does it again, counting
+what it really did. Faults are drawn from `random.seeded(seed)` at each step of each effect, with
+chances the config sets and a cap per run: a crash at any of the host's five points, a lost
+reply, a torn run file, a lost run file. After a crash the host starts again from what it saved,
+replaying the journal when the run file is missing or refused. An effect left in doubt is resolved
+by the world, which plays the person who would check. The run is then judged against the same
+program run with no faults: it must end the same way and act on the same keys, never twice for a
+`set`, `change` or `irreversible` effect.
+
+Replaying a journal whose every effect is answered may run the program to its end:
+`Replayed.Ended(vm, value)` says so, and a host finishes the run instead of refusing it.
+
+**Why:** It is the deterministic simulation testing the durability study pointed to: the VM is
+deterministic, the world is a value and every fault comes from the seed, so a seed is a complete,
+rerunnable description of one history of failure. Judging against a fault-free run needs no
+knowledge of what a program means. On its first run it found a real gap, the replay that finished
+a run without saying how, which no hand-written scenario had covered.
+
+**Rules out, for now:** deploys, concurrent hosts and timing inside a simulation.

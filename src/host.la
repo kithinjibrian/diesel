@@ -123,6 +123,10 @@ public fun answer(
         // replaying its journal, if its past fits.
         .Err(.OtherProgram) => match replay.replay(loaded, log) {
             .Moved(m) => m,
+            // Every effect was answered already: replaying finished the run.
+            .Ended(m, v) => {
+                return Step.Ended(Outcome { output: since(m, m.output().len), result: Ok(v) });
+            }
             .Diverged(d) => {
                 return Step.Refused(Refusal.Diverged(d));
             }
@@ -273,6 +277,7 @@ public fun check(text: string, saved_journal: u8[]): Check {
             .Some(r) => r.seq,
             .None => -1,
         }),
+        .Ended(_, _) => Check.Fits(-1),
         .Diverged(d) => Check.Diverges(d),
     }
 }

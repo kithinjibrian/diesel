@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## A deterministic simulator tries a program against a thousand histories of failure
+
+- `lughac run examples/simulate.la -- PROGRAM [SEEDS]` runs a program with a simulated host and
+  world under crashes, lost replies and torn or lost run files, each chosen by a seed, and checks
+  after each run that no keyed effect was repeated, no irreversible one repeated or lost without
+  being reported, and the run ended as one with no faults does. A seed that breaks a rule is
+  printed with what happened, and the same seed always does the same.
+- A torn or lost run file is recovered by replaying the journal against the program.
+- Fix, found by the simulator on its first run: when every effect of a run had its answer and the
+  run file was lost, replaying the journal finished the run but couldn't say how it ended.
+  `Replayed.Ended(vm, value)` now does, and the host finishes such a run instead of refusing it.
+
 ## Replay moves a paused run to changed code, or says where they disagree
 
 - `replay.replay(program, journal)` runs a program from its start, answering each effect from the
