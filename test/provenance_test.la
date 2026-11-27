@@ -119,9 +119,9 @@ fun a_value_written_inside_a_branch_keeps_the_branch() {
     ]);
     // The decision said yes, so r1 = 1 was written under it.
     assert_eq(depends(lines, yes()), [[], [0]]);
-    // The known limit: when the branch doesn't run, r1 keeps its old label,
-    // though its value still depends on the decision.
-    assert_eq(depends(lines, Value.Bool(false)), [[], []]);
+    // It said no: r1 wasn't written, but the branch could have, so where the
+    // paths meet r1 depends on the decision all the same.
+    assert_eq(depends(lines, Value.Bool(false)), [[], [0]]);
 }
 
 @test

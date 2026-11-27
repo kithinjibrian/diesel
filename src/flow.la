@@ -1,14 +1,18 @@
 /**
  * Where a function's branches meet again: for each `JMPF`, the first
  * instruction every path from it must reach, its immediate
- * post-dominator. Computed once, when a program is loaded.
+ * post-dominator; and, for each such meeting point, the registers the
+ * branches meeting there could write. Computed once, when a program is
+ * loaded.
  *
  * A branch on a value decides exactly the instructions that run before
  * its paths meet, so that is where the value's influence through the
- * branch ends.
+ * branch ends. It decides the registers either path could write too,
+ * whichever path ran: one left unwritten was left so by the branch.
  */
 
 import instr { Instr };
+import labels;
 
 /**
  * Returns, for each instruction of `code`, where its paths meet again if
@@ -58,6 +62,52 @@ fun meeting_points(code: Instr[]): i64[] {
     }
     meets
 }
+
+/**
+ * Returns, for each instruction of `code` and the end (`code.len`), the
+ * registers that any `JMPF` meeting there could write before its paths
+ * meet, ascending; empty where no branch meets. `meets` is what
+ * `meeting_points` gave.
+ */
+fun branch_writes(code: Instr[], meets: i64[]): i64[][] {
+    let n = code.len;
+    let mut out: i64[][] = [[]; n + 1];
+    for v in 0..n {
+        let meet = meets[v];
+        if meet < 0 {
+            continue;
+        }
+        // Every instruction reachable from the branch before its meeting point.
+        let mut seen = [false; n + 1];
+        let mut todo = successors(v, code[v], n);
+        while todo.len > 0 {
+            let at = todo.pop().unwrap();
+            if at == meet || at >= n || seen[at] {
+                continue;
+            }
+            seen[at] = true;
+            match written(code[at]) {
+                .Some(r) => {
+                    out[meet] = labels.union(out[meet], [r]);
+                }
+                .None => {}
+            }
+            for s of successors(at, code[at], n) {
+                todo.push(s);
+            }
+        }
+    }
+    out
+}
+
+/** The register an instruction writes in its own frame, if any: a call's and an effect's result too. */
+fun written(i: Instr): Option<i64> = match i {
+    .Call(a, _) | .Effect(a, _) => Some(a as i64),
+    _ => match labels.data(i) {
+        .Some((a, _)) => Some(a as i64),
+        .None => None,
+    },
+};
 
 /** Returns where control can go after the instruction at `at`: the end is `n`. */
 fun successors(at: i64, i: Instr, n: i64): i64[] = match i {

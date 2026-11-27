@@ -35,7 +35,7 @@ at `meet` on both paths, and the trusted refund is refused:
   closes, those registers take the branch's label, written or not.
 - `src/vm.la` is at 497 lines and changes by one call. If it passes 500, stop and propose a split.
 - Changes `src/flow.la`, `src/labels.la`, `src/load.la`, `src/vm.la`, `test/provenance_test.la`;
-  adds `examples/unless_stop.dasm`.
+  adds `examples/unless_stop.dasm`, `test/untaken_test.la`.
 - Depends on decisions 15–35, all resolved.
 
 ## REQUIREMENTS
@@ -74,21 +74,21 @@ at `meet` on both paths, and the trusted refund is refused:
   stricter than needed.
 
 ## TESTS
-- [ ] `test/provenance_test.la`: the known-limit test now gives `[0]` on both paths; the objective
+- [x] `test/provenance_test.la`: the known-limit test now gives `[0]` on both paths; the objective
       program refused on both paths; a fraud flag that lowers a limit, stale on the path that
       doesn't lower it, refused as stale; nested branches each marking their own set; a loop on a
       labelled counter; a temporary written again after the branch losing the mark; a branch on
       an unlabelled condition marking nothing; a register written only by a `CALL` or an `EFFECT`
       inside the branch; a replayed run saving to the same bytes.
-- [ ] `test/flow_test.la` (or `test/load_test.la`): the sets of an if, an if/else, a loop, and two
+- [x] `test/untaken_test.la`: the sets of an if, an if/else, a loop, and two
       branches sharing a meeting point.
-- [ ] Every existing test passes, the simulator's included.
+- [x] Every existing test passes, the simulator's included.
 
 ## ACCEPTANCE
-- [ ] `examples/unless_stop.dasm` refused on both paths by hand with the example host.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
-- [ ] Every `public` item documented; CHANGELOG and TODO updated
-- [ ] DECISIONS.md: decision 28's known limit marked closed, and a decision for marking at the
+- [x] `examples/unless_stop.dasm` refused on both paths by hand with the example host.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; every file at or under 500 lines
+- [x] Every `public` item documented; CHANGELOG and TODO updated
+- [x] DECISIONS.md: decision 28's known limit marked closed, and a decision for marking at the
       meeting point.
 
 ## CALLS MADE IN DISCOVERY (for review)

@@ -2,6 +2,17 @@
 
 What each finished piece of work changed, newest first.
 
+## A branch decides by not running too
+
+- Where a branch's paths meet again, every register either path could have written now depends
+  on the branch, whichever path ran. Before, a register left unwritten kept its old label, so an
+  email could steer a trusted refund by not saying STOP, and a stale fraud check that didn't
+  lower a limit wasn't counted.
+- `examples/unless_stop.dasm` refunds unless an untrusted email says STOP; the refund is now
+  refused whatever the email says.
+- Saved runs and replay are unchanged: what each branch could write is worked out when the
+  program loads.
+
 ## A saved run that can't be read is rebuilt from its journal
 
 - When a saved run is torn, damaged, empty or in a format this VM no longer reads, the host

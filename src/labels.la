@@ -53,13 +53,26 @@ impl Tracker {
         out
     }
 
-    /** Closes the running frame's branches whose paths meet at `ip`, the next instruction. */
-    fun reach(mut self, ip: i64) {
+    /**
+     * Closes the running frame's branches whose paths meet at `ip`, the
+     * next instruction. Each closing branch's label joins every register
+     * in `writes`, those its paths could have written, relative to the
+     * frame's `base`: written or not, they depend on which path ran.
+     */
+    fun reach(mut self, ip: i64, writes: i64[], base: i64) {
         let top = self.flows.len - 1;
         let open = self.flows[top].scopes;
-        if open.iter().any(fun(s) = s.until == ip) {
-            self.flows[top].scopes = open.filter(fun(s) = s.until != ip);
+        if !open.iter().any(fun(s) = s.until == ip) {
+            return;
         }
+        for s of open {
+            if s.until == ip {
+                for r of writes {
+                    self.labels[base + r] = union(self.labels[base + r], s.label);
+                }
+            }
+        }
+        self.flows[top].scopes = open.filter(fun(s) = s.until != ip);
     }
 
     /** Labels register `at` as written from registers `from`, under the branch label. */

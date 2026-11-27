@@ -210,7 +210,7 @@ impl Vm {
             let frame = self.frames[top];
             let f = self.program.functions()[frame.function];
             let i = f.code()[frame.ip];
-            self.tracker.reach(frame.ip);
+            self.tracker.reach(frame.ip, f.writes()[frame.ip], frame.base);
             // Move on before running the instruction: a jump's distance counts
             // from the instruction after it, and a resumed effect carries on
             // after its own instruction.

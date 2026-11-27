@@ -836,9 +836,8 @@ ending a branch's influence where its paths meet keeps one early decision from t
 of the run. Labels are effect numbers, not times, so the VM still has no clock; the journal knows
 when each was answered.
 
-**Known limit:** a register written only on a branch that didn't run keeps its old label, though
-its value still depends on the branch's condition. Full information-flow control refuses such
-writes; that is left for when a policy needs it.
+**Known limit (closed by decision 36):** a register written only on a branch that didn't run kept
+its old label, though its value still depended on the branch's condition.
 
 **Rules out, for now:** any policy on labels, and labels with times or names in them.
 
@@ -887,8 +886,8 @@ responsibility. A branch on untrusted text taints what it decides, which is stri
 branches on whether a tainted attempt was refused can't then act on the other path, so such
 programs keep their review before the decision.
 
-**Rules out, for now:** levels or kinds of trust, policies per argument, and taint through
-branches that didn't run (decision 28's known limit).
+**Rules out, for now:** levels or kinds of trust, and policies per argument. (Taint through
+branches that didn't run came with decision 36.)
 
 ### 31. Runs live in a store behind an interface, held by leases, every write fenced
 
@@ -1003,4 +1002,26 @@ format the VM has since moved past. Saying so lets a person notice a disk that d
 
 **Rules out, for now:** repairing the file in place (the next save writes a good one), and noting
 a rebuild on a run that ends at once (it is over, and its output says what it did).
+
+### 36. A branch's label reaches every register it could have written, where its paths meet
+
+**Decision:** When a program loads, each function gets, for every point where branches' paths meet
+again, the registers any branch meeting there could write before it: instructions' destinations,
+and the result registers of `EFFECT` and `CALL`. When the run reaches that point and the branch's
+scope closes, each of those registers has the branch's label joined into it, whether the path that
+ran wrote it or not. Nothing saved changes: the sets come from the code.
+
+**Why:** A branch decides by not running too. Untrusted text could steer a trusted effect by not
+triggering a check (`safe = true; if email says STOP { safe = false }`), and a stale fraud check
+that didn't lower a limit left the limit resting on nothing. The meeting point is where the scope
+already closes and where the two paths are the same again, so marking there costs a join per
+register and keeps programs running, unlike refusing writes inside such branches. One set per
+meeting point, since scopes meeting at one point are joined, is never less than needed.
+
+**The cost:** registers written in a branch and read after it, unwritten, depend on the branch,
+which is right; temporaries written again lose the mark. Labels grow somewhat, so freshness and
+taint checks are sometimes stricter than they need be, never looser.
+
+**Rules out, for now:** narrower sets from finer analysis, and fields of records, which will need
+the same rule.
 

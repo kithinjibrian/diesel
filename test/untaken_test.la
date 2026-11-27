@@ -1,0 +1,356 @@
+import diesel.assembler;
+import diesel.journal { Journal, Begin, Reply };
+import diesel.load { Loaded };
+import diesel.replay { Replayed };
+import diesel.snapshot;
+import diesel.stops { Request };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// A branch decides by not running too: every register it could have
+// written depends on it where its paths meet, whichever path ran.
+
+const T: i64 = 1_700_000_000;
+const HOUR: i64 = 3_600;
+
+fun loaded(lines: string[]): Loaded = load.load(
+    assembler.assemble(lines.join("\n")).unwrap(),
+).unwrap();
+
+/**
+ * Runs a program with a journal, giving the effects `answers` in turn,
+ * each recorded at the time in `times` (the last repeating), and returns
+ * what `begin` said about each effect, with the journal.
+ */
+fun begins(lines: string[], answers: Value[], times: i64[]): (Begin[], Journal) {
+    let mut m = Vm.new(loaded(lines));
+    let mut j = Journal.new("r");
+    let mut out: Begin[] = [];
+    let mut s = m.run();
+    let mut n = 0;
+    loop {
+        let r = match s {
+            .Ok(.Yield(r)) => r,
+            _ => {
+                return (out, j);
+            }
+        };
+        let at = times[if n < times.len { n } else { times.len - 1 }];
+        let answer = answers[if n < answers.len { n } else { answers.len - 1 }];
+        n += 1;
+        let b = j.begin(r, at).unwrap();
+        out.push(b);
+        let v = match b {
+            .Perform(i) => match j.finish(i.seq, Reply.Done(answer), at).unwrap() {
+                .Resume(v) => v,
+                other => panic("{other.debug()}"),
+            },
+            .Answered(v) => v,
+            other => panic("{other.debug()}"),
+        };
+        s = m.resume(v);
+    }
+}
+
+/** Runs a program without a journal, giving the effects `answers` in turn, and returns its requests. */
+fun requests(lines: string[], answers: Value[]): Request[] {
+    let mut m = Vm.new(loaded(lines));
+    let mut out: Request[] = [];
+    let mut s = m.run();
+    loop {
+        match s {
+            .Ok(.Yield(r)) => {
+                let n = out.len;
+                out.push(r);
+                s = m.resume(answers[if n < answers.len { n } else { answers.len - 1 }]);
+            }
+            _ => {
+                return out;
+            }
+        }
+    }
+}
+
+fun depends(lines: string[], answers: Value[]): i64[][] = requests(lines, answers).map(
+    fun(r) = r.depends,
+);
+
+fun refusal(b: Begin): string = match b {
+    .Answered(.Refused(why)) => why,
+    other => panic("expected a refusal, got {other.debug()}"),
+};
+
+fun yes(): Value = Value.Bool(true);
+
+fun no(): Value = Value.Bool(false);
+
+/** Refunds unless an untrusted email says STOP. */
+fun unless_stop(): string[] = [
+    ".effect inbox 1 read untrusted",
+    ".effect refund 2 change identity 0 trusted",
+    ".function main 0 4",
+    "    LOADBOOL r2, true",
+    "    LOADK    r0, 8812",
+    "    EFFECT   r0, inbox",
+    "    LOADK    r1, \"STOP\"",
+    "    EQ       r3, r0, r1",
+    "    JMPF     r3, meet",
+    "    LOADBOOL r2, false",
+    "meet:",
+    "    JMPF     r2, done",
+    "    LOADK    r0, 8812",
+    "    LOADK    r1, 400",
+    "    EFFECT   r0, refund",
+    "done:",
+    "    RETNIL",
+];
+
+@test
+fun an_email_that_steers_by_not_saying_stop_is_caught() {
+    // It doesn't say STOP: `safe` is never written, but the email decided it.
+    let (b, _) = begins(unless_stop(), [Value.Str("hello"), yes()], [T]);
+    assert_eq(b.len, 2);
+    assert_eq(refusal(b[1]), "untrusted: it rests on inbox");
+    // It says STOP: no refund is asked at all.
+    let (stopped, _) = begins(unless_stop(), [Value.Str("STOP")], [T]);
+    assert_eq(stopped.len, 1);
+}
+
+@test
+fun a_stale_check_that_didnt_lower_a_limit_still_counts() {
+    let lines = [
+        ".effect fraud 1 read",
+        ".effect refund 2 change identity 0 fresh fraud 1 hours",
+        ".function main 0 2",
+        "    LOADK   r1, 500",
+        "    LOADK   r0, 8812",
+        "    EFFECT  r0, fraud",
+        "    JMPF    r0, meet",
+        "    LOADK   r1, 0",
+        "meet:",
+        "    LOADK   r0, 8812",
+        "    EFFECT  r0, refund",
+        "    RETNIL",
+    ];
+    // No fraud flagged, two hours before the refund: the limit of 500 rests on it.
+    let (b, _) = begins(lines, [no(), yes()], [T, T + 2 * HOUR]);
+    assert_eq(refusal(b[1]), "stale: fraud was observed 2 hours ago");
+}
+
+@test
+fun a_branch_not_taken_marks_what_it_would_have_written() {
+    let lines = [
+        ".effect decision 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, decision",
+        "    LOADK   r1, 0",
+        "    JMPF    r0, skip",
+        "    LOADK   r1, 1",
+        "skip:",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ];
+    assert_eq(depends(lines, [yes()]), [[], [0]]);
+    assert_eq(depends(lines, [no()]), [[], [0]]);
+}
+
+@test
+fun nested_branches_each_mark_their_own() {
+    let lines = [
+        ".effect order 1 read",
+        ".effect decision 1 read",
+        ".effect note 1 read",
+        ".function main 0 3",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, order",
+        "    LOADK   r1, 1",
+        "    EFFECT  r1, decision",
+        "    LOADK   r2, 0",
+        "    JMPF    r0, outer",
+        "    JMPF    r1, inner",
+        "    LOADK   r2, 3",
+        "inner:",
+        "    LOADK   r0, 0",
+        "outer:",
+        "    EFFECT  r2, note",
+        "    RETNIL",
+    ];
+    // Order yes, decision no: r2 rests on both branches.
+    assert_eq(depends(lines, [yes(), no()])[2], [0, 1]);
+    // Order no: the inner branch never ran, but the outer could have reached it.
+    assert_eq(depends(lines, [no(), yes()])[2], [0]);
+}
+
+@test
+fun a_loop_that_never_runs_still_marks_its_counter() {
+    let lines = [
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 5",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, order",
+        "    LOADK   r3, 0",
+        "top:",
+        "    LT      r2, r3, r0",
+        "    JMPF    r2, end",
+        "    LOADK   r4, 1",
+        "    ADD     r3, r3, r4",
+        "    JMP     top",
+        "end:",
+        "    EFFECT  r3, note",
+        "    RETNIL",
+    ];
+    assert_eq(depends(lines, [Value.Int(2)])[1], [0]);
+    assert_eq(depends(lines, [Value.Int(0)])[1], [0]);
+}
+
+@test
+fun a_register_written_again_after_the_branch_loses_the_mark() {
+    let lines = [
+        ".effect decision 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, decision",
+        "    JMPF    r0, skip",
+        "    LOADK   r1, 1",
+        "skip:",
+        "    LOADK   r1, 7",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ];
+    assert_eq(depends(lines, [no()]), [[], []]);
+}
+
+@test
+fun a_branch_on_a_constant_marks_nothing() {
+    let lines = [
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADBOOL r0, false",
+        "    LOADK   r1, 0",
+        "    JMPF    r0, skip",
+        "    LOADK   r1, 1",
+        "skip:",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ];
+    assert_eq(depends(lines, [yes()]), [[]]);
+}
+
+@test
+fun results_of_calls_and_effects_in_a_branch_not_taken_are_marked() {
+    let lines = [
+        ".effect decision 1 read",
+        ".effect order 1 read",
+        ".effect note 1 read",
+        ".function main 0 3",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, decision",
+        "    LOADK   r1, 0",
+        "    LOADK   r2, 0",
+        "    JMPF    r0, skip",
+        "    EFFECT  r1, order",
+        "    CALL    r2, f1",
+        "skip:",
+        "    EFFECT  r1, note",
+        "    EFFECT  r2, note",
+        "    RETNIL",
+        ".function f1 1 1",
+        "    RET     r0",
+    ];
+    assert_eq(depends(lines, [no()]), [[], [0], [0]]);
+}
+
+@test
+fun a_run_marked_this_way_replays_to_the_same_bytes() {
+    let lines = [
+        ".effect decision 1 read",
+        ".effect note 1 read",
+        ".function main 0 2",
+        "    LOADK   r0, 1",
+        "    EFFECT  r0, decision",
+        "    LOADK   r1, 0",
+        "    JMPF    r0, skip",
+        "    LOADK   r1, 1",
+        "skip:",
+        "    EFFECT  r1, note",
+        "    RETNIL",
+    ];
+    let mut m = Vm.new(loaded(lines));
+    let mut j = Journal.new("r");
+    let r = match m.run() {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let _ = j.begin(r, T);
+    let _ = j.finish(0, Reply.Done(no()), T);
+    let waiting = match m.resume(no()) {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let _ = j.begin(waiting, T);
+    match replay.replay(loaded(lines), j) {
+        .Moved(again) => assert_eq(snapshot.save(again), snapshot.save(m)),
+        other => panic("{other.debug()}"),
+    }
+}
+
+// What each meeting point's branches could write.
+
+fun writes_of(lines: string[]): i64[][] = loaded(lines).functions()[0].writes();
+
+@test
+fun the_registers_branches_could_write_by_meeting_point() {
+    // if: meets at 3, could write r1.
+    assert_eq(
+        writes_of([
+            ".function main 0 2",
+            "    LOADBOOL r0, true",
+            "    JMPF r0, +1",
+            "    LOADK r1, 1",
+            "    RETNIL",
+        ])[3],
+        [1],
+    );
+    // if/else: both arms.
+    assert_eq(
+        writes_of([
+            ".function main 0 3",
+            "    LOADBOOL r0, true",
+            "    JMPF r0, +2",
+            "    LOADK r1, 1",
+            "    JMP +1",
+            "    LOADK r2, 2",
+            "    RETNIL",
+        ])[5],
+        [1, 2],
+    );
+    // A loop: everything the body writes, and the test itself.
+    assert_eq(
+        writes_of([
+            ".function main 0 2",
+            "    LOADBOOL r0, true",
+            "    JMPF r0, +2",
+            "    LOADK r1, 1",
+            "    JMP -4",
+            "    RETNIL",
+        ])[4],
+        [0, 1],
+    );
+    // Two branches meeting at one point: the union.
+    assert_eq(
+        writes_of([
+            ".function main 0 3",
+            "    LOADBOOL r0, true",
+            "    JMPF r0, +3",
+            "    JMPF r0, +2",
+            "    LOADK r1, 1",
+            "    LOADK r2, 2",
+            "    RETNIL",
+        ])[5],
+        [1, 2],
+    );
+}
