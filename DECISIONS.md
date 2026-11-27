@@ -20,6 +20,16 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
+### Waiting for several effects at once, under one deadline
+
+Found in round 4 of the experiments: a program waits for one effect at a time, and each wait has
+its own timeout, so asking three suppliers for quotes and taking the best within one hour can only
+be approximated by splitting the hour into fixed shares in advance. Every agent did that, and
+missed a cheaper quote every time. Options: an effect that asks several at once and answers with
+all that came by a deadline; a way to wait for the first of several; deadlines that several waits
+share (an absolute time rather than a length); or a clock read, letting a program work out what is
+left. Each touches the journal (several effects pending at once), replay and the simulator.
+
 ---
 
 ## RESOLVED

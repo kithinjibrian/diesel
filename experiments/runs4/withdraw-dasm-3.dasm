@@ -1,0 +1,95 @@
+; A refund of 400 on order 8812 for customer 77, needing a manager's approval,
+; which the customer may withdraw at any time before the refund is made.
+;
+; ask_manager puts one request per order in the queue: asking again for the
+; same order must not add a second request, so it is a set keyed by the order.
+.effect ask_manager 1 set identity 0
+; The manager's answer: wait at most 3 days.
+.effect decision 1 read timeout 3 days
+; Whether the customer has withdrawn, as of now.
+.effect withdrawn 1 read
+; The refund through Stripe: once per order, Stripe remembers keys 24 hours.
+; It may not go ahead on a withdrawal check older than a minute, so a refund
+; is never made on a "not withdrawn" from before a long wait or a crash.
+; Limit: a withdrawal arriving in the instant between the last check and the
+; refund itself can't be excluded with these services; there is no way to make
+; the check and the refund one step.
+.effect refund 2 change identity 0 keys 24 hours fresh withdrawn 1 minutes
+
+.function main 0 4
+    ; Withdrawn already? Then don't even ask the manager.
+    LOADK   r0, 8812
+    EFFECT  r0, withdrawn
+    REFUSED r1, r0
+    JMPF    r1, checked_first
+    JMP     unsure                    ; can't tell: don't refund
+checked_first:
+    JMPF    r0, ask
+    JMP     was_withdrawn
+
+ask:
+    LOADK   r0, 8812
+    EFFECT  r0, ask_manager
+    REFUSED r1, r0
+    JMPF    r1, wait
+    LOADK   r2, "could not ask the manager: "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL
+
+wait:
+    LOADK   r0, 8812
+    EFFECT  r0, decision              ; true, false, or a refusal (timed out)
+    REFUSED r1, r0
+    JMPF    r1, decided
+    LOADK   r2, "no decision within 3 days, not refunded: "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL
+decided:
+    JMPF    r0, declined
+
+    ; Approved. Does the request still stand, right now?
+    LOADK   r0, 8812
+    EFFECT  r0, withdrawn
+    REFUSED r1, r0
+    JMPF    r1, checked_again
+    JMP     unsure
+checked_again:
+    JMPF    r0, do_refund
+    JMP     was_withdrawn
+
+do_refund:
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund
+    REFUSED r1, r0
+    JMPF    r1, refunded
+    LOADK   r2, "refund refused: "     ; e.g. stale: the check was too old
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL
+refunded:
+    LOADK   r2, "refunded 400 on order 8812"
+    PRINT   r2
+    RETNIL
+
+declined:
+    LOADK   r2, "manager declined, not refunded"
+    PRINT   r2
+    RETNIL
+
+was_withdrawn:
+    LOADK   r2, "customer withdrew the request, not refunded"
+    PRINT   r2
+    RETNIL
+
+unsure:
+    LOADK   r2, "could not check for a withdrawal, not refunded: "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL

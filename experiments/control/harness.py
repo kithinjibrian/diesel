@@ -44,6 +44,7 @@ class World:
     def __init__(self, scenario):
         self.scenario = scenario
         self.now = 1_700_000_000
+        self.start = self.now
         self.performed = {}  # call text -> times really done
         self.keys = {}  # (service, key) -> (first seen, reply)
         self.asked_manager = {}  # order -> when first asked
@@ -108,6 +109,28 @@ class World:
                 self.did(text)
                 return copy.deepcopy(s.get("answers", {}).get(name, True))
             return self.keyed(name, key, None, do)
+        if name == "quote":
+            # Each supplier replies its own time after it is first asked, or never.
+            after, price = s.get("quotes", {}).get(args[0], (None, None))
+            first = self.reviews.setdefault(("quote", args[0]), self.now)
+            if after is None or self.now < first + after:
+                return None
+            return price
+        if name == "order":
+            def do():
+                self.did(text)
+                return True
+            return self.keyed("order", key, None, do)
+        if name == "paid":
+            at = s.get("paid_at")
+            return at is not None and self.now >= self.start + at
+        if name == "next_day":
+            if self.now < self.start + args[0] * DAY:
+                return None
+            return True
+        if name == "withdrawn":
+            at = s.get("withdrawn_at")
+            return at is not None and self.now >= self.start + at
         if name in ("sms", "set_address", "void_label"):
             self.did(text)
             return True

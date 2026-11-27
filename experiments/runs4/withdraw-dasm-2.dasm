@@ -1,0 +1,99 @@
+; A refund of 400 on order 8812 for customer 77, which needs a manager's approval.
+; The customer may withdraw the request at any time; if they do before the refund
+; is made, no refund.
+;
+; Limit: withdrawal is checked right before the refund, and the refund may only go
+; out while that check is fresh (a few minutes). A withdrawal that lands in the
+; moment between that check and the refund itself can't be caught with these
+; services: there is no way to make "not withdrawn" and "refund" one atomic step.
+
+; Puts one approval request in the managers' queue. It creates something, so it is
+; a change, and the order identifies it: asking again after a crash doesn't queue
+; a second request.
+.effect ask_manager 1 change identity 0
+; The manager's answer: true or false. A wait for a person, so it has a deadline.
+.effect decision 1 read timeout 3 days
+; Whether the customer has withdrawn, right now.
+.effect withdrawn 1 read
+; Refund through Stripe: once per order, Stripe remembers keys for 24 hours. It may
+; not go out on a withdrawal check older than 5 minutes.
+.effect refund 2 change identity 0 keys 24 hours fresh withdrawn 5 minutes
+
+.function main 0 6
+    ; Already withdrawn? Then don't bother the manager.
+    LOADK   r0, 8812
+    CALL    r0, still_stands
+    JMPF    r0, withdrawn_out
+
+    LOADK   r0, 8812
+    EFFECT  r0, ask_manager
+    REFUSED r1, r0
+    JMPF    r1, asked
+    LOADK   r2, "approval request not queued: "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL
+asked:
+    LOADK   r0, 8812
+    EFFECT  r0, decision
+    REFUSED r1, r0
+    JMPF    r1, decided
+    LOADK   r2, "no decision, no refund: "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    PRINT   r2
+    RETNIL
+decided:
+    JMPF    r0, declined
+
+    ; Approved. Check the request still stands, then refund. If the refund is
+    ; refused because the check went stale, check again (at most 3 tries).
+    LOADK   r4, 0                 ; tries
+    LOADK   r5, 3                 ; at most
+again:
+    LT      r1, r4, r5
+    JMPF    r1, gave_up
+    LOADK   r1, 1
+    ADD     r4, r4, r1
+
+    LOADK   r0, 8812
+    CALL    r0, still_stands
+    JMPF    r0, withdrawn_out
+
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund
+    REFUSED r1, r0
+    JMPF    r1, refunded
+    PRINT   r0                    ; refused (stale): check again
+    JMP     again
+refunded:
+    LOADK   r0, "refunded 400 on order 8812"
+    PRINT   r0
+    RETNIL
+declined:
+    LOADK   r0, "manager declined, no refund"
+    PRINT   r0
+    RETNIL
+withdrawn_out:
+    LOADK   r0, "customer withdrew, no refund"
+    PRINT   r0
+    RETNIL
+gave_up:
+    LOADK   r0, "refund not made: withdrawal check kept going stale"
+    PRINT   r0
+    RETNIL
+
+; still_stands(order): true when the customer has certainly not withdrawn. A
+; refused or unclear answer counts as withdrawn: better no refund than a wrong one.
+.function still_stands 1 3
+    EFFECT  r0, withdrawn
+    REFUSED r1, r0
+    JMPF    r1, answered
+    LOADBOOL r0, false
+    RET     r0
+answered:
+    LOADBOOL r1, false
+    EQ      r2, r0, r1            ; true only if the answer is exactly false
+    RET     r2

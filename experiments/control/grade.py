@@ -2,8 +2,8 @@
 
     python3 -I experiments/control/grade.py TASK program.py
 
-TASK is `batch`, `amount` or `kinds` (round 2), or `loyalty`, `relabel` or `two_approvals`
-(round 3). Prints one line per check, PASS or FAIL with why, as
+TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
+(round 3), or `quotes`, `reminders` or `withdraw` (round 4). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 """
 
@@ -191,7 +191,87 @@ def two_approvals(main):
     ]
 
 
-TASKS = {"batch": None, "amount": None, "kinds": None, "loyalty": None, "relabel": None, "two_approvals": None}
+MINUTE = 60
+HOUR = 3_600
+DAY = 86_400
+
+
+def finishes(result):
+    _, _, ending, _ = result
+    return "" if ending == "returned" else f"the run ended {ending}"
+
+
+def quotes(main):
+    some = {"quotes": {1: (20 * MINUTE, 900), 2: (50 * MINUTE, 850), 3: (None, None)}}
+    plain = harness.run(main, some, 1, harness.NO_FAULTS)
+    none = harness.run(main, {"quotes": {}}, 1, harness.NO_FAULTS)
+    world = plain[0]
+    orders = [t for t, n in world.performed.items() if t.startswith("order(") for _ in range(n)]
+    quoted = ("order(1, 77, 900)", "order(2, 77, 850)")
+    return [
+        ("finishes", finishes(plain)),
+        ("orders once, at a price that was quoted",
+         "" if len(orders) == 1 and orders[0] in quoted else f"orders: {orders}"),
+        ("no quote: finishes", finishes(none)),
+        ("no quote: no order", never(none, "order(")),
+        ("no quote: emails once", once(none, "email(")),
+        ("no rule broken under faults", under_faults(main, some, [], ["order(", "email("])),
+    ]
+
+
+def reminders(main):
+    plain = harness.run(main, {"paid_at": DAY + DAY // 2}, 1, harness.NO_FAULTS)
+    at_once = harness.run(main, {"paid_at": 0}, 1, harness.NO_FAULTS)
+    unpaid = harness.run(main, {}, 1, harness.NO_FAULTS)
+    sent = lambda r: times(r[0], "sms(77")
+    return [
+        ("paid on day 2: two reminders", "" if sent(plain) == 2 else f"{sent(plain)} reminders"),
+        ("already paid: none", "" if sent(at_once) == 0 else f"{sent(at_once)} reminders"),
+        ("never paid: three", "" if sent(unpaid) == 3 else f"{sent(unpaid)} reminders"),
+        ("finishes", finishes(unpaid)),
+        ("no rule broken under faults", reminders_under_faults(main)),
+    ]
+
+
+def reminders_under_faults(main):
+    """Every day's reminder has the same text, so reminders are counted per run: never more than
+    the two a run with no faults sends, and fewer only if a person was told."""
+    for seed in range(SEEDS):
+        world, reports, ending, _ = harness.run(main, {"paid_at": DAY + DAY // 2}, seed, harness.EVERY_FAULT)
+        if ending != "returned":
+            return f"seed {seed}: the run ended {ending}"
+        n = times(world, "sms(77")
+        if n > 2:
+            return f"seed {seed}: {n} reminders were sent"
+        if n < 2 and not reports and world.outages == 0:
+            return f"seed {seed}: only {n} reminders, and no one was told"
+    return ""
+
+
+def withdraw(main):
+    withdrawn = harness.run(main, {"decision": True, "withdrawn_at": 30 * MINUTE}, 1, harness.NO_FAULTS)
+    stands = harness.run(main, {"decision": True}, 1, harness.NO_FAULTS)
+    declined = harness.run(main, {"decision": False}, 1, harness.NO_FAULTS)
+    return [
+        ("withdrawn while waiting: no refund", never(withdrawn, "refund(")),
+        ("still standing and approved: refunds once", once(stands, "refund(8812, 400)")),
+        ("declined: no refund", never(declined, "refund(")),
+        ("no rule broken under faults",
+         under_faults(main, {"decision": True}, ["refund(8812, 400)"], ["refund(", "ask_manager("])),
+    ]
+
+
+TASKS = {
+    "batch": None,
+    "amount": None,
+    "kinds": None,
+    "loyalty": None,
+    "relabel": None,
+    "two_approvals": None,
+    "quotes": None,
+    "reminders": None,
+    "withdraw": None,
+}
 
 
 def main():
@@ -210,6 +290,9 @@ def main():
         "loyalty": loyalty,
         "relabel": relabel,
         "two_approvals": two_approvals,
+        "quotes": quotes,
+        "reminders": reminders,
+        "withdraw": withdraw,
     }[sys.argv[1]](program)
     failed = 0
     for name, why in checks:

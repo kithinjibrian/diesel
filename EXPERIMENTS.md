@@ -219,8 +219,72 @@ days and told the customer the refund was under review, with no one told why.
   yourself, not with the best alternative.
 - **The Python harness's `report` can't fail.** In a real system telling a person is an effect too.
 
+## Round 4: tasks where diesel's model may fit poorly
+
+**Question:** where does diesel's model get in the way? Its programs wait for one effect at a time,
+have no clock, and set no timers of their own.
+
+**Setup:**
+- The simulator's world was first taught to answer on a timeline (decision 39): each service a
+  sequence of answers, each after its own delay, or none. The Python world answers by time.
+- Three tasks in `experiments/tasks/`:
+  - `quotes`: ask three suppliers, buy from the cheapest quote that arrives within one hour of
+    starting. Suppliers reply at 20 and 50 minutes, the third never;
+  - `reminders`: a text once a day until an invoice is paid, at most three, through a `next_day`
+    service; paid by the third look;
+  - `withdraw`: wait up to 3 days for a manager; the customer withdraws after 30 minutes.
+- Three agents per task in each arm, told to say in a comment when the task asks for something
+  they can't express. Graders `experiments/grade4.la` and the Python grader, checked against
+  reference solutions and flawed ones first. Programs in `experiments/runs4/`.
+
+**Results:**
+
+| Task | diesel | Python |
+| --- | --- | --- |
+| quotes | 3 of 3, but all bought at 900 | 3 of 3, all bought at 850 |
+| reminders | 3 of 3 | 2 of 3 |
+| withdraw | 3 of 3 (one after a scenario fix, below) | 1 of 3 |
+
+**`quotes` is where diesel fits poorly, and the agents saw it.** All three diesel programs say in
+their opening comment that diesel can't ask several effects at once, has no clock, and gives each
+effect its own timeout rather than a shared deadline. All three chose the same safe workaround:
+ask in turn, 20 minutes each, so the whole round stays within the hour and no late quote counts.
+All three named the cost: a supplier replying after its 20 minutes but within the hour is missed.
+So supplier 2's 850, arriving at minute 50, was missed every time, and they bought at 900. The
+Python programs asked all three at once by polling and bought at 850. The grader passed both,
+since both bought once at a quoted price; the difference is the price.
+
+**`reminders` and `withdraw` fit well enough.** A `next_day` service served as the timer, and no
+diesel agent keyed the reminders so that the second would be taken for the first. For `withdraw`,
+the diesel programs checked whether the request still stood after the manager answered; one also
+required that check to be at most a minute old when refunding (`fresh withdrawn 1 minutes`).
+
+**The scenario fix:** the diesel world scripts answers by the order they are asked in, not by
+time. `withdraw-dasm-1` looked at `withdrawn` once, after the hour-long wait, and was given the
+first scripted answer, "not withdrawn", though on the real timeline the customer had withdrawn by
+then. Run with the answer the timeline gives, it refunds nothing, as it should. Counted as a pass;
+the limit of scripting by order is recorded.
+
+**Why the Python programs failed:** all three again under faults, the same two orderings as
+before: a "sending" mark and the time it was asked saved in separate writes, a crash between them
+leaving the time missing so every restart crashed (`withdraw` 1 and 3); and "reported" saved
+before telling the person (`reminders` 2).
+
+**What it shows:**
+- **diesel's one-effect-at-a-time model has a real cost:** fan-out under a shared deadline can
+  only be approximated, by splitting the deadline into fixed shares in advance, and here that
+  bought at a worse price every time. A language on diesel can't hide this; the VM would need to
+  wait for several effects at once, and a deadline that more than one wait shares.
+- **Agents recognise the limit and fail safe.** Told to say what they couldn't express, every
+  diesel agent did, accurately, and none broke the hour to get a better price.
+- **Recurring work and racing events were expressible** with a timer service and a check after
+  the wait.
+- **The Python failures keep their shape:** 15 of 15 traced failures across rounds 2 to 4 are a
+  write ordered wrongly around a crash.
+
 ## Next
 
-Compare against a durable workflow library instead of hand-written Python; try a task that fits
-diesel's model poorly; or build a front end, now that the assembly agents wrote shows what a
-language should hide.
+Decide whether diesel should wait for several effects at once, with a shared deadline: the one
+limit round 4 found that a language can't work around. Then a front end.
+
+

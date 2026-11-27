@@ -1,0 +1,69 @@
+; A refund the customer may withdraw.
+;
+; Customer 77 asked for a refund of 400 on order 8812. A manager must
+; approve it (we wait up to 3 days). If the customer has withdrawn the
+; request by the time we would refund, we don't refund.
+;
+; Notes on what can't be expressed exactly:
+; - The customer number (77) is not an argument of any service, so it
+;   appears only in this comment; the refund is identified by the order.
+; - "Before the refund is made" can only be checked up to the moment the
+;   refund is sent: we read `withdrawn` right before refunding and require
+;   that answer to be fresh (1 minute). A withdrawal landing in the
+;   instant between that read and the refund itself can't be prevented
+;   from here; the payment provider would have to refuse it.
+; - We check `withdrawn` only once, after the decision. An earlier check
+;   would also steer the refund, and since it would be days old by then,
+;   the freshness rule would refuse the refund every time.
+
+.effect ask_manager 1 change identity 0                     ; ask_manager(order): one request per order
+.effect decision 1 read timeout 3 days                      ; decision(order): true / false
+.effect withdrawn 1 read                                    ; withdrawn(order): true / false, now
+.effect refund 2 change identity 0 keys 24 hours fresh withdrawn 1 minutes ; refund(order, amount), once per order
+
+.function main 0 3
+    ; Put the approval request in the managers' queue.
+    LOADK   r0, 8812
+    EFFECT  r0, ask_manager
+    REFUSED r1, r0
+    JMPF    r1, asked
+    PRINT   r0                    ; the request couldn't be queued
+    RETNIL
+asked:
+    ; Wait for the manager, at most 3 days.
+    LOADK   r0, 8812
+    EFFECT  r0, decision
+    REFUSED r1, r0
+    JMPF    r1, decided
+    PRINT   r0                    ; timed out: no decision, no refund
+    RETNIL
+decided:
+    JMPF    r0, declined
+    ; Approved: does the request still stand right now?
+    LOADK   r0, 8812
+    EFFECT  r0, withdrawn
+    REFUSED r1, r0
+    JMPF    r1, checked
+    PRINT   r0                    ; couldn't tell: don't refund
+    RETNIL
+checked:
+    JMPF    r0, refund_it
+    LOADK   r0, "withdrawn by the customer: no refund"
+    PRINT   r0
+    RETNIL
+refund_it:
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    EFFECT  r0, refund
+    REFUSED r1, r0
+    JMPF    r1, refunded
+    PRINT   r0                    ; refused (e.g. stale: the withdrawal check was too old)
+    RETNIL
+refunded:
+    LOADK   r1, "refunded"
+    PRINT   r1
+    RETNIL
+declined:
+    LOADK   r0, "declined by the manager: no refund"
+    PRINT   r0
+    RETNIL
