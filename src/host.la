@@ -1,0 +1,227 @@
+/**
+ * What a host does with a run and its journal, as pure functions: start a
+ * program, and carry a saved run on with the answer to the effect it
+ * waits on, keeping the journal beside it.
+ *
+ * Every effect is recorded in the journal before the host shows it, so
+ * its key is fixed from then on; an answer is recorded before the run
+ * resumes with it. A host saves the journal first and the run second, so
+ * the journal is never behind the run, and `answer` catches up a run that
+ * is behind its journal. Takes no capabilities: a host reads and writes
+ * the bytes where it keeps its runs.
+ */
+
+import journal { Journal, Begin, Intent, EntryState, JournalError, JournalRestoreError };
+import runner { Outcome, Failure };
+import snapshot { RestoreError };
+import stops { Stop, RunError };
+import value { Value };
+import vm { Vm };
+
+/** An effect that waits to be performed, with the run and its journal saved. */
+public struct Waiting {
+    /** What to perform: the effect, its arguments and its key, as recorded. */
+    public intent: Intent,
+    /**
+     * Whether the effect is irreversible and was recorded before a crash
+     * without an answer: it may or may not have happened.
+     */
+    public in_doubt: bool,
+    /** The run, saved: keep it, then give it to `answer`. */
+    public run: u8[],
+    /** The journal, saved: keep it before the run. */
+    public journal: u8[],
+    /** The lines printed since the run started or was restored. */
+    public printed: string[],
+} with Eq
+
+/** Why a host refused to go on; nothing changed, and there is nothing to save. */
+public enum Refusal {
+    /** Effect `seq` has its answer already; effect `next` waits. */
+    AlreadyAnswered(i64, i64),
+    /** Effect `seq` doesn't wait; effect `next` does. */
+    NotWaiting(i64, i64),
+    /** The saved run can't be restored. */
+    Restoring(RestoreError),
+    /** The saved journal can't be restored. */
+    JournalRestoring(JournalRestoreError),
+    /** The run and its journal disagree. */
+    Journal(JournalError),
+    /** The program didn't assemble or load. */
+    Failed(Failure),
+} with Eq
+
+impl Display for Refusal {
+    fun show(self): string = match self {
+        .AlreadyAnswered(seq, next) => "effect {seq} was answered already; effect {next} waits",
+        .NotWaiting(seq, next) => "effect {seq} doesn't wait; effect {next} does",
+        .Restoring(e) => "{e}",
+        .JournalRestoring(e) => "{e}",
+        .Journal(e) => "{e}",
+        .Failed(f) => "{f}",
+    };
+}
+
+/** Where a run has got to. */
+public enum Step {
+    /** An effect waits to be performed. */
+    Waiting(Waiting),
+    /** The run returned or failed; nothing is saved. */
+    Ended(Outcome),
+    /** The host refused to go on. */
+    Refused(Refusal),
+} with Eq
+
+/**
+ * Assembles, loads and runs a program under the run name `run`, which
+ * names its journal's keys, until it ends or an effect waits.
+ */
+public fun start(text: string, run: string): Step {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Step.Refused(Refusal.Failed(f));
+        }
+    };
+    let mut machine = Vm.new(loaded);
+    let stop = machine.run();
+    go(machine, Journal.new(run), 0, stop)
+}
+
+/**
+ * Restores a run and its journal, catches the run up on answers the
+ * journal holds, records `given` as the answer to effect `seq`, which must
+ * be the one waiting, and runs on until another effect waits or the run
+ * ends.
+ */
+public fun answer(
+    text: string,
+    saved_run: u8[],
+    saved_journal: u8[],
+    seq: i64,
+    given: Value,
+): Step {
+    let loaded = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(f) => {
+            return Step.Refused(Refusal.Failed(f));
+        }
+    };
+    let mut machine = match snapshot.restore(loaded, saved_run) {
+        .Ok(m) => m,
+        .Err(e) => {
+            return Step.Refused(Refusal.Restoring(e));
+        }
+    };
+    let mut log = match journal.restore(saved_journal) {
+        .Ok(j) => j,
+        .Err(e) => {
+            return Step.Refused(Refusal.JournalRestoring(e));
+        }
+    };
+    let already = machine.output().len;
+    let mut stop: Result<Stop, RunError> = match machine.request() {
+        .Some(r) => Ok(Stop.Yield(r)),
+        .None => machine.run(),
+    };
+    loop {
+        let r = match stop {
+            .Ok(.Yield(r)) => r,
+            // Catching up ended the run: there is nothing left to answer.
+            _ => {
+                return go(machine, log, already, stop);
+            }
+        };
+        match log.begin(r) {
+            .Err(e) => {
+                return Step.Refused(Refusal.Journal(e));
+            }
+            // The journal is ahead of the run: catch up without asking anyone.
+            .Ok(.Answered(v)) => {
+                stop = machine.resume(v);
+            }
+            .Ok(_) => {
+                if r.seq != seq {
+                    let answered = seq >= 0 && seq < log.entries.len && log.entries[seq].state != EntryState.Pending;
+                    return Step.Refused(
+                        if answered {
+                            Refusal.AlreadyAnswered(seq, r.seq)
+                        } else {
+                            Refusal.NotWaiting(seq, r.seq)
+                        },
+                    );
+                }
+                match log.finish(seq, given) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        return Step.Refused(Refusal.Journal(e));
+                    }
+                }
+                let next = machine.resume(given);
+                return go(machine, log, already, next);
+            }
+        }
+    }
+}
+
+/**
+ * Runs on from where `stop` left the run, answering from the journal what
+ * it can, until an effect waits or the run ends.
+ */
+fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>): Step {
+    let mut m = machine;
+    let mut j = log;
+    let mut s = stop;
+    loop {
+        match s {
+            .Ok(.Done(v)) => {
+                return Step.Ended(Outcome { output: since(m, already), result: Ok(v) });
+            }
+            .Err(e) => {
+                return Step.Ended(Outcome {
+                    output: since(m, already),
+                    result: Err(Failure.Running(e)),
+                });
+            }
+            .Ok(.Yield(r)) => match j.begin(r) {
+                .Err(e) => {
+                    return Step.Refused(Refusal.Journal(e));
+                }
+                .Ok(.Answered(v)) => {
+                    s = m.resume(v);
+                }
+                .Ok(.Perform(i)) => {
+                    return waiting(m, j, already, i, false);
+                }
+                .Ok(.InDoubt(e)) => {
+                    return waiting(m, j, already, journal.intent(r.seq, e), true);
+                }
+            },
+        }
+    }
+}
+
+/** A waiting effect, with the run and journal saved. */
+fun waiting(m: Vm, j: Journal, already: i64, i: Intent, in_doubt: bool): Step = match snapshot.save(
+    m,
+) {
+    .Ok(run) => Step.Waiting(Waiting {
+        intent: i,
+        in_doubt: in_doubt,
+        run: run,
+        journal: j.save(),
+        printed: since(m, already),
+    }),
+    // A run waiting for an effect always saves.
+    .Err(_) => panic("a waiting run couldn't be saved"),
+};
+
+/** The lines a run printed after its first `already`. */
+fun since(m: Vm, already: i64): string[] {
+    let all = m.output();
+    let mut out: string[] = [];
+    for i in already..all.len {
+        out.push(all[i]);
+    }
+    out
+}

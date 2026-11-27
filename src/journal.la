@@ -69,6 +69,8 @@ public enum JournalError {
     Diverged(i64),
     /** `finish` named an effect that isn't waiting for its answer. */
     NotPending(i64),
+    /** The run is past effect `seq`, whose answer the journal never recorded. */
+    Unanswered(i64),
 } with Eq
 
 impl Display for JournalError {
@@ -76,6 +78,7 @@ impl Display for JournalError {
         .Gap(seq, len) => "the run asks effect {seq}, but the journal holds only {len}",
         .Diverged(seq) => "effect {seq} isn't the one the journal recorded there",
         .NotPending(seq) => "effect {seq} isn't waiting for an answer",
+        .Unanswered(seq) => "the run is past effect {seq}, whose answer the journal never recorded",
     };
 }
 
@@ -96,7 +99,9 @@ impl Journal {
      * if it is new.
      *
      * Errors: `Gap` when the run is further on than the journal;
-     * `Diverged` when the request isn't the effect recorded at its place.
+     * `Unanswered` when it is past an effect the journal never saw
+     * answered; `Diverged` when the request isn't the effect recorded at
+     * its place.
      */
     public fun begin(mut self, r: Request): Result<Begin, JournalError> {
         let len = self.entries.len;
@@ -117,6 +122,14 @@ impl Journal {
                     Begin.Perform(intent(r.seq, e))
                 },
             });
+        }
+        // A run only gets past an effect by being given its answer, which the
+        // host records first: an earlier effect without one means this journal
+        // isn't this run's.
+        for i in 0..len {
+            if self.entries[i].state == EntryState.Pending {
+                return Err(JournalError.Unanswered(i));
+            }
         }
         let key = self.key_for(r);
         // An effect with an identity happens once per identity: one done earlier answers this one.

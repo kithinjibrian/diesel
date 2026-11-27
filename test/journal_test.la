@@ -46,6 +46,7 @@ fun keys_come_from_identity_or_from_the_run_and_place() {
     let mut j = Journal.new("refund-8812");
     let first = performed(j.begin(email(0)));
     assert_eq(first.key, "refund-8812#0");
+    j.finish(first.seq, Value.Bool(true)).unwrap();
     let second = performed(j.begin(refund(1)));
     assert_eq(second.key, "refund/8812");
     assert_eq(second.args, [int(8812), int(400)]);
@@ -157,4 +158,15 @@ fun bytes_that_arent_a_journal_are_refused() {
     let mut state = b;
     state[b.len - 1] = 7;
     assert_eq(journal.restore(state), Err(JournalRestoreError.BadTag("an entry's state", 7)));
+}
+
+@test
+fun a_run_past_an_unanswered_effect_is_refused() {
+    let mut j = Journal.new("r");
+    let _ = j.begin(refund(0));
+    assert_eq(j.begin(email(1)), Err(JournalError.Unanswered(0)));
+    assert_eq(
+        "{JournalError.Unanswered(0)}",
+        "the run is past effect 0, whose answer the journal never recorded",
+    );
 }

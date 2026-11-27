@@ -11,6 +11,8 @@
  *   formats of `bytes` and the program's `fingerprint`;
  * - `journal` records a run's effects before and after they are performed,
  *   and says what a host may do after a crash;
+ * - `host` keeps a run and its journal together for a host: starting a
+ *   program, and carrying a saved run on with an answer;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
  *   `asm_reader` and `asm_operands`, with the errors of `asm_error`;
  * - `disassembler` prints a program back as assembly text;

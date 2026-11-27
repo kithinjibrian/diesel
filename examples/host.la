@@ -1,36 +1,39 @@
 /**
- * An example host: runs a diesel program one effect at a time, saving the
- * run to a file between effects, so no process is alive while it waits.
+ * An example host: runs a diesel program one effect at a time, keeping
+ * the run and a journal of its effects in files between effects, so no
+ * process is alive while it waits, and no effect is repeated.
  *
  *     lughac run examples/host.la -- start PROGRAM RUN
- *     lughac run examples/host.la -- answer PROGRAM RUN VALUE
+ *     lughac run examples/host.la -- answer PROGRAM RUN SEQ VALUE
  *
- * `start` runs the program until it asks for an effect, saves the run to
- * RUN and exits. `answer` restores the run, gives the effect VALUE (true,
- * false, nil or an integer) and carries on the same way; when the run
- * ends, RUN is removed.
+ * `start` runs the program until an effect waits, records it in the
+ * journal and saves `RUN.journal`, then `RUN.run`, and exits. `answer`
+ * gives effect SEQ the value VALUE (true, false, nil or an integer) and
+ * carries on the same way; answering an effect twice is refused. When the
+ * run ends, both files are removed.
  *
- * This host performs nothing itself and remembers nothing: it answers
- * what it's told. Exits 0 when the run waits or returned; 1 when a stage
- * refused it; 2 for wrong arguments, an answer that isn't a value, or a
- * file that can't be read or written.
+ * The host performs nothing itself: a person answers each effect. Exits 0
+ * when an effect waits or the run returned; 1 when a stage refused the
+ * run or an answer; 2 for wrong arguments, an answer that isn't a value,
+ * or a file that can't be read or written.
  */
 
-import diesel.runner { Step, Outcome };
+import diesel.host { Step, Waiting };
+import diesel.runner { Outcome };
 import diesel.value { Value };
-import diesel.stops { Request };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | host.la answer PROGRAM RUN VALUE";
+const USAGE: string = "usage: host.la start PROGRAM RUN | host.la answer PROGRAM RUN SEQ VALUE";
 
 fun main(args: string[], console: Console, fs: Fs): i32 {
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
-    let answering = args.len == 5 && args[1] == "answer";
+    let answering = args.len == 6 && args[1] == "answer";
     if !starting && !answering {
         console.eprintln(USAGE);
         return 2;
     }
     let (program, run) = (args[2], args[3]);
+    let (run_file, journal_file) = ("{run}.run", "{run}.journal");
     let dir = fs.cwd();
     let text = match dir.read_file(program) {
         .Ok(t) => t,
@@ -40,50 +43,66 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
         }
     };
     let step = if starting {
-        runner.start_text(text)
+        host.start(text, run)
     } else {
-        let answer = match value_of(args[4]) {
-            .Some(v) => v,
-            .None => {
-                console.eprintln("{args[4]} is not a value: use true, false, nil or an integer");
+        let (seq, given) = match (parse_i64(args[4]), value_of(args[5])) {
+            (.Some(s), .Some(v)) => (s, v),
+            _ => {
+                console.eprintln(
+                    "answer needs an effect's number and a value: true, false, nil or an integer",
+                );
                 return 2;
             }
         };
-        let saved = match dir.read_bytes(run) {
+        let saved_run = match dir.read_bytes(run_file) {
             .Ok(b) => b,
             .Err(e) => {
-                console.eprintln("{run}: {e}");
+                console.eprintln("{run_file}: {e}");
                 return 2;
             }
         };
-        runner.answer_text(text, saved, answer)
+        let saved_journal = match dir.read_bytes(journal_file) {
+            .Ok(b) => b,
+            .Err(e) => {
+                console.eprintln("{journal_file}: {e}");
+                return 2;
+            }
+        };
+        host.answer(text, saved_run, saved_journal, seq, given)
     };
     match step {
         .Waiting(w) => {
             for line of w.printed {
                 console.println(line);
             }
-            match dir.write_bytes(run, w.saved) {
-                .Ok(_) => {}
-                .Err(e) => {
-                    console.eprintln("{run}: {e}");
-                    return 2;
+            // The journal first: it must never be behind the run.
+            for (file, bytes) of [(journal_file, w.journal), (run_file, w.run)] {
+                match dir.write_bytes(file, bytes) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        console.eprintln("{file}: {e}");
+                        return 2;
+                    }
                 }
             }
-            console.println("waiting for {asked(w.request)}; saved to {run}");
+            console.println("{waits(w)}; saved to {run_file} and {journal_file}");
             0
         }
-        .Ended(outcome) => ended(console, dir, program, run, answering, outcome),
+        .Ended(outcome) => ended(console, dir, program, run_file, journal_file, outcome),
+        .Refused(r) => {
+            console.eprintln("{run}: {r}");
+            1
+        }
     }
 }
 
-/** Prints how a run ended, and removes its file if it was answered from one. */
+/** Prints how a run ended, and removes its files. */
 fun ended(
     console: Console,
     dir: Dir,
     program: string,
-    run: string,
-    answering: bool,
+    run_file: string,
+    journal_file: string,
     outcome: Outcome,
 ): i32 {
     for line of outcome.output {
@@ -91,30 +110,25 @@ fun ended(
     }
     match outcome.result {
         .Ok(_) => {
-            if answering {
-                match dir.remove_file(run) {
-                    .Ok(_) => console.println("finished; {run} removed"),
-                    .Err(e) => console.eprintln("finished, but {run} couldn't be removed: {e}"),
-                }
-            } else {
-                console.println("finished");
-            }
+            let _ = dir.remove_file(run_file);
+            let _ = dir.remove_file(journal_file);
+            console.println("finished; {run_file} and {journal_file} removed");
             0
         }
         .Err(failure) => {
-            // A refused run file is named; anything else is about the program.
-            let shown = match failure {
-                .Restoring(_) => run,
-                _ => program,
-            };
-            console.eprintln("{shown}: {failure}");
+            console.eprintln("{program}: {failure}");
             1
         }
     }
 }
 
-/** Returns a request as `name(arg, arg)`. */
-fun asked(r: Request): string = "{r.name}(" + r.args.map(fun(v) = "{v}").join(", ") + ")";
+/** Returns what waits, as `effect 0 waits: name(arg, arg), key K`, noting a doubt. */
+fun waits(w: Waiting): string {
+    let i = w.intent;
+    let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
+    let doubt = if w.in_doubt { " (in doubt: it may have happened before a crash)" } else { "" };
+    "effect {i.seq} waits: {call}, key {i.key}{doubt}"
+}
 
 /** Returns the value an answer on the command line names, if it names one. */
 fun value_of(word: string): Option<Value> = match word {

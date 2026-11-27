@@ -2,6 +2,19 @@
 
 What each finished piece of work changed, newest first.
 
+## The example host keeps a journal, and an answer names its effect
+
+- `lughac run examples/host.la -- start PROGRAM RUN` and `answer PROGRAM RUN SEQ VALUE` keep
+  `RUN.run` and `RUN.journal`, writing the journal first. Each waiting effect is shown with its
+  number and key; an answer names the effect it answers, so answering one twice is refused
+  instead of answering the next.
+- A host killed between writing the journal and the run catches up on the next answer: effects the
+  journal already answered are answered from it, not asked again. An irreversible effect recorded
+  but never answered is shown in doubt.
+- `host.start` and `host.answer` do the work without files; `runner` keeps only `run_text`.
+- The journal refuses a run that is past an effect it never saw answered (`Unanswered`), which
+  catches a journal paired with the wrong run file.
+
 ## A journal records every effect, and says what a host may do after a crash
 
 - `journal.Journal` records each effect a run asks for before it is sent and again when it is

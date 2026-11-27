@@ -1,110 +1,163 @@
-import diesel.runner { Step, Waiting, Outcome, Failure };
+import diesel.host { Step, Waiting, Refusal };
+import diesel.journal { JournalError };
+import diesel.runner { Outcome, Failure };
 import diesel.snapshot { RestoreError };
-import diesel.program { EffectKind };
 import diesel.value { Value };
-import diesel.stops { Request };
 
 // The refund example, line for line (tests can't read files), with the
-// amount to approve as a parameter so a test can make another program.
-fun refund_with(amount: string): string = [
-    ".effect approve 1 change",
-    ".effect refund 2 change identity 0",
-    "",
-    ".function main 0 3",
-    "    LOADK   r0, " + amount,
-    "    EFFECT  r0, approve",
-    "    JMPF    r0, declined",
-    "    LOADK   r1, 8812",
-    "    LOADK   r2, 400",
-    "    EFFECT  r1, refund",
-    "    PRINT   r1",
-    "    RETNIL",
-    "declined:",
-    "    PRINT   r0",
-    "    RETNIL",
-].join("\n");
+// amount to approve as a parameter so a test can make another program, and
+// an irreversible email when `emailing`.
+fun refund_with(amount: string, emailing: bool): string {
+    let mut lines = [
+        ".effect approve 1 change",
+        ".effect refund 2 change identity 0",
+        ".effect email 1 irreversible",
+        "",
+        ".function main 0 3",
+        "    LOADK   r0, " + amount,
+        "    EFFECT  r0, approve",
+        "    JMPF    r0, declined",
+        "    LOADK   r1, 8812",
+        "    LOADK   r2, 400",
+        "    EFFECT  r1, refund",
+        "    PRINT   r1",
+    ];
+    if emailing {
+        lines.push("    LOADK   r1, 8812");
+        lines.push("    EFFECT  r1, email");
+    }
+    for l of ["    RETNIL", "declined:", "    PRINT   r0", "    RETNIL"] {
+        lines.push(l);
+    }
+    lines.join("\n")
+}
 
-fun refund_dasm(): string = refund_with("400");
+fun refund_dasm(): string = refund_with("400", false);
 
-/** The step's wait; the test fails if the run ended. */
+/** The step's wait; the test fails on anything else. */
 fun waiting(s: Step): Waiting = match s {
     .Waiting(w) => w,
-    .Ended(o) => panic("the run ended, but it should be waiting: {o.result.debug()}"),
+    other => panic("expected a wait, got {other.debug()}"),
 };
 
-/** The step's outcome; the test fails if the run is waiting. */
+/** The step's outcome; the test fails on anything else. */
 fun ended(s: Step): Outcome = match s {
     .Ended(o) => o,
-    .Waiting(w) => panic("the run waits for {w.request.name}, but it should have ended"),
+    other => panic("expected the run to end, got {other.debug()}"),
 };
 
 fun int(n: i64): Value = Value.Int(n);
 
+fun yes(): Value = Value.Bool(true);
+
+/** Answers effect `seq` of a wait with `v`. */
+fun answered(text: string, w: Waiting, seq: i64, v: Value): Step = host.answer(
+    text,
+    w.run,
+    w.journal,
+    seq,
+    v,
+);
+
 @test
-fun the_refund_runs_one_effect_at_a_time_through_saved_bytes() {
-    let first = waiting(runner.start_text(refund_dasm()));
-    assert_eq(first.request, Request {
-        seq: 0,
-        effect: 0,
-        name: "approve",
-        kind: EffectKind.Change,
-        args: [int(400)],
-        identity: [],
-    });
-    let second = waiting(runner.answer_text(refund_dasm(), first.saved, Value.Bool(true)));
-    assert_eq(second.request.name, "refund");
-    assert_eq(second.request.args, [int(8812), int(400)]);
-    assert_eq(second.request.identity, [int(8812)]);
-    let last = ended(runner.answer_text(refund_dasm(), second.saved, Value.Bool(true)));
+fun the_refund_runs_one_recorded_effect_at_a_time() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    assert_eq(first.intent.seq, 0);
+    assert_eq(first.intent.effect, "approve");
+    assert_eq(first.intent.key, "refund#0");
+    assert(!first.in_doubt);
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    assert_eq(second.intent.effect, "refund");
+    assert_eq(second.intent.args, [int(8812), int(400)]);
+    assert_eq(second.intent.key, "refund/8812");
+    let last = ended(answered(refund_dasm(), second, 1, yes()));
     assert_eq(last, Outcome { output: ["true"], result: Ok(Value.Nil) });
 }
 
 @test
-fun a_declined_refund_ends_after_one_answer() {
-    let first = waiting(runner.start_text(refund_dasm()));
-    let last = ended(runner.answer_text(refund_dasm(), first.saved, Value.Bool(false)));
-    assert_eq(last.output, ["false"]);
+fun answering_an_effect_twice_is_refused() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    let again = answered(refund_dasm(), second, 0, yes());
+    assert_eq(again, Step.Refused(Refusal.AlreadyAnswered(0, 1)));
+    assert_eq("{Refusal.AlreadyAnswered(0, 1)}", "effect 0 was answered already; effect 1 waits");
 }
 
 @test
-fun lines_printed_before_a_wait_arent_printed_again() {
-    let text = [
-        ".effect ask 0 read",
-        ".function main 0 1",
-        "    LOADK r0, 1",
-        "    PRINT r0",
-        "    EFFECT r0, ask",
-        "    PRINT r0",
-        "    RETNIL",
-    ].join("\n");
-    let w = waiting(runner.start_text(text));
-    assert_eq(w.printed, ["1"]);
-    assert_eq(ended(runner.answer_text(text, w.saved, int(2))).output, ["2"]);
+fun answering_an_effect_that_doesnt_wait_is_refused() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    assert_eq(answered(refund_dasm(), second, 2, yes()), Step.Refused(Refusal.NotWaiting(2, 1)));
+    assert_eq("{Refusal.NotWaiting(2, 1)}", "effect 2 doesn't wait; effect 1 does");
 }
 
 @test
-fun a_run_answered_against_another_program_is_refused() {
-    let w = waiting(runner.start_text(refund_dasm()));
-    let other = refund_with("500");
-    let o = ended(runner.answer_text(other, w.saved, Value.Bool(true)));
-    assert_eq(o.result, Err(Failure.Restoring(RestoreError.OtherProgram)));
+fun a_run_behind_its_journal_catches_up_first() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let second = waiting(answered(refund_dasm(), first, 0, yes()));
+    // A crash after saving the journal, before saving the run: the run is the
+    // one from before the answer, the journal the one after it.
+    let behind = Waiting { run: first.run, ..second };
+    let last = ended(answered(refund_dasm(), behind, 1, yes()));
+    assert_eq(last.output, ["true"]);
 }
 
 @test
-fun bytes_changed_by_hand_are_refused() {
-    let w = waiting(runner.start_text(refund_dasm()));
-    let mut b = w.saved;
-    // The only frame's ip, after the magic, version, fingerprint, state, limit, effect count and frame count.
-    b[4 + 1 + 32 + 1 + 8 + 8 + 4 + 2] = 0;
-    let o = ended(runner.answer_text(refund_dasm(), b, Value.Bool(true)));
+fun an_irreversible_effect_recorded_without_an_answer_is_in_doubt() {
+    let text = refund_with("400", true);
+    let first = waiting(host.start(text, "refund"));
+    let second = waiting(answered(text, first, 0, yes()));
+    let third = waiting(answered(text, second, 1, yes()));
+    assert_eq(third.intent.effect, "email");
+    assert(!third.in_doubt);
+    // A crash after the email was recorded and saved but before it was answered:
+    // starting from those same files again, it is in doubt.
+    let saved = third;
+    let again = host.answer(text, saved.run, saved.journal, 9, yes());
+    assert_eq(again, Step.Refused(Refusal.NotWaiting(9, 2)));
+    let resolved = ended(answered(text, saved, 2, Value.Bool(false)));
+    assert_eq(resolved.result, Ok(Value.Nil));
+}
+
+@test
+fun a_saved_run_of_another_program_is_refused() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    let other = refund_with("500", false);
     assert_eq(
-        o.result,
-        Err(Failure.Restoring(RestoreError.Impossible("a waiting run isn't just after an EFFECT"))),
+        answered(other, first, 0, yes()),
+        Step.Refused(Refusal.Restoring(RestoreError.OtherProgram)),
     );
 }
 
 @test
+fun a_journal_of_another_run_is_refused() {
+    let mine = waiting(host.start(refund_dasm(), "refund"));
+    let mine_answered = waiting(answered(refund_dasm(), mine, 0, yes()));
+    // This run's file with a journal that has never seen its first effect.
+    let fresh = waiting(host.start(refund_dasm(), "other"));
+    let mixed = Waiting { journal: fresh.journal, ..mine_answered };
+    assert_eq(
+        answered(refund_dasm(), mixed, 1, yes()),
+        Step.Refused(Refusal.Journal(JournalError.Unanswered(0))),
+    );
+}
+
+@test
+fun a_declined_refund_ends_after_one_answer() {
+    let first = waiting(host.start(refund_dasm(), "refund"));
+    assert_eq(ended(answered(refund_dasm(), first, 0, Value.Bool(false))).output, ["false"]);
+}
+
+@test
 fun a_program_that_asks_nothing_ends_at_once() {
-    let o = ended(runner.start_text(".function main 0 1\n    LOADK r0, 3\n    RET r0"));
+    let o = ended(host.start(".function main 0 1\n    LOADK r0, 3\n    RET r0", "x"));
     assert_eq(o, Outcome { output: [], result: Ok(int(3)) });
+}
+
+@test
+fun a_program_that_doesnt_assemble_is_refused() {
+    match host.start("nonsense", "x") {
+        .Refused(.Failed(.Assembly(_))) => {}
+        other => panic("expected an assembly refusal, got {other.debug()}"),
+    }
 }

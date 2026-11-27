@@ -130,7 +130,10 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                     answer = v;
                 }
                 .InDoubt(e) => {
+                    // The host's account of what happened: here, that it didn't.
                     doubts.push(e.effect);
+                    log.finish(r.seq, answer).unwrap();
+                    disk.journal = log.save();
                 }
                 .Perform(i) => {
                     fell = here && point == Point.BeforeSending;

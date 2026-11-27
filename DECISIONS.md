@@ -655,3 +655,24 @@ one entry apart from its saved run, and a test crashes such a host at every poin
 
 **Rules out, for now:** retry limits, key lifetimes and mapping replies to done, not done or
 unknown; a doubt policy declared per effect; and checking requests against new code (replay).
+
+### 22. A host keeps the journal first, and an answer names the effect it answers
+
+**Decision:** A host records each effect in the run's journal before it shows or performs it, and
+saves the journal before the run, so the journal is never behind the run. Answering a saved run:
+1. while the journal holds the answer to the effect the run waits on, the run resumes with it;
+2. the effect then waiting must be the one the answer names by its place (`seq`), or the answer is
+   refused: `AlreadyAnswered` when that effect has its answer, `NotWaiting` otherwise;
+3. the answer is recorded, and the run resumes with it.
+
+The journal adds a rule to decision 21's: a new effect is refused as `Unanswered` while an earlier
+one has no answer, since a run only gets past an effect by being given its answer.
+
+**Why:** Without a named effect, a repeated answer meant for one effect silently answers the next
+one. Naming it turns a repeat into a refusal and makes the person, or later a service, say which
+request they answer. Writing the journal first means a crash between the two writes leaves the
+run behind its journal, which step 1 repairs, and never ahead of it, which nothing could. The new
+rule caught a journal from another run paired with a run file, which the earlier rules accepted.
+
+**Rules out, for now:** locks between two hosts answering at once, atomic file writes, and the
+journal naming the program or run it belongs to.
