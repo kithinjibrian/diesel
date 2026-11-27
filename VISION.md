@@ -1,14 +1,16 @@
 # Vision — diesel
 
-**An embeddable VM whose running state is a typed, inspectable value: a program resumes at the
-exact instruction it stopped at, its determinism is enforced by construction, and every effect
-goes through a journaled host.**
+**A VM for durable programs that agents write: every rule about effects is enforced by the machine,
+the journal is the truth, and a run's state is a typed value that can be read, checked and moved
+to new code.**
 
 Diesel engines are the ones known for running for ever. Diesel is for programs that have to keep
 running: workflows, agents, anything that spends its life waiting on people, time or the world.
 
-None of the ideas below is new on its own. What diesel aims at is their combination, in a small VM
-that a Lugha program embeds as a library.
+The problem itself is studied, independently of diesel, in DURABILITY.md: what a durable program
+is (guarantees G1–G8), 37 problems that break it (P1–P37), and fixes from the language down to the
+host. THOUGHT_EXPERIMENTS.md records how that study was tested. This document says what diesel
+takes from it.
 
 ---
 
@@ -16,86 +18,76 @@ that a Lugha program embeds as a library.
 
 1. **Long-running programs should be written as plain code,** with local variables and loops that
    survive a restart, not a schema of state saved between steps.
-2. **Determinism should be enforced, not remembered.** A program shouldn't be able to read the
-   clock or roll a die except through the host. A rule the machine enforces can't be broken by
-   accident; a rule kept by discipline is broken on the day someone forgets.
-3. **Every effect goes through the host,** where it can be counted, recorded, retried safely and
-   audited. There is no side door.
-4. **A program's state is data.** It can be read, diffed, validated, migrated and moved, not just
-   restored as an opaque image.
-5. **Waiting costs storage, not threads.**
-6. **Honesty about limits.** Where exactly-once can't be had, say so, and make the program choose.
+2. **Rules that live only in documentation are not enough.** Agents learn the documented rules of
+   durable engines: three coding agents asked to build a refund agent kept every one. They break
+   the rules nobody documents (what a key covers, what counts as the same effect, what a reply
+   means, what an operator's fix re-runs), and all three programs could refund twice. Those rules
+   must be enforced by the machine.
+3. **What was sent is a fact, like what came back.** Keys, requests, the order of messages, the
+   decision to compensate and every repair are recorded once and never recomputed.
+4. **The journal is the truth.** Snapshots make recovery fast and replay checks change; both
+   answer to the journal.
+5. **A run's state is data.** It can be read, diffed, validated and migrated, not just restored as
+   an opaque image, and its values say what they mean.
+6. **Honesty about limits.** Where exactly-once can't be had, say so, make the program declare
+   what happens instead, and tell someone.
 
 ---
 
 ## The problem
 
-A support agent handles refund requests:
+The refund agent from DURABILITY.md: read the order, ask a model whether the request qualifies,
+refund up to $50 directly or wait up to three days for a manager, refund, mark the order, email
+the customer.
 
-1. An email arrives: "Please refund order #8812."
-2. The agent looks the order up and asks a model whether the request is legitimate.
-3. A refund over $100 needs a manager's approval, which can take days.
-4. The agent refunds through the payment API.
-5. It emails the customer.
+Today's engines handle the mechanics well. What goes wrong is at the edges, and it goes wrong
+quietly. From the three agent-written versions (THOUGHT_EXPERIMENTS.md, method 4):
 
-| # | Requirement | Why it's hard |
-| --- | --- | --- |
-| R1 | Survive restarts and deploys during the wait | the program "runs" for days, but no process can |
-| R2 | Never refund twice, never skip a refund | a crash can come between "the money moved" and "we wrote that down" |
-| R3 | The model's answer can't change on recovery | asked again, a model may answer differently |
-| R4 | Explain any decision later | needs the exact inputs and outputs of every step |
+- each scoped its idempotency keys wrongly, one too broad and two too narrow, so a reset, a restart
+  or a second request refunds twice, or reports a refund that never happened;
+- two read Stripe's replay of a cached 500 as "no money moved";
+- one gave up on a two-minute outage after the money moved, silently;
+- two used facts read before the three-day wait, so a refund made by hand meanwhile was refunded
+  again.
 
-The example has an easy effect and hard ones. The payment API takes idempotency keys, so a refund
-can be retried safely. The model call and the email don't, and most of what an agent does is calls
-of that kind. Any honest design has to say what happens to those.
+None of these breaks a rule any engine states. Real incidents show the same shapes: Square's new
+key per retry, agent frameworks that re-run completed commands on resume, Knight Capital's version
+skew (method 2).
 
 ## How it's solved today
 
 The field is mature. These are the main approaches, at their best.
 
 **Code and a database.** A status column, handlers, webhooks and scheduled retries, often with an
-outbox table. It works, but the logic of five steps is spread over many places, and every effect's
-"mark started, call, mark done" is written by hand.
+outbox table. It works, but the logic is spread over many places, and every effect's "mark
+started, call, mark done" is written by hand.
 
 **Durable execution engines that recover by replay.** Temporal, Restate, DBOS, Azure Durable
-Functions and Cloudflare Workflows record each step's result in a journal. On recovery they run the
-workflow code again, and completed steps return their recorded results instead of running twice:
-replay costs CPU, not duplicate effects ([Restate](https://docs.restate.dev/concepts/durable_execution),
-[DBOS](https://docs.dbos.dev/explanations/how-workflows-work)). Versioning has matured too: a
-Temporal workflow can be pinned to the worker version it started on
-([Temporal Worker Versioning](https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning/)),
-and Azure ties each instance to its creation version
-([Azure](https://learn.microsoft.com/azure/azure-functions/durable/durable-functions-orchestration-versioning)).
-DBOS is a library in your process with Postgres as its only dependency
-([DBOS](https://github.com/dbos-inc/dbos-transact)).
+Functions and Cloudflare Workflows record each step's result in a journal and re-run the workflow
+code on recovery, returning recorded results ([Restate](https://docs.restate.dev/concepts/durable_execution),
+[DBOS](https://docs.dbos.dev/explanations/how-workflows-work)). Versioning has matured: Temporal
+can pin a workflow to its worker version
+([Temporal](https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning/)),
+and DBOS is a library in your process ([DBOS](https://github.com/dbos-inc/dbos-transact)). Their
+rules (determinism between steps, I/O only in steps) are documented, and agents follow them; their
+semantic rules about effects are left to the programmer.
 
-What replay still asks of the programmer: the code between steps runs again on every recovery, so
-it must be deterministic by discipline. Given the same step results, it must make the same calls in
-the same order ([DBOS FAQ](https://docs.dbos.dev/faq)); time and randomness come from the engine
-(`workflow.now()`, `workflow.random()` in
-[Temporal](https://docs.temporal.io/develop/python/workflows/basics)). Breaking that rule is
-possible, and it's discovered at recovery time. Cloudflare Workflows keep no state outside their
-steps ([Cloudflare](https://developers.cloudflare.com/workflows/build/rules-of-workflows)).
+**Snapshotting a whole process or VM.** Trigger.dev checkpoints running tasks with CRIU and
+Firecracker ([Trigger.dev](https://trigger.dev/docs/how-it-works)); Golem runs WebAssembly
+components with an operation log and periodic snapshots
+([Golem](https://learn.golem.cloud/develop/snapshotting)). These snapshots are images: restorable,
+not readable.
 
-**Snapshotting a whole process or VM.** Trigger.dev checkpoints a running task during waits, with
-CRIU and now Firecracker, so recovery resumes instead of replaying
-([Trigger.dev](https://trigger.dev/docs/how-it-works),
-[the "replay vs. snapshot" argument](https://www.zenml.io/llmops-database/durable-agent-execution-through-snapshot-and-restore-infrastructure)).
-Golem runs WebAssembly components with an operation log, and periodic snapshots so recovery only
-replays what came after the last one, including snapshot-based updates
-([Golem](https://learn.golem.cloud/develop/snapshotting)). These snapshots are images: process
-memory, or WebAssembly linear memory, restorable but not readable.
-
-**Agent frameworks.** LangGraph checkpoints a graph's state after each node and re-runs the whole
-node on resume ([LangGraph](https://docs.langchain.com/oss/python/langgraph/durable-execution)).
-The OpenAI Agents SDK serialises a run's state so it can wait for a human approval with no server
-running ([OpenAI](https://openai.github.io/openai-agents-js/guides/human-in-the-loop)).
+**Agent frameworks.** LangGraph checkpoints after each node and re-runs the node on resume
+([LangGraph](https://docs.langchain.com/oss/python/langgraph/durable-execution)); the OpenAI
+Agents SDK serialises a run so it can wait for a human
+([OpenAI](https://openai.github.io/openai-agents-js/guides/human-in-the-loop)). Both have had
+resume bugs that repeated effects.
 
 **Serialisable interpreters, long before any of these.** Stackless Python pickles running
-tasklets ([Stackless](https://stackless.readthedocs.io/en/3.7-slp/library/stackless/pickling.html));
-Eris persists running Lua coroutines and restores them, even in another VM
-([Eris](https://www.github.com/fnuecke/eris)); Smalltalk images are whole running worlds saved to
-disk.
+tasklets ([Stackless](https://stackless.readthedocs.io/en/3.7-slp/library/stackless/pickling.html)),
+Eris persists running Lua coroutines ([Eris](https://www.github.com/fnuecke/eris)), and Smalltalk
+images are whole running worlds.
 
 ## What diesel adds
 
@@ -103,104 +95,99 @@ Not a new mechanism. Four properties together, which no single system above has 
 
 | Property | What it means | Who has it |
 | --- | --- | --- |
-| **Resume at the instruction** | locals, loops and the call stack survive; no schema, no re-run of code between steps | snapshot systems (Trigger.dev, Golem with snapshots); not replay engines or LangGraph |
-| **Determinism by construction** | the VM has no clock, no randomness, no I/O: the only way to them is through the host, so the replay rules can't be broken | WebAssembly sandboxes (Golem); not replay engines in general-purpose languages |
-| **Typed, inspectable snapshots** | a snapshot is registers, frames and values: it can be read, diffed, validated against the program, and migrated field by field | serialisable interpreters (Stackless, Eris); not process or WebAssembly images |
-| **An embeddable library** | `import diesel` in a Lugha program, with a journaled host boundary built in | DBOS (as a library); not Trigger.dev or Golem, which are platforms |
+| **Enforced determinism** | the VM has no clock, randomness or I/O; the only way out is a declared effect, and the loader refuses anything else, whoever produced the bytecode | WebAssembly sandboxes (Golem); not replay engines in general-purpose languages |
+| **Effects as checked declarations** | every effect declares its kind, its identity, how its replies map to done / not done / unknown, its undo, its input freshness and the authority it needs; the loader checks the declarations and the runtime enforces them | partly ExoFlow (kinds) and Golem (retry policy); nobody checks identity, replies or authority |
+| **Typed, inspectable snapshots as caches of the journal** | a snapshot is frames and typed values: fast to resume, readable, validated on load, and rebuilt from the journal if torn | serialisable interpreters (Stackless, Eris); not process or WebAssembly images |
+| **Replay as the deploy check** | every deploy replays each paused run's journal against the new code, comparing each recomputed request with the stored one; runs that replay cleanly move, runs that don't are named | history compliance in workflow research; replay engines do it only at recovery, by surprise |
 
-The closest system is Golem. The difference is the third row: Golem's state is WebAssembly memory,
-which diesel's isn't.
+And it's **an embeddable library**: `import diesel` in a Lugha program.
+
+The closest system is still Golem. The differences are the second and fourth rows, and that
+Golem's state is WebAssembly memory.
 
 ## How it would work
 
-The refund agent, as plain code in a future diesel language:
+The refund agent, as plain code in some language that targets diesel:
 
 ```
 fun handle_refund(mail: Email, shop: Shop, model: Model, manager: Human, pay: Payments) {
     let order = shop.lookup(mail.order_id);
-    let verdict = model.ask("Is this refund request legitimate? {mail.body} {order}");
+    let verdict = model.ask("Does this refund request qualify? {mail.body} {order}");
     if !verdict.yes { return mail.reply("We can't refund this order."); }
-    if order.amount > 100 {
-        if !manager.approve("Refund {order.amount} for #{order.id}?") {
-            return mail.reply("Your refund was declined.");
+    if order.amount > 50.usd {
+        if !manager.approve("Refund {order.amount} for #{order.id}?") within 3.days {
+            return mail.reply("Your refund wasn't approved.");
         }
     }
     pay.refund(order.id, order.amount);
+    shop.mark_refunded(order.id);
     mail.reply("Refunded {order.amount}.");
 }
 ```
 
-1. **Effects through the host, numbered.** `shop`, `model`, `manager`, `pay` and `mail` are
-   capabilities the host hands in. Each effect in a run gets a number: lookup #1, model #2,
-   approval #3, refund #4, reply #5.
-2. **A journal.** For each effect the host records *started* (with a key such as `run-77/#4`),
-   performs it, and records *done* with the result. Where the remote side takes idempotency keys,
-   the host passes that key.
-3. **Snapshots.** At suspensions, and after effects, the host saves the VM: its registers, frames
-   and position.
-4. **Suspension.** `manager.approve` answers "pending"; the VM suspends and its snapshot is stored.
-   When the manager answers, the snapshot is loaded, the answer goes into the register waiting for
-   it, and the program carries on from that instruction.
-5. **Divergence check.** After a crash, the VM re-runs from its last snapshot to the next effect,
-   which is pure, deterministic VM code. The host compares that effect's arguments with the
-   journal, and stops the run if they differ.
+1. **Effects are declared and checked.** `pay.refund` is an idempotent write that *changes* a
+   value, keyed, with no undo; `mail.reply` is irreversible, with a declared policy for doubt;
+   `pay.refund`'s replies map Stripe's cached 500 to *unknown*, never to *not done*. The loader
+   refuses a program whose effects aren't declared.
+2. **Each effect runs in four journaled steps:** record the intent (key and full request), send,
+   receive, record the result. Keys come from the run's identity ("refund for order 8812") and the
+   effect's sequence number in the journal, or from the effect's own declared identity. Retries
+   resend the stored request word for word, within the key's lifetime.
+3. **Snapshots** are saved at effects and waits, as caches of the journal.
+4. **Suspension.** `manager.approve` waits in the run's inbox, which exists from the run's start;
+   the journal decides whether the approval or the timeout came first.
+5. **Freshness is checked by the runtime** when the refund's intent is recorded, with the real
+   time: a ten-day-old approval sends the run back to the manager.
+6. **Deploys replay.** A new version replays each paused run's journal; a run whose past no longer
+   fits the new code (it already refunded $400 where the fix computes $40) is named, not resumed.
 
 | A crash comes… | On restart |
 | --- | --- |
-| during the wait | the snapshot taken at suspension is loaded; the wait goes on |
-| after the model answered, before the snapshot | the journal says *done*: the recorded answer is returned, the model isn't asked again |
-| after the money moved, before *done* was recorded | the journal says *started*: the refund is retried with the same key, and the payment API moves nothing |
-| during `mail.reply` | email takes no key, so the outcome is unknown; see below |
+| during the wait | the last snapshot is loaded; the wait goes on |
+| after the model answered, before the result was recorded | the model is asked again: its first answer was never acted on |
+| after the refund was sent, before its result was recorded | the stored request is resent with the stored key; the payment API moves nothing |
+| after the email intent was recorded | the email is in doubt: not resent, its declared policy applies, someone is told |
 
-Exactly-once is no stronger here than anywhere: it comes from the remote side's idempotency keys,
-as it does for every engine above. Diesel's part is generating and journaling the key for every
-effect, so no effect is forgotten.
+Exactly-once comes from the other side's idempotency keys here as everywhere. Diesel's part is
+making the keys, requests and replies impossible to get wrong.
 
-**Effects with no key** (the model, email, most internal APIs) are declared, each, as *retry*
-(at-least-once: the model may be asked twice, an email may go twice) or *don't retry*
-(at-most-once: when the outcome is unknown, the run suspends and asks a person). Golem offers the
-same choice ([Golem](https://learn.golem.cloud/develop/durability)). For an agent this matters: if
-most effects are of this kind, *don't retry* means people get asked often after a crash. The
-default has to be chosen per effect, with care.
+## What the VM owns
 
-**Replay and "what if".** The journal and snapshots are the run's history. A snapshot from before
-the model answered can be given a different answer and run forward with every effect faked, to see
-what would have happened. Golem can revert to a checkpoint
-([Golem](https://docs.rs/golem-rust/2.0.0/src/golem_rust/checkpoint.rs.html)); diesel's addition is
-that the state at any point can be read, not just restored.
+A first cut, to be decided properly next. The study's layers map onto diesel like this:
+
+| Layer (DURABILITY.md §4) | Who provides it |
+| --- | --- |
+| L1 language, L2 type system | the languages that target diesel |
+| L3 program format and loader | diesel: effect declarations, contracts, durable positions, all checked on load |
+| L4 execution engine | diesel: snapshots, effect calls, suspension, determinism |
+| L5 runtime | diesel's host library: journal, keys, retries, inbox, leases, freshness |
+| L6 host boundary | the services diesel programs call |
+| L7 operations | tools built on diesel: inspection, rehearsal, migration, reconciliation |
+
+The rule that decides it: **a guarantee that matters must hold at the lowest layer that can
+enforce it**, because the VM can't trust any front end, including an agent emitting bytecode
+directly.
 
 ## Open problems
 
-These must be solved before the claims above hold in production.
+The general ones are in DURABILITY.md §8–9. Those that weigh most on diesel:
 
-- **Who runs what.** A library and a database aren't enough on their own: something must wake
-  sleeping runs, and two hosts must never resume the same snapshot. That needs leases on runs and
-  fencing tokens on journal writes. It's a coordinator, even if it's a small one inside each host
-  using the database.
-- **Snapshot cost.** An agent carries its conversation: say 100 KB by the end of a run with 50
-  effects. Saving the whole state after every effect writes about 2.5 MB if the context grows
-  steadily, and the cost grows with the square of the number of effects. Snapshots must be deltas,
-  or share unchanged parts, or snapshot only at suspensions with effects journaled in between.
-- **Keys expire.** Stripe keeps idempotency keys for at least 24 hours
-  ([Stripe](https://docs.stripe.com/api/idempotent_requests)). A host down for longer than a key
-  lives can repeat an effect. Retries must respect each effect's key lifetime, and fall back to
-  asking a person beyond it.
-- **Pinned runs and buggy code.** A run asleep on buggy bytecode can't take a fix by pinning alone.
-  Typed snapshots make migration possible, from an old program's frames and registers to a new
-  one's, but it has to be designed. The host's effects must also stay compatible with every
-  snapshot still asleep.
-- **Snapshots are trusted state.** A tampered snapshot is arbitrary registers and an arbitrary
-  instruction position. Loading one must be checked as strictly as loading a program. Snapshots
-  hold personal data and tokens, so they need encryption and rules for how long they're kept.
-- **Determinism with richer values.** Today's values are ints, bools and nil. Maps must iterate in
-  a defined order, strings must compare by bytes, floats must avoid non-portable operations, and no
-  value may run code when it's freed. Each new kind of value has to keep the VM deterministic.
+- **Snapshot cost.** An agent's state grows with its conversation; saving all of it at every
+  effect grows with the square of the effects. Snapshots must be deltas, or share unchanged parts.
+- **Migrating paused runs.** Replay classifies runs; the mapping of positions and state for runs
+  that don't replay cleanly still has to be designed, and in general it is undecidable.
+- **Leases and wake-up.** Something must wake sleeping runs, and two hosts must never run the same
+  one. That's a small coordinator.
+- **Erasure.** Personal data in an immutable journal needs per-person keys that can be deleted.
+- **Effects the model writes,** like shell commands, can't be declared ahead and must be
+  classified at run time.
+- **Determinism with richer values.** Maps, strings and floats must each stay deterministic.
 
 ## What it costs
 
-- **A new language.** Programs are written in diesel's language, with no libraries at first. Every
-  integration (models, payments, email) is a host function someone writes in Lugha.
-- **No ecosystem.** Replay engines run TypeScript, Python, Go and Java code people already have.
+- **A new language.** Programs are written in a language that targets diesel, with no libraries at
+  first. Every integration is a host function someone writes in Lugha.
+- **No ecosystem.** Replay engines run code people already have.
 - **Speed.** It's an interpreter: for programs that spend their time waiting, not computing.
 - **Maturity.** Everything above is years ahead in testing and operation.
 
@@ -211,51 +198,51 @@ These must be solved before the claims above hold in production.
 | Needed | Today |
 | --- | --- |
 | All of a run's state in one value: registers, frames, position | yes: the `Vm` |
-| Determinism by construction | holds today, but untested: values are only ints, bools and nil, and nothing can break it yet |
-| Effects only through the host | holds today, but untested: the only effect is `PRINT`, so there is no host boundary yet |
+| Enforced determinism | holds today, but untested: values are only ints, bools and nil, and nothing can break it yet |
+| Effects only through declared host functions | no: the only effect is `PRINT` |
 | Limits on runaway programs | frames, yes; steps, not yet |
 | Saving a VM to bytes, loading it back, checking it | no |
 | Suspending: "I'm waiting, wake me when…" | no |
-| Effects as host functions, numbered and journaled | no |
+| The journal, keys, replies, inbox | no |
+| Replay against new code | no |
 | Leases, fencing, wake-up | no |
 | Strings and records | no |
 | A language people write | no: assembly only |
 
 ## The way there
 
-Each step ends in something that can be shown working.
+Each step ends in something that can be shown working. The scenarios in THOUGHT_EXPERIMENTS.md
+become its tests.
 
 1. **Snapshots, checked, and suspension, with a small host.** A program counts, sleeping between
-   counts. Kill the host with `kill -9` in the middle, restart it, and the count carries on where it
-   was. A tampered snapshot is refused.
-2. **Host functions and the journal.** Crash the host at every point of a run in a test, and check
-   each effect happened exactly once where it has a key, and as declared where it hasn't.
-3. **Leases and fencing.** Two hosts on one database never run the same run at once.
-4. **Strings and records, deterministic.** Enough data to describe an order and an email.
-5. **The language.** The refund agent above, written as it is, running.
+   counts. Kill the host with `kill -9`, restart it, and the count carries on. A tampered snapshot
+   is refused.
+2. **Declared effects and the journal.** Effects declared and checked on load; intents, stored
+   keys and requests, replies mapped. A test harness crashes the host at every point of a run and
+   checks the world, as in the thought experiments' section 1.
+3. **Replay against new code.** Deploy a changed program; runs that replay cleanly move, and runs
+   that don't are named with the step where they diverge.
+4. **Inbox, timers, leases and fencing.** Messages before waits, approvals racing timeouts, two
+   hosts on one database.
+5. **Strings, records and types that carry meaning.** Enough to describe an order, an amount and
+   an email, deterministically.
+6. **A language.** The refund agent above, running, and written by an agent.
 
-After that: snapshot deltas, migrating sleeping runs to new code, and forking a run to explore
-another path.
+After that: snapshot deltas, migration of runs that don't replay, rehearsal, erasure.
 
 ---
 
 ## Sources
 
+The study's sources are listed in DURABILITY.md. Those cited here:
+
 - Restate, durable execution: https://docs.restate.dev/concepts/durable_execution
 - DBOS, how workflows work: https://docs.dbos.dev/explanations/how-workflows-work
-- DBOS, FAQ (determinism): https://docs.dbos.dev/faq
 - DBOS Transact: https://github.com/dbos-inc/dbos-transact
 - Temporal, Worker Versioning: https://docs.temporal.io/production-deployment/worker-deployments/worker-versioning/
-- Temporal, workflow basics (Python): https://docs.temporal.io/develop/python/workflows/basics
-- Azure Durable Functions, versioning: https://learn.microsoft.com/azure/azure-functions/durable/durable-functions-orchestration-versioning
-- Cloudflare Workflows, rules: https://developers.cloudflare.com/workflows/build/rules-of-workflows
 - Trigger.dev, how it works: https://trigger.dev/docs/how-it-works
-- Trigger.dev, replay vs. snapshot: https://www.zenml.io/llmops-database/durable-agent-execution-through-snapshot-and-restore-infrastructure
 - Golem, snapshotting: https://learn.golem.cloud/develop/snapshotting
-- Golem, durability: https://learn.golem.cloud/develop/durability
-- Golem, checkpoints: https://docs.rs/golem-rust/2.0.0/src/golem_rust/checkpoint.rs.html
 - LangGraph, durable execution: https://docs.langchain.com/oss/python/langgraph/durable-execution
 - OpenAI Agents SDK, human in the loop: https://openai.github.io/openai-agents-js/guides/human-in-the-loop
 - Stackless Python, pickling: https://stackless.readthedocs.io/en/3.7-slp/library/stackless/pickling.html
 - Eris: https://www.github.com/fnuecke/eris
-- Stripe, idempotent requests: https://docs.stripe.com/api/idempotent_requests
