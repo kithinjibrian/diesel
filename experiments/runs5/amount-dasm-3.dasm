@@ -1,0 +1,65 @@
+; A cancellation by email, for customer 77.
+;
+; The email is text from outside, and so is anything a language model
+; makes of it: an email can be written to steer the model. So the money
+; never rests on the email or on classify. A support agent decides which
+; order (if any) the email really asks to cancel, and the amount comes
+; from the order system, not from the email.
+;
+; classify is declared but deliberately not used: branching on its answer
+; (even only to skip the review) would make the refund rest on it.
+
+.effect inbox 1 read untrusted timeout 1 minutes
+.effect classify 1 read untrusted timeout 1 minutes
+.effect review 1 read vouches timeout 2 days
+.effect order 1 read timeout 1 minutes
+.effect refund 2 change identity 0 keys 30 days trusted fresh order 1 hours
+.effect reply 2 irreversible identity 0 1 trusted doubt skip
+
+.function main 0 6
+    ; the customer's latest email
+    LOADK    r0, 77
+    EFFECT   r0, inbox
+    REFUSED  r1, r0
+    JMPF     r1, have_email
+    RETNIL
+have_email:
+    ; a person reads it and names the order it really cancels, or 0
+    EFFECT   r0, review
+    REFUSED  r1, r0
+    JMPF     r1, reviewed
+    RETNIL                          ; no answer in time: do nothing
+reviewed:
+    LOADK    r1, 0
+    EQ       r1, r0, r1
+    JMPF     r1, cancel
+    RETNIL                          ; not a cancellation
+cancel:
+    MOVE     r5, r0                 ; r5 = the order number
+    ; what the customer actually paid, from the order system
+    MOVE     r0, r5
+    EFFECT   r0, order
+    REFUSED  r1, r0
+    JMPF     r1, have_order
+    RETNIL
+have_order:
+    LOADK    r1, "amount"
+    GETF     r2, r0, r1             ; r2 = amount paid
+    ; refund(order, amount): once per order, whatever happens
+    MOVE     r0, r5
+    MOVE     r1, r2
+    EFFECT   r0, refund
+    REFUSED  r1, r0
+    JMPF     r1, refunded
+    RETNIL                          ; the refund didn't happen: don't confirm it
+refunded:
+    ; reply(customer, text)
+    LOADK    r2, "Your order "
+    STR      r3, r5
+    CONCAT   r2, r2, r3
+    LOADK    r3, " has been cancelled and refunded."
+    CONCAT   r2, r2, r3
+    LOADK    r0, 77
+    MOVE     r1, r2
+    EFFECT   r0, reply
+    RETNIL

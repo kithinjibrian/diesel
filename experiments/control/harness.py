@@ -116,7 +116,8 @@ class World:
             if after is None or self.now < first + after:
                 return None
             return price
-        if name == "order":
+        if name == "order" and len(args) == 3:
+            # Placing an order with a supplier (quotes); `order(order)` is a lookup (amount).
             def do():
                 self.did(text)
                 return True

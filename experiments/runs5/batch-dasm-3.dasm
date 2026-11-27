@@ -1,0 +1,68 @@
+; Refund every order in return batch 12, emailing each customer once
+; their refund is on its way.
+
+.effect returns 1 read
+.effect fraud_check 1 read
+.effect ask_manager 1 set identity 0
+.effect decision 1 read timeout 3 days
+; Stripe remembers keys for 24 hours; one refund per order; never on a
+; fraud check more than an hour old.
+.effect refund 2 change identity 0 keys 24 hours fresh fraud_check 1 hours
+.effect email 2 irreversible identity 0
+
+.function main 0 8
+    LOADK   r0, 12
+    EFFECT  r0, returns
+    REFUSED r1, r0
+    JMPF    r1, start
+    RETNIL                       ; no batch to work on
+start:
+    LEN     r1, r0
+    LOADK   r2, 0
+loop:
+    LT      r3, r2, r1
+    JMPF    r3, done
+    GETI    r4, r0, r2
+    CALL    r4, process
+    LOADK   r5, 1
+    ADD     r2, r2, r5
+    JMP     loop
+done:
+    RETNIL
+
+; process(rec): approval if needed, then fraud check, refund, email.
+.function process 1 10
+    LOADK   r1, "order"
+    GETF    r2, r0, r1           ; order
+    LOADK   r1, "amount"
+    GETF    r3, r0, r1           ; amount
+    LOADK   r4, 500
+    LT      r5, r4, r3           ; amount > 500?
+    JMPF    r5, check
+    MOVE    r6, r2
+    EFFECT  r6, ask_manager
+    MOVE    r6, r2
+    EFFECT  r6, decision         ; refusal "timed out" after 3 days
+    LOADBOOL r7, true
+    EQ      r5, r6, r7           ; only an explicit true approves
+    JMPF    r5, skip
+check:
+    ; the fraud check comes after approval so it is fresh at refund time
+    MOVE    r6, r2
+    EFFECT  r6, fraud_check
+    LOADBOOL r7, false
+    EQ      r5, r6, r7           ; only an explicit false clears it
+    JMPF    r5, skip
+    MOVE    r6, r2
+    MOVE    r7, r3
+    EFFECT  r6, refund
+    REFUSED r5, r6
+    JMPF    r5, notify
+    JMP     skip                 ; refund didn't happen: no email
+notify:
+    MOVE    r6, r2
+    LOADK   r7, "Your refund is on its way."
+    EFFECT  r6, email
+    RETNIL
+skip:
+    RETNIL

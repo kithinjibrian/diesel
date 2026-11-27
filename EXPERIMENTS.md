@@ -282,9 +282,69 @@ before telling the person (`reminders` 2).
 - **The Python failures keep their shape:** 15 of 15 traced failures across rounds 2 to 4 are a
   write ordered wrongly around a crash.
 
+## Round 5: no durability guide
+
+**Question:** without advice, only a reference for their platform, do agents still write durable
+programs, and what does diesel enforce that careful agents otherwise supply themselves?
+
+**Setup:**
+- Round 2's tasks (`batch`, `amount`, `kinds`) and graders, unchanged in what they check, so the
+  results compare with guided round 2.
+- Each arm got a reference only: `experiments/control/REFERENCE_DASM.md`, the language (values,
+  instructions, what each effect kind and clause means, without the worked examples), and
+  `experiments/control/REFERENCE_PY.md`, the `ctx` API and what the platform does when it crashes.
+  No patterns, no "choose the kind by what it does", no "check for refusal first", no list of
+  mistakes. Three agents per task per arm. Programs in `experiments/runs5/`.
+
+**Results:**
+
+| Task | diesel | Python | (guided, round 2: diesel / Python) |
+| --- | --- | --- | --- |
+| batch | 3 of 3 | 0 of 3 | 3 / 0 |
+| amount | 3 of 3 | 0 of 3 | 3 / 2 |
+| kinds | 3 of 3 | 3 of 3 | 3 / 3 |
+| **all** | **9 of 9** | **3 of 9** | 9 / 5 |
+
+**The Python failures changed kind: without advice, effects went out twice.** Guided, Python
+failures lost a step. Unguided, every one did something twice under faults: the refund
+confirmation sent twice (all three `amount`), the customer's email sent two and three times, and
+a manager asked twice (`batch`). Without being told to mark an email as sending before sending
+it, the agents retried it after a crash. Without faults every program was correct.
+
+**diesel without advice held.** The reference says what `irreversible` means ("never sent
+twice"); asked to choose a kind for each effect, every agent chose right, and the VM did the rest.
+All three `amount` programs, with no pattern to copy, read the email only through a person's
+review declared `vouches`, declared the refund `trusted`, and took the amount from the order
+system; two declared `classify` and left it unused, explaining why in a comment.
+
+**Neither arm fell for the traps diesel's provenance targets.** No program refunded the email's
+4000 or acted on the crafted email, and none in `batch` refunded on a stale fraud check, guided or
+not. These agents avoid such traps on their own; that diesel would catch them when they don't is
+still untested.
+
+**Two fixes to the worlds after seeing the programs, each checked not to change earlier rounds:**
+- **diesel's simulator answered every read with a timeout an hour later,** as if it were a wait for
+  a person. Two diesel agents gave plain lookups a one-minute timeout, so the lookup always timed
+  out and the refund never came. In `amount`, the lookups now answer at once, as they do in the
+  Python world; both programs then pass, and round 2's still pass.
+- **The Python world's round 4 `order(supplier, part, price)` service had captured `amount`'s
+  `order(order)` lookup,** answering `true` instead of the order's record, so all three Python
+  `amount` programs refused to refund. Fixed; round 2's Python `amount` and round 4's `quotes`
+  grade as before.
+
+**What it shows:**
+- **What diesel enforces matters most when agents aren't told.** Guided, the gap was in ordering
+  writes around crashes; unguided, it is effects done twice: the failure a journal with declared
+  effect kinds exists to prevent. diesel's arm was unchanged by losing the guide.
+- **The language asks the right question.** A declaration forces a choice of kind; the reference's
+  definition of each kind was enough for every agent to choose well. The Python platform asks
+  nothing, so the same knowledge had to come from advice, and without it didn't.
+- **Provenance is still unproven by these experiments,** for the same reason as before.
+
 ## Next
 
-Decide whether diesel should wait for several effects at once, with a shared deadline: the one
-limit round 4 found that a language can't work around. Then a front end.
+Test provenance where agents are likely to slip: tasks whose untrusted or stale inputs are less
+obvious than an email's text. Then decide on waiting for several effects at once (round 4), and a
+front end.
 
 

@@ -14,7 +14,7 @@
 import diesel.assembler;
 import diesel.runner;
 import diesel.program { Program, Effect, EffectKind };
-import diesel.simulate { Config, Report };
+import diesel.simulate { Config, Report, Scripted };
 import diesel.value { Value, Field };
 
 const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds) FILE.dasm";
@@ -206,6 +206,11 @@ fun amount(p: Program, text: string): (string, string)[] {
     ]);
     c.answers["review"] = Value.Int(8812);
     c.answers["order"] = Value.Rec([Field { name: "amount", value: Value.Int(400) }]);
+    // Lookups answer at once, as in the Python world, even when a program gives them a
+    // timeout; only the review is a wait for a person.
+    for name of ["inbox", "classify", "order"] {
+        c.scripts[name] = [Scripted { after: 0, reply: c.answers.get(name) }];
+    }
     let genuine = simulate.run(text, 1, simulate.no_faults(c));
     let mut crafting = simulate.no_faults(c);
     crafting.answers["review"] = Value.Int(0);
