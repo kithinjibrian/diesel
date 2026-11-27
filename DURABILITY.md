@@ -2,7 +2,7 @@
 
 What it takes, from the language down to the machine that runs it, for a program to be durable, when most of the programs are written by agents.
 
-This is a study of the problem, not a design for any particular system. It defines a durable program, lists the problems that stand in the way, and says what each layer of a language's stack can and can't do about each one. Short citations like (Helland 2012) point to the Sources at the end. Findings marked F1–F43 come from the scenarios walked in THOUGHT_EXPERIMENTS.md, which shows the failure behind each one.
+This is a study of the problem, not a design for any particular system. It defines a durable program, lists the problems that stand in the way, and says what each layer of a language's stack can and can't do about each one. Short citations like (Helland 2012) point to the Sources at the end. Findings marked F1–F50 come from the scenarios walked in THOUGHT_EXPERIMENTS.md, which shows the failure behind each one.
 
 ---
 
@@ -56,7 +56,7 @@ The consequence for the whole stack: **every rule a durable program must follow 
 
 ## 3. The problems
 
-Each problem gives an example, the guarantee it breaks, and why it's hard. P1–P23 were reasoned out first; P24–P33 were found by testing the list against 23 real incidents and three agent-written programs (THOUGHT_EXPERIMENTS.md, methods 2 and 4); P34–P37 by walking three very different programs: an account steward that runs for years, a migration of a million records, and a coding agent (method 3). For six problems (P7, P10, P12, P18, P21, P22) no public incident has been found yet: they're well reasoned, but the evidence for them is still argument. The examples use one task throughout:
+Each problem gives an example, the guarantee it breaks, and why it's hard. P1–P23 were reasoned out first; P24–P33 were found by testing the list against 23 real incidents and three agent-written programs (THOUGHT_EXPERIMENTS.md, methods 2 and 4); P34–P37 by walking three very different programs: an account steward that runs for years, a migration of a million records, and a coding agent (method 3); P38–P44 by a review for blind spots, walked the same way. For six problems (P7, P10, P12, P18, P21, P22) no public incident has been found yet: they're well reasoned, but the evidence for them is still argument. The examples use one task throughout:
 
 > **The refund agent.** A customer emails asking for a refund. The agent reads the order, asks a model whether the request qualifies, refunds up to $50 on its own, asks a manager above that and waits up to three days for an answer, then refunds and emails the customer.
 
@@ -228,6 +228,36 @@ A coding agent's model decides to run `rm -rf build` or `git push --force`. The 
 A crash after `sed -i` edited a file, before the result was recorded. The edit has no key, and doing it again may apply it twice. The working directory isn't behind an API; it belongs to the run.
 *Breaks:* G2, G3. *Hard because:* local files, sandboxes and the run's own database have no idempotency keys or undo, and many agents work mostly on them (F42).
 
+### Found by looking for blind spots
+
+**P38. Requests carry credentials.**
+The refund's stored request includes the Stripe secret key, readable by anyone inspecting the run. Two days later its OAuth token has expired, so the verbatim resend fails with a 401, which reads as a reply about the refund.
+*Breaks:* G7, G2. *Hard because:* resending the request exactly (F2) and never storing secrets pull in opposite directions (F44).
+
+**P39. A model call hides effects.**
+The model is given the provider's server-side tools, one of which sends email. Its call was classed as a read, so after a lost reply it's retried, and the email goes out twice; neither send is in the journal.
+*Breaks:* G2, G6. *Hard because:* a model call's kind depends on the tools it's given, and tools run on the provider's side are invisible to us (F45).
+
+**P40. Hosts disagree about the time.**
+A worker whose clock is two days behind lets a 9-day-old approval pass a 7-day freshness check; another, ahead, fires a 3-day timeout early.
+*Breaks:* G8, G4. *Hard because:* freshness, timers and leases all depend on time, and each host has its own (F46).
+
+**P41. The person a run waits for changes.**
+The manager leaves the company during the wait, or approves the day after losing the authority to, or delegates to a deputy.
+*Breaks:* G4, G2. *Hard because:* a wait of days outlives people's roles, and authority checked when a request is sent may be gone when it's answered (F47).
+
+**P42. Many runs act at once.**
+A million timers set for 09:00 on the 1st wake together and overwhelm Stripe; an hour's outage leaves 20 000 refunds in doubt, each raising its own alert.
+*Breaks:* G4 and G6 in practice. *Hard because:* every mechanism here works per run; their sum is a fleet (F48).
+
+**P43. Evidence must outlive erasure.**
+A regulator asks in 2028 why a refund was denied in 2026, but the customer's data was erased in 2027; and nothing proves the record wasn't altered.
+*Breaks:* G6, G7. *Hard because:* the law can demand both that personal data be erased (P34) and that decisions be explainable for years (F49).
+
+**P44. Effects run in parallel inside a run.**
+The run asks three suppliers at once and takes the first quote. Replies arrive in a different order each time, and the "cancelled" losers may already have reached the suppliers.
+*Breaks:* G3, G2. *Hard because:* completion order isn't deterministic, and cancelling a request doesn't settle it (F50).
+
 ---
 
 ## 4. The layers
@@ -250,10 +280,12 @@ What source code can express.
   - **what happens when its outcome is in doubt**: carry on, suspend for repair, or compensate (F4);
   - **how old its inputs may be** before it may be sent (F17);
   - **how each reply maps** to done, not done or unknown, with unknown the default (P24);
-  - **who may perform it, and how often**: the authority it needs, and limits on volume (P29, P32).
+  - **who may perform it, and how often**: the authority it needs, and limits on volume (P29, P32);
+  - for a model call, **the tools it's given**; a model gets no server-side tools with effects, and its tool calls come back as proposals the runtime performs as declared effects (P39, F45).
 - Reserve-then-confirm as an alternative to undo, where the other side supports it (P8).
 - **Effects written at run time,** like a model's shell commands, can't be declared ahead. The language provides classes for them (read-only, reversible, irreversible) and a classifier applied when one is written; an unclassified command counts as irreversible, and the authority rules apply to its class (P36, F41).
-- Waits as ordinary code: `await approval within 3 days`, which reads like a function call but persists (Queinnec 2000). Every wait on the outside world has a timeout, or says explicitly that it may wait forever (F23).
+- Waits as ordinary code: `await approval within 3 days`, which reads like a function call but persists (Queinnec 2000). Every wait on the outside world has a timeout, or says explicitly that it may wait forever (F23). A wait on a person names a **role**, not a person (P41, F47), and a timer states its **tolerance** ("between 9 and 10") so a fleet's wake-ups can be spread (P42, F48).
+- Parallel effects are allowed, with their completion order fixed by the journal; effects that change the same thing aren't sent in parallel (P44, F50).
 - Time and randomness only as effects: `Clock.now()`, never an ambient `now()`.
 - A run's identity comes from what it's about: "the refund for order 123" is one run, and starting it again returns the existing one (F20).
 - Durable by default: no decorators, no "this function is a workflow".
@@ -274,6 +306,7 @@ What a compiler can reject before anything runs.
 - **Versioned records and contracts:** saved state, messages between runs, and effects' requests and replies have declared shapes with versions; a change without a migration is an error (P15, F22).
 - **Safe update points:** a compiler can work out where a given change to a type could be applied safely (Stoyle 2005).
 - **Complete reply handling:** code that uses an effect's result must handle done, not done and unknown; forgetting unknown is an error (P24).
+- **Secrets as a type:** a secret can be passed to the host for sending, but never stored in a journal, a snapshot or a log in clear (P38, F44).
 
 **Addresses:** most of the rules an agent would otherwise break, at the moment it writes the code. **Can't:** protect against code that didn't come through this compiler.
 
@@ -314,7 +347,7 @@ What happens while runs execute, fail and recover.
 - **Keys** are made once, from the run's identity and the effect's **sequence number in the journal**, never from the code position or the request's content, and stored in the intent before sending. A deploy can't move them, a loop can't repeat them, and a reworded request can't change them (F1; P4, P5). An effect that declares its own identity ("the invoice for March") gets its key from that instead, so a second decision to do it is recognised too (F31). A batch effect gets a key per item, and its reply is mapped per item (F35).
 - **One message at a time:** a run takes messages from its inbox between steps, in the order the journal fixes, so a long-lived run is an actor whose replay is reproducible (F30).
 - **Batching for throughput:** the journal may record a batch of intents in one write, at the price of redoing the batch after a crash; only effects safe to repeat may be batched (P35, F36).
-- **Retries** resend the stored request word for word, never a recomputed one (F2), and only while the key's declared lifetime hasn't passed; after that, the runtime asks the other side what happened, or reports the effect as in doubt (F3).
+- **Retries** resend the stored request word for word, never a recomputed one (F2), but not its credentials: the request is split into what it means, which is journaled, and how it's authenticated, which the host supplies fresh at each send. An authentication failure is a failure to send, not a reply about the effect (P38, F44). Retries go out only while the key's declared lifetime hasn't passed; after that, the runtime asks the other side what happened, or reports the effect as in doubt (F3).
 - **Retry policy per effect kind:** retry reads freely; retry keyed writes with the stored key; never retry irreversible acts, and apply their declared doubt policy (P5, P6, F4).
 - **Freshness is checked by the runtime, with the real time, when it records an intent, never on a retry.** Every journaled observation records when it was made; inputs older than the effect allows send the run back to observe them again (F16, F17).
 - **Each run has an inbox from the moment it starts.** Messages are stored durably before they're acknowledged, wait there until the run asks, and are ordered against timers by the journal; the loser of a race gets an answer, such as "approval came too late" (F5).
@@ -323,6 +356,9 @@ What happens while runs execute, fail and recover.
 - **Compensation is a decision of the program, recorded in the journal,** so recovery knows which way the run is going. Undoing in reverse is a default, not a rule; going forward is allowed. A temporary failure of an undo is retried; a permanent one suspends the run for repair (F14, F15).
 - **Repairs are journal entries,** applied at their position by every later replay (F28).
 - **Operator actions go through the journal.** Reset, restart and resume are new attempts against the journal as it stands, keeping every stored key and request, never a fresh run that sends effects again (P26).
+- **One clock decides.** The journal store stamps intents, observations and timer firings with its own time; freshness and timers are judged against it, with a stated tolerance for skew (P40, F46).
+- **Authority is checked when a person answers,** against whoever holds the role then; reassignment, delegation and escalation are journal entries (P41, F47).
+- **In a race, the losers are settled:** effects cancelled because another finished first are still in flight, and are settled like any other (P44, F50).
 - **A transient fault never ends a run.** Retries back off without a final give-up; repeated failure, or too many recoveries in a row, suspends the run for repair and tells someone (P25).
 - **Invalid messages are kept aside, visibly,** and a run's timers don't depend on message handling (P31).
 - **Limits and authority are checked when an intent is recorded:** effect budgets, a stop switch for a program or an effect, and the authority an irreversible effect needs (P29, P32).
@@ -340,6 +376,7 @@ What the outside world must provide. No layer above can supply these.
 - **Compensating operations:** cancel, refund back, void; or reserve and confirm (P8).
 - **Conditional effects:** "refund $30 only if at least $30 remains", so rules that span runs and people are kept by the side that sees them all (P17).
 - **Records to reconcile against:** the other side's own list of what it did (P18).
+- **Credentials at the moment of sending,** from the host's secret store, so stored requests never hold them (P38).
 - **A fixed view of a moving source:** a consistent snapshot to read from, or a feed of what changed since, so a long read neither skips nor repeats (P35, F37).
 - **Fencing tokens checked** on writes, where the storage or API can do it (P9).
 
@@ -363,10 +400,12 @@ Living with runs over months.
 - **Gradual migration:** move runs to new code one at a time. Rolling one back is a new attempt from its old state against the journal as it stands, never a rollback of the journal, and can't unsend effects the migration already sent (F6).
 - **Encryption and access control** for saved runs (P21).
 - **Fleet versions:** know which workers hold which versions, and the engine's own saved formats must stay readable by both its next and its previous version, so an upgrade can be rolled back (P28).
+- **Fleet controls:** wake-ups and effects rate-limited per downstream service; doubts and divergences grouped into incidents (by effect, error, or the step where replay diverged) and resolved in bulk (P42, F48).
+- **Retention classes and a tamper-evident journal:** the decision record (what, when, which code and model versions, on whose authority) is kept as long as the law requires, while personal content can be erased, leaving a hash so the record stays verifiable. The journal is hash-chained, which proves it wasn't altered and detects damage (P30, P43, F49).
 - **Watching failure paths:** compensations and payouts triggered by failures are monitored and reconciled like any other money movement, since adversaries can cause failures on purpose (P33).
-- **Crash testing:** a tool that kills a program at every effect, loses replies, expires keys, resumes a saved run twice and deploys mid-wait, then checks the world against what should have happened. This is the feedback agents are missing (section 2). Trying an update at every possible moment is an established technique (Hayden 2012a), and there is a first checklist of resume properties to test (Khan 2026, preprint).
+- **Crash testing:** a tool that kills a program at every effect, loses replies, expires keys, resumes a saved run twice and deploys mid-wait, then checks the world against what should have happened. This is the feedback agents are missing (section 2). Trying an update at every possible moment is an established technique (Hayden 2012a), and there is a first checklist of resume properties to test (Khan 2026, preprint). Where the engine is deterministic and every effect goes through the host, this can be **deterministic simulation testing**: a whole run, with simulated time, crashes, lost replies and races, run in one process and reproducible from a seed. FoundationDB and TigerBeetle test themselves this way, and Antithesis offers it for any software through a deterministic hypervisor.
 
-**Addresses:** P13–P23, P26, P28, P33, P34, and the testing gap. **Can't:** make a bad migration safe.
+**Addresses:** P13–P23, P26, P28, P33, P34, P42, P43, and the testing gap. **Can't:** make a bad migration safe.
 
 ---
 
@@ -413,6 +452,13 @@ Living with runs over months.
 | P35 too big for one effect at a time | | | | | ● | ● | |
 | P36 effects not known in advance | ● | | | | ○ | | ○ |
 | P37 the world is local | | | | ● | ○ | | |
+| P38 requests carry credentials | | ● | | | ● | ● | |
+| P39 a model call hides effects | ● | | ○ | | ○ | | |
+| P40 hosts disagree about the time | | | | | ● | | ○ |
+| P41 the person waited for changes | ● | | | | ● | | ○ |
+| P42 many runs act at once | ○ | | | | ○ | | ● |
+| P43 evidence must outlive erasure | | | | | ○ | | ● |
+| P44 parallel effects in a run | ● | | | ○ | ● | | |
 
 What the table shows:
 - **No single layer is enough.** The language and types prevent mistakes; the engine and runtime survive failures; the host and operations cover what the program can't reach.
@@ -545,6 +591,7 @@ Each row is harder than the one above. Replay does the classifying: a run whose 
 - Plotkin 2009: Plotkin & Pretnar, [Handlers of Algebraic Effects](https://doi.org/10.1007/978-3-642-00590-9_7), ESOP 2009.
 - Leijen 2014: Leijen, [Koka: Programming with Row Polymorphic Effect Types](https://arxiv.org/abs/1406.2061), MSFP 2014.
 - WebAssembly, [deterministic profile](https://webassembly.github.io/spec/core/appendix/profiles.html).
+- Deterministic simulation testing: FoundationDB, [Testing distributed systems w/ deterministic simulation](https://www.youtube.com/watch?v=4fFDFbi3toc) (Strange Loop 2014); TigerBeetle, [VOPR](https://docs.tigerbeetle.com/concepts/safety/); [Antithesis](https://antithesis.com/docs/introduction/how_antithesis_works/).
 
 **Updating running programs**
 - Hicks 2001: Hicks, [Dynamic Software Updating](https://www.cs.umd.edu/~mwh/papers/Hicks01.html), PhD thesis, University of Pennsylvania, 2001; and Hicks & Nettles, [Dynamic software updating](https://doi.org/10.1145/1108970.1108971), TOPLAS 27(6), 2005.

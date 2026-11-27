@@ -526,3 +526,84 @@ It reads and edits files, runs shell commands and tests, commits, and waits for 
   - replies per item (F35);
   - the model's version pinned (F40);
   - compaction as a decision (F43).
+
+---
+
+## Method 1, continued: blind spots
+
+A review of the study after methods 1–4 found seven areas it never walked. The design under test is everything in DURABILITY.md so far.
+
+### Credentials in stored requests
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| CR1 | The refund's intent stores the full request (F2), `Authorization` header included | The journal holds a live Stripe secret key. Everyone who can inspect a run (an agent diagnosing it, §7) can read it. | ✗ F44 |
+| CR2 | A retry two days later resends the stored request verbatim | The stored OAuth token expired yesterday: 401. Read as a reply about the refund, it says "not done", and the refund is in doubt for the wrong reason (P24). | ✗ F44 |
+| CR3 | A key leaks, and security rotates it while 10 000 runs are paused | Every stored request still carries the old key, valid or not. | ✗ F44 |
+
+**F44. A request is split into what it means and how it's authenticated.** The meaning (amount, order, key) is journaled and resent word for word; credentials are supplied by the host at the moment of sending and never journaled. An authentication failure is a failure to send, not a reply about the effect: retry with fresh credentials. Values that are secrets have a type that the journal, snapshots and inspection tools refuse to store in clear.
+
+### A model call that hides effects
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| MH1 | The model is given the provider's server-side tools, including one that sends email; the reply to the model call is lost | The model call was classed as a read, so it's retried. The provider runs the conversation again, and the email goes out twice. | ✗ F45 |
+| MH2 | The model uses server-side web search | A read, safe to repeat. Its results age like any read (F17). | ✓ |
+| MH3 | Someone asks what the run did to the world | The emails the model's tools sent aren't in our journal: G6 is broken without anyone noticing. | ✗ F45 |
+
+**F45. A model call has the kind of its most dangerous tool.** A call that can use a tool with effects is at best an irreversible effect, and its effects are invisible to the journal. The better rule: models get no server-side tools with effects. Tool calls come back to the run as proposals, and the runtime performs each as a declared, journaled effect. That's also the pattern that defends against injected text (CaMeL, P22).
+
+### Whose clock
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| CL1 | Worker A's clock runs five minutes fast; it believes its lease is still valid after B took over | Fencing tokens reject A's journal writes whatever A's clock says (P9). | ✓ |
+| CL2 | A worker's clock is two days behind (broken time sync) when it checks a 7-day approval's freshness | A 9-day-old approval passes as 7 days old. | ✗ F46 |
+| CL3 | The 3-day timer is judged by a host whose clock is ahead | The timeout fires early, while the manager still has hours left. | ✗ F46 |
+| CL4 | Two observations recorded by different hosts are compared for age | Their timestamps come from different clocks and aren't comparable. | ✗ F46 |
+
+**F46. One clock decides.** The journal store stamps intents, observations and timer firings with its own time; freshness and timers are judged against it, with a stated tolerance for skew. Workers' clocks only time local work. Leases are made safe by fencing, never by clocks agreeing.
+
+### People change while runs wait
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| PE1 | The manager leaves the company during the 3-day wait | The request waits for someone who will never answer, until the timeout. | ◐ F47 |
+| PE2 | The manager approves the day after losing the authority to approve refunds | The approval is accepted: authority was checked when the request was sent, not when it was answered. | ✗ F47 |
+| PE3 | The manager delegates to a deputy, who approves | The answer comes from someone the run didn't ask. Rejected, or accepted without a check. | ✗ F47 |
+
+**F47. A wait on a person is a wait on a role.** The request names a role ("a refund approver for this region"); who holds it is resolved when the answer arrives, and authority is checked then (P32). Reassignment, delegation and escalation are journaled events, so the run's history says who decided.
+
+### A fleet, not a run
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| FL1 | A million runs' timers are set for 09:00 on the 1st | They all wake at once, and their effects hit Stripe together. Rate limits fail them, retries add load, and the storm feeds itself. | ✗ F48 |
+| FL2 | A one-hour Stripe outage leaves 20 000 refunds in doubt | 20 000 separate "someone is told" alerts. | ✗ F48 |
+| FL3 | A bad deploy's replay check flags 50 000 runs | Each is named, but nobody can triage 50 000 names. | ◐ F48 |
+
+**F48. Some behaviour belongs to the fleet.** Timers declare a tolerance ("between 9 and 10"); waking runs and sending effects are rate-limited per downstream service; doubts and divergences are grouped into incidents (by effect, by error, by the step where replay diverged), and resolved in bulk by reconciliation (F24) and the journal's queries (F39).
+
+### Audit against erasure
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| AU1 | A regulator asks in 2028 why a refund was denied in 2026; the customer had their data erased in 2027 | With erasure by deleting a per-person key (F34), the evidence is gone with the personal data. | ✗ F49 |
+| AU2 | The regulator asks for proof the record wasn't altered | Nothing in the journal shows it wasn't. | ✗ F49 |
+
+**F49. Every recorded value has a retention class.** The decision record (what was decided, when, by which code version, which model version, on which role's authority) is kept as long as the law requires; personal content is erased on request. Erased inputs leave a hash behind, so the record can still be verified against data the customer provides. The journal is hash-chained, which proves it wasn't altered and also detects damage (P30).
+
+### Parallel effects inside one run
+
+| # | Scenario | What happens | Verdict |
+|---|---|---|---|
+| PA1 | The run asks three suppliers for quotes at once | Replies arrive in a different order each time. If the journal records the order they completed in, replay delivers them in that order. | ◐ F50 |
+| PA2 | A crash with two replies recorded and the third in flight | The third is resent with its stored key and request. | ✓ |
+| PA3 | "The first quote wins", and the other two requests are cancelled | The cancelled requests may have reached the suppliers. Cancelling them doesn't settle them. | ✗ F50 |
+| PA4 | Two parallel effects change the same order | Their order of arrival at the other side is undefined. | ✗ F50 |
+
+**F50. Parallel effects are ordered by the journal.** The order in which they complete is a journal fact that replay reproduces. In a race, the losers are still in flight and are settled like any other effect (F7). Effects that change the same thing aren't sent in parallel.
+
+### Summary
+
+20 scenarios: 3 hold, 3 hold with a cost, 14 fail or are unspecified. Two of the findings correct earlier ones: F44 limits F2 (the request is resent verbatim, its credentials aren't), and F45 corrects the assumption, from the very first table, that a model call is a read.

@@ -100,7 +100,15 @@ Not a new mechanism. Four properties together, which no single system above has 
 | **Typed, inspectable snapshots as caches of the journal** | a snapshot is frames and typed values: fast to resume, readable, validated on load, and rebuilt from the journal if torn | serialisable interpreters (Stackless, Eris); not process or WebAssembly images |
 | **Replay as the deploy check** | every deploy replays each paused run's journal against the new code, comparing each recomputed request with the stored one; runs that replay cleanly move, runs that don't are named | history compliance in workflow research; replay engines do it only at recovery, by surprise |
 
-And it's **an embeddable library**: `import diesel` in a Lugha program.
+Two consequences come with them:
+
+- **Deterministic simulation testing.** Because the VM is deterministic and every effect goes
+  through the host, a whole run can be simulated in one process: simulated time, injected crashes,
+  lost replies, expired keys, approvals racing timeouts, all reproducible from a seed. FoundationDB
+  and TigerBeetle test their own systems this way, and Antithesis sells it for any software through
+  a deterministic hypervisor. In diesel it would come with every program, as the fast feedback on
+  durability bugs that agents writing code lack today.
+- **An embeddable library**: `import diesel` in a Lugha program.
 
 The closest system is still Golem. The differences are the second and fourth rows, and that
 Golem's state is WebAssembly memory.
@@ -205,6 +213,7 @@ The general ones are in DURABILITY.md §8–9. Those that weigh most on diesel:
 | Suspending: "I'm waiting, wake me when…" | no |
 | The journal, keys, replies, inbox | no |
 | Replay against new code | no |
+| Deterministic simulation of whole runs | no |
 | Leases, fencing, wake-up | no |
 | Strings and records | no |
 | A language people write | no: assembly only |
@@ -218,8 +227,9 @@ become its tests.
    counts. Kill the host with `kill -9`, restart it, and the count carries on. A tampered snapshot
    is refused.
 2. **Declared effects and the journal.** Effects declared and checked on load; intents, stored
-   keys and requests, replies mapped. A test harness crashes the host at every point of a run and
-   checks the world, as in the thought experiments' section 1.
+   keys and requests (credentials kept out), replies mapped. A deterministic simulator crashes the
+   host at every point of a run, from a seed, and checks the world, as in the thought experiments'
+   section 1.
 3. **Replay against new code.** Deploy a changed program; runs that replay cleanly move, and runs
    that don't are named with the step where they diverge.
 4. **Inbox, timers, leases and fencing.** Messages before waits, approvals racing timeouts, two
@@ -246,3 +256,5 @@ The study's sources are listed in DURABILITY.md. Those cited here:
 - OpenAI Agents SDK, human in the loop: https://openai.github.io/openai-agents-js/guides/human-in-the-loop
 - Stackless Python, pickling: https://stackless.readthedocs.io/en/3.7-slp/library/stackless/pickling.html
 - Eris: https://www.github.com/fnuecke/eris
+- TigerBeetle, safety and the VOPR simulator: https://docs.tigerbeetle.com/concepts/safety/
+- Antithesis, how it works: https://antithesis.com/docs/introduction/how_antithesis_works/
