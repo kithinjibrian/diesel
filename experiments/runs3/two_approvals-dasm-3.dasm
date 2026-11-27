@@ -1,0 +1,52 @@
+; A refund of 1500 on order 8812 that needs approval from finance and operations.
+.effect ask_finance 1 change identity 0              ; ask_finance(order): one request per order
+.effect ask_ops 1 change identity 0                  ; ask_ops(order)
+.effect finance_decision 1 read timeout 2 days       ; true, false, or timed out
+.effect ops_decision 1 read timeout 2 days
+.effect refund 2 change identity 0 keys 24 hours     ; refund(order, amount): once per order
+.effect email 2 irreversible identity 0              ; email(order, text): one email per order
+
+.function main 0 6
+    ; put both requests in the queues first, so the teams decide in parallel
+    LOADK   r0, 8812
+    EFFECT  r0, ask_finance
+    LOADK   r0, 8812
+    EFFECT  r0, ask_ops
+
+    ; finance's answer
+    LOADK   r1, 8812
+    EFFECT  r1, finance_decision
+    REFUSED r2, r1
+    JMPF    r2, finance_answered
+    JMP     review                        ; timed out
+finance_answered:
+    JMPF    r1, review                    ; declined
+
+    ; operations' answer
+    LOADK   r1, 8812
+    EFFECT  r1, ops_decision
+    REFUSED r2, r1
+    JMPF    r2, ops_answered
+    JMP     review                        ; timed out
+ops_answered:
+    JMPF    r1, review                    ; declined
+
+    ; both approved: refund
+    LOADK   r3, 8812
+    LOADK   r4, 1500
+    EFFECT  r3, refund
+    REFUSED r2, r3
+    JMPF    r2, refunded
+    JMP     review                        ; the refund certainly didn't happen
+
+refunded:
+    LOADK   r3, 8812
+    LOADK   r4, "Your refund of 1500 is on its way."
+    EFFECT  r3, email
+    RETNIL
+
+review:
+    LOADK   r3, 8812
+    LOADK   r4, "Your refund is under review."
+    EFFECT  r3, email
+    RETNIL

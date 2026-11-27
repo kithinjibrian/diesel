@@ -50,6 +50,7 @@ class World:
         self.reviews = {}  # text -> when first asked
         self.fraud_checked = {}  # order -> last time checked
         self.stale = []  # refunds done on a fraud check over an hour old
+        self.outages = 0  # outages of two days the run went through
 
     def did(self, text):
         self.performed[text] = self.performed.get(text, 0) + 1
@@ -89,6 +90,27 @@ class World:
             if asked is None or answer is None or self.now < asked + HOUR:
                 return None
             return answer
+        if name in ("ask_finance", "ask_ops"):
+            def do():
+                self.did(text)
+                self.asked_manager.setdefault((name, args[0]), self.now)
+                return True
+            return self.keyed(name, key, None, do)
+        if name in ("finance_decision", "ops_decision"):
+            team = name.split("_")[0]
+            asked = self.asked_manager.get((f"ask_{team}", args[0]))
+            answer = s.get(team, True)
+            if asked is None or answer is None or self.now < asked + HOUR:
+                return None
+            return answer
+        if name in ("credit", "create_label"):
+            def do():
+                self.did(text)
+                return copy.deepcopy(s.get("answers", {}).get(name, True))
+            return self.keyed(name, key, None, do)
+        if name in ("sms", "set_address", "void_label"):
+            self.did(text)
+            return True
         if name == "review":
             first = self.reviews.setdefault(args[0], self.now)
             if self.now < first + HOUR:
@@ -204,6 +226,7 @@ def run(main, scenario, seed, faults):
             crashes += 1
             if dice.roll("outage"):
                 world.now += 2 * DAY
+                world.outages += 1
             if crashes > 60:
                 return world, ctx.reports, "stuck: too many crashes", crashes
         except Stuck:

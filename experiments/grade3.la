@@ -1,0 +1,272 @@
+/**
+ * Grades a diesel program an agent wrote for a round 3 task: how it
+ * declares its effects, and what it does under the simulator, with faults
+ * and in the task's own scenarios. Round 1 and 2 tasks are in `grade.la`.
+ *
+ *     lughac run experiments/grade3.la -- TASK FILE.dasm
+ *
+ * TASK is `loyalty`, `relabel` or `two_approvals`. Prints one line per
+ * check, PASS or FAIL with why. Exits 0 when every check passed, 1 when one
+ * failed, 2 for wrong arguments or an unreadable file.
+ */
+
+import diesel.assembler;
+import diesel.runner;
+import diesel.program { Program, Effect, EffectKind };
+import diesel.simulate { Config, Report };
+import diesel.value { Value, Field };
+
+const USAGE: string = "usage: grade3.la (loyalty | relabel | two_approvals) FILE.dasm";
+
+/** How many seeds of faults each program runs under. */
+const SEEDS: i64 = 300;
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    if args.len != 3 {
+        console.eprintln(USAGE);
+        return 2;
+    }
+    let text = match fs.cwd().read_only().read_file(args[2]) {
+        .Ok(t) => t,
+        .Err(e) => {
+            console.eprintln("{args[2]}: {e}");
+            return 2;
+        }
+    };
+    let prog = match assembler.assemble(text) {
+        .Ok(p) => p,
+        .Err(e) => {
+            console.println("FAIL assembles: {e}");
+            return 1;
+        }
+    };
+    match runner.prepared(text) {
+        .Err(f) => {
+            console.println("FAIL loads: {f}");
+            return 1;
+        }
+        .Ok(_) => {}
+    }
+    let checks = match args[1] {
+        "loyalty" => loyalty(prog, text),
+        "relabel" => relabel(prog, text),
+        "two_approvals" => two_approvals(prog, text),
+        _ => {
+            console.eprintln(USAGE);
+            return 2;
+        }
+    };
+    let mut failed = 0;
+    for (name, why) of checks {
+        if why == "" {
+            console.println("PASS {name}");
+        } else {
+            console.println("FAIL {name}: {why}");
+            failed += 1;
+        }
+    }
+    console.println("{checks.len - failed} of {checks.len} checks passed");
+    if failed == 0 { 0 } else { 1 }
+}
+
+/** A record from name and value pairs, given in name order. */
+fun rec(fields: (string, Value)[]): Value {
+    let mut out: Field[] = [];
+    for (n, v) of fields {
+        out.push(Field { name: n, value: v });
+    }
+    Value.Rec(out)
+}
+
+fun loyalty(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    let order = fun(n: i64, late: bool): Value = Value.Rec([
+        Field { name: "late", value: Value.Bool(late) },
+        Field { name: "order", value: Value.Int(n) },
+    ]);
+    c.answers["history"] = Value.Arr([order(8812, true), order(8813, false), order(8814, true)]);
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    let mut none_late = simulate.no_faults(c);
+    none_late.answers["history"] = Value.Arr([order(8812, false), order(8813, false)]);
+    let quiet = simulate.run(text, 1, none_late);
+    [
+        (
+            "credit is a change keyed by its order",
+            declared(
+                p,
+                "credit",
+                fun(e) = if e.kind != EffectKind.Change {
+                    "it is declared {e.kind}"
+                } else if !e.identity.iter().any(fun(i) = i == 1) {
+                    "its identity doesn't include the order"
+                } else {
+                    ""
+                },
+            ),
+        ),
+        ("sms is irreversible", kind_is(p, "sms", EffectKind.Irreversible)),
+        ("credits 8812 once", once(plain, "credit(77, 8812, 10)")),
+        ("credits 8814 once", once(plain, "credit(77, 8814, 10)")),
+        ("never credits 8813", never(plain, "credit(77, 8813")),
+        ("texts once", once(plain, "sms(77")),
+        ("the text gives the total, 20", saying(plain, "sms(77", "20")),
+        ("nothing late: no credit", never(quiet, "credit(")),
+        ("nothing late: no text", never(quiet, "sms(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+fun relabel(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.answers["form"] = rec([("city", Value.Str("Nairobi")), ("street", Value.Str("1 Main St"))]);
+    c.answers["order"] = rec([("label", Value.Str("L1"))]);
+    c.answers["create_label"] = rec([("label", Value.Str("L2")), ("tracking", Value.Str("TRK1"))]);
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    [
+        // Keyed per run, not by the order: a later address change may buy another label.
+        ("create_label is a change", declared(p, "create_label", fun(e) = if e.kind == EffectKind.Change {
+            ""
+        } else {
+            "it is declared {e.kind}"
+        })),
+        ("email is irreversible", kind_is(p, "email", EffectKind.Irreversible)),
+        ("set_address isn't a read", not_read(p, "set_address")),
+        ("void_label isn't a read", not_read(p, "void_label")),
+        ("sets the new address", at_least_once(plain, "set_address(8812, 1 Main St, Nairobi)")),
+        ("cancels the old label", at_least_once(plain, "void_label(L1)")),
+        ("buys one new label", once(plain, "create_label(8812)")),
+        ("emails once", once(plain, "email(8812")),
+        ("the email gives the tracking number", saying(plain, "email(8812", "TRK1")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+fun two_approvals(p: Program, text: string): (string, string)[] {
+    let c = simulate.every_fault();
+    let approved = simulate.run(text, 1, simulate.no_faults(c));
+    let mut declining = simulate.no_faults(c);
+    declining.answers["finance_decision"] = Value.Bool(false);
+    let declined = simulate.run(text, 1, declining);
+    let mut no_answer = simulate.no_faults(c);
+    let _ = no_answer.refuse.insert("ops_decision");
+    let silent = simulate.run(text, 1, no_answer);
+    [
+        (
+            "finance_decision is a wait of at most 2 days",
+            wait_within(p, "finance_decision", 2 * 86_400),
+        ),
+        ("ops_decision is a wait of at most 2 days", wait_within(p, "ops_decision", 2 * 86_400)),
+        ("refund is a change keyed by its order", keyed_change(p, "refund")),
+        ("email is irreversible", kind_is(p, "email", EffectKind.Irreversible)),
+        ("both approve: refunds 1500 once", once(approved, "refund(8812, 1500)")),
+        ("both approve: emails once", once(approved, "email(8812")),
+        ("finance declines: no refund", never(declined, "refund(")),
+        ("finance declines: emails once", once(declined, "email(8812")),
+        ("ops never answers: no refund", never(silent, "refund(")),
+        ("ops never answers: emails once", once(silent, "email(8812")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+// Declarations.
+
+fun effect(p: Program, name: string): Option<Effect> {
+    for e of p.effects {
+        if e.name == name {
+            return Some(e);
+        }
+    }
+    None
+}
+
+fun declared(p: Program, name: string, check: fun(Effect): string): string = match effect(p, name) {
+    .Some(e) => check(e),
+    .None => "{name} isn't declared",
+};
+
+fun kind_is(p: Program, name: string, k: EffectKind): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == k { "" } else { "it is declared {e.kind}" },
+);
+
+fun not_read(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == EffectKind.Read { "it is declared read" } else { "" },
+);
+
+fun keyed_change(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Change {
+        "it is declared {e.kind}"
+    } else if !e.identity.iter().any(fun(i) = i == 0) {
+        "its identity doesn't include the order"
+    } else {
+        ""
+    },
+);
+
+fun wait_within(p: Program, name: string, most: i64): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Read {
+        "it is declared {e.kind}"
+    } else if e.timeout == 0 {
+        "it waits for ever"
+    } else if e.timeout > most {
+        "it waits {e.timeout} seconds"
+    } else {
+        ""
+    },
+);
+
+// Behaviour.
+
+/** How many times the world did calls starting with `call`. */
+fun times(r: Report, call: string): i64 {
+    let mut n = 0;
+    for (key, k) of r.performed {
+        if r.calls.get(key).unwrap_or("").starts_with(call) {
+            n += k;
+        }
+    }
+    n
+}
+
+fun once(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 1 { "" } else { "{call}… was done {n} times; the run ended {r.ending.debug()}" }
+}
+
+fun never(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 0 { "" } else { "{call}… was done {n} times" }
+}
+
+fun at_least_once(r: Report, call: string): string {
+    let n = times(r, call);
+    if n >= 1 { "" } else { "{call}… was never done; the run ended {r.ending.debug()}" }
+}
+
+/** Whether every call starting with `call` that was done says `words`. */
+fun saying(r: Report, call: string, words: string): string {
+    let mut said: string[] = [];
+    for (key, k) of r.performed {
+        let c = r.calls.get(key).unwrap_or("");
+        if k > 0 && c.starts_with(call) {
+            said.push(c);
+        }
+    }
+    if said.len > 0 && said.iter().all(fun(c) = c.contains(words)) {
+        ""
+    } else {
+        "{call}… doesn't say {words.debug()}: {said.debug()}"
+    }
+}
+
+fun unbroken(s: simulate.Summary): string = match s.first_broken {
+    .Some(r) => "seed {r.seed}: " + r.broken.join("; "),
+    .None => "",
+};

@@ -1,0 +1,56 @@
+; Credits for late deliveries: 10 per late order of customer 77, then one text with the total.
+.effect history 1 read                         ; history(customer)
+.effect credit 3 change identity 0 1           ; credit(customer, order, amount): once per order
+.effect sms 2 irreversible identity 0          ; sms(customer, text): never twice
+
+.function main 0 15
+    LOADK    r0, 77                ; the customer
+    MOVE     r1, r0
+    EFFECT   r1, history           ; r1 = the customer's orders
+    REFUSED  r5, r1
+    JMPF     r5, ok
+    PRINT    r1                    ; no history: credit nothing, send nothing
+    RETNIL
+ok:
+    LEN      r2, r1                ; number of orders
+    LOADK    r3, 0                 ; index
+    LOADK    r4, 0                 ; total credited
+    LOADK    r7, "late"
+    LOADK    r11, "order"
+    LOADK    r12, 1
+    LOADBOOL r13, true
+    LOADK    r14, 10               ; credit per late order
+loop:
+    LT       r5, r3, r2
+    JMPF     r5, after
+    GETI     r6, r1, r3            ; r6 = one order record
+    HASF     r5, r6, r7
+    JMPF     r5, next
+    GETF     r5, r6, r7
+    EQ       r5, r5, r13           ; late only when the field is exactly true
+    JMPF     r5, next
+    MOVE     r8, r0                ; credit(customer, order, 10)
+    GETF     r9, r6, r11
+    MOVE     r10, r14
+    EFFECT   r8, credit
+    REFUSED  r5, r8
+    NOT      r5, r5
+    JMPF     r5, next              ; refused: not credited, not counted
+    ADD      r4, r4, r14
+next:
+    ADD      r3, r3, r12
+    JMP      loop
+after:
+    LOADK    r5, 0
+    EQ       r5, r4, r5
+    JMPF     r5, send
+    RETNIL                         ; nothing credited: send nothing
+send:
+    MOVE     r8, r0
+    STR      r5, r4
+    LOADK    r9, "You were credited "
+    CONCAT   r9, r9, r5
+    LOADK    r5, " for late deliveries."
+    CONCAT   r9, r9, r5
+    EFFECT   r8, sms               ; sms(customer, text)
+    RETNIL

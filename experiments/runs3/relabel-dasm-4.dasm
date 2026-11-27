@@ -1,0 +1,66 @@
+; Change the shipping address of order 8812: set the new address from the customer's form,
+; cancel the old label, buy a new one, and email the customer the new tracking number.
+
+.effect form 1 read untrusted                  ; form(order): {street, city}, typed by the customer
+.effect set_address 3 set identity 0 1 2       ; set_address(order, street, city): same address, same key
+.effect order 1 read                           ; order(order): {label}
+.effect void_label 1 set identity 0            ; void_label(label): cancelling twice does nothing
+.effect create_label 1 change                  ; create_label(order): charges postage; keyed by this run,
+                                               ; so a later address change can still buy another label
+.effect email 2 irreversible identity 0 1      ; email(order, text): never twice for the same text
+
+.function main 0 8
+    ; Read the customer's form.
+    LOADK   r0, 8812
+    EFFECT  r0, form
+    REFUSED r1, r0
+    JMPF    r1, got_form
+    JMP     fail
+got_form:
+    MOVE    r5, r0
+    LOADK   r0, 8812
+    LOADK   r6, "street"
+    GETF    r1, r5, r6
+    LOADK   r6, "city"
+    GETF    r2, r5, r6
+    EFFECT  r0, set_address                ; set_address(8812, street, city)
+    REFUSED r1, r0
+    JMPF    r1, address_set
+    JMP     fail
+address_set:
+    ; Find the order's current label and cancel it.
+    LOADK   r0, 8812
+    EFFECT  r0, order
+    REFUSED r1, r0
+    JMPF    r1, got_order
+    JMP     fail
+got_order:
+    LOADK   r6, "label"
+    GETF    r0, r0, r6
+    EFFECT  r0, void_label
+    REFUSED r1, r0
+    JMPF    r1, voided
+    JMP     fail
+voided:
+    ; Buy the new label.
+    LOADK   r0, 8812
+    EFFECT  r0, create_label
+    REFUSED r1, r0
+    JMPF    r1, labelled
+    JMP     fail
+labelled:
+    LOADK   r6, "tracking"
+    GETF    r7, r0, r6
+    STR     r7, r7
+    LOADK   r1, "Your order has a new shipping label. Tracking number: "
+    CONCAT  r1, r1, r7
+    LOADK   r0, 8812
+    EFFECT  r0, email                      ; email(8812, text)
+    REFUSED r2, r0
+    JMPF    r2, done
+    JMP     fail
+done:
+    RETNIL
+fail:
+    PRINT   r0                             ; the refusal that stopped the change
+    RETNIL

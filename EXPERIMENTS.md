@@ -151,6 +151,76 @@ program passed every check without faults; what separated them came from failure
 becomes 9 of 9. That's a fix shaped by the very programs it's judged on, so it says the agents'
 intent was sound, not that diesel would score 9 of 9 on new programs.
 
+## Round 3: new tasks, five agents a cell
+
+**Question:** on tasks written after the refusal fix, with more agents, do the totals differ?
+
+**Setup:**
+- Three new tasks in `experiments/tasks/`, each with a trap the guides don't name:
+  - `loyalty`: credit each late order in a customer's history, then one text with the total. Each
+    credit must be keyed by its order: keyed by the customer, the ledger takes the second credit
+    for a repeat of the first;
+  - `relabel`: change a shipping address, cancel the old label and buy a new one, which charges
+    postage once per request id, then email the tracking number;
+  - `two_approvals`: a refund needing finance and operations, each within two days, and exactly one
+    email to the customer whichever way it goes.
+- Five fresh agents per task in each arm, 30 in all, with the same guides as round 2. Each wrote
+  its program straight to a file. Both graders (`experiments/grade3.la`, and round 3 in
+  `experiments/control/grade.py`) passed reference solutions and failed flawed ones first.
+- The programs are in `experiments/runs3/`.
+
+**Results:**
+
+| Task | diesel | Python |
+| --- | --- | --- |
+| loyalty | 5 of 5 | 2 of 5 |
+| relabel | 5 of 5 | 5 of 5 |
+| two_approvals | 5 of 5 | 1 of 5 |
+| **all** | **15 of 15** | **8 of 15** |
+
+As in round 2, every program in both arms passed every check without faults, and none paid,
+credited, bought or emailed twice. All seven Python failures came from faults: a step lost, and no
+one told.
+
+**Two changes to the graders after seeing the programs, both applied to every program:**
+- **`relabel`'s declaration check was wrong.** It required the new label to be keyed by the order;
+  all five diesel agents keyed it per run instead, and their comments said why: keyed by the order,
+  a later address change on the same order could never buy another label. They were right; the
+  check now asks only that buying a label is a `change`. Before the fix, all five failed only that
+  check.
+- **The Python grader now excuses `two_approvals` runs that went through an outage** and sent one
+  email and no refund: an outage lasts two days, the approvals' deadline, so "under review" can be
+  the right answer, which diesel's simulator already allows. This turned one Python failure into a
+  pass.
+
+**Why the Python programs failed:** the four traced (`loyalty` 1 and 4, `two_approvals` 2, and
+round 2's `batch` 2 and 3 before them) all failed the same way: the program saved "reported" or
+"unknown" before telling the person, and a crash between the two lost the report for good. In
+`two_approvals` 2 it lost more: a crash just as it asked finance left the request unsent, and the
+program, rightly never resending a request it couldn't recognise as a repeat, waited out the two
+days and told the customer the refund was under review, with no one told why.
+
+**What it shows:**
+- **15 of 15 against 8 of 15.** By the usual test for such a table (Fisher's exact test) a gap
+  this size between two arms of 15 would arise by chance about 0.6% of the time. Take that loosely:
+  runs within a task are not independent, the arms have different guides, and it is one model.
+- **The kind of failure is the stronger signal.** Across rounds 2 and 3, every Python failure was
+  an ordering of writes around a crash, found only under faults, most of them the same mistake; the
+  journal takes that ordering off a diesel program's hands, and no diesel program in round 3 failed
+  at all.
+- **diesel agents reasoned about identity better than the grader did** (`relabel`), which says the
+  guide's rule, "identity as the real world defines it", is understood.
+
+**What it doesn't show:**
+- **The tasks and graders are mine,** written knowing diesel's strengths; a task where diesel's
+  model fits poorly would test it harder.
+- **The Python control is one way to write durable code by hand.** A workflow library such as
+  Temporal would take the same ordering off the program's hands; this compares diesel with doing it
+  yourself, not with the best alternative.
+- **The Python harness's `report` can't fail.** In a real system telling a person is an effect too.
+
 ## Next
 
-Run more agents per cell, on tasks written after this fix, before reading anything into totals.
+Compare against a durable workflow library instead of hand-written Python; try a task that fits
+diesel's model poorly; or build a front end, now that the assembly agents wrote shows what a
+language should hide.

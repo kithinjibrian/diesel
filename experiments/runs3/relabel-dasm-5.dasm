@@ -1,0 +1,56 @@
+; Change the shipping address of order 8812: update the address, cancel the
+; old label, buy a new one, and email the customer the new tracking number.
+
+.effect form 1 read untrusted            ; form(order): {street, city}, typed by the customer
+.effect set_address 3 set                ; set_address(order, street, city); an order may change address again later
+.effect order 1 read                     ; order(order): {label}
+.effect void_label 1 set identity 0      ; void_label(label): a label is cancelled once
+.effect create_label 1 change            ; create_label(order): {label, tracking}; an order may get several labels over time
+.effect email 2 irreversible             ; email(order, text)
+
+.function main 0 6
+    LOADK   r0, 8812
+    EFFECT  r0, form
+    REFUSED r1, r0
+    JMPF    r1, got_form
+    PRINT   r0                    ; refused: nothing to act on
+    RETNIL
+got_form:
+    MOVE    r5, r0                ; r5 = the form
+    LOADK   r3, "street"
+    HASF    r4, r5, r3
+    JMPF    r4, bad_form
+    GETF    r1, r5, r3
+    LOADK   r3, "city"
+    HASF    r4, r5, r3
+    JMPF    r4, bad_form
+    GETF    r2, r5, r3
+
+    ; set_address(8812, street, city)
+    LOADK   r0, 8812
+    EFFECT  r0, set_address
+
+    ; the old label
+    LOADK   r0, 8812
+    EFFECT  r0, order
+    LOADK   r3, "label"
+    GETF    r0, r0, r3
+    EFFECT  r0, void_label
+
+    ; a new label
+    LOADK   r0, 8812
+    EFFECT  r0, create_label
+    LOADK   r3, "tracking"
+    GETF    r1, r0, r3
+    STR     r1, r1
+    LOADK   r2, "Your order has a new shipping label. Tracking number: "
+    CONCAT  r1, r2, r1
+
+    ; email(8812, text)
+    LOADK   r0, 8812
+    EFFECT  r0, email
+    RETNIL
+bad_form:
+    LOADK   r0, "the form has no street or city"
+    PRINT   r0
+    RETNIL

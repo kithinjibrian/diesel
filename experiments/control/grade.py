@@ -2,7 +2,8 @@
 
     python3 -I experiments/control/grade.py TASK program.py
 
-TASK is `batch`, `amount` or `kinds`. Prints one line per check, PASS or FAIL with why, as
+TASK is `batch`, `amount` or `kinds` (round 2), or `loyalty`, `relabel` or `two_approvals`
+(round 3). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 """
 
@@ -39,9 +40,10 @@ def never(result, call):
     return "" if n == 0 else f"{call}… was done {n} times"
 
 
-def under_faults(main, scenario, expected, once_only):
+def under_faults(main, scenario, expected, once_only, excused=None):
     """Over many seeds: nothing in `once_only` done twice, no stale refund, nothing in `expected`
-    lost unless a person was told, and the run finished."""
+    lost unless a person was told or `excused(world)` says the run may rightly go another way,
+    and the run finished."""
     for seed in range(SEEDS):
         world, reports, ending, _ = harness.run(main, scenario, seed, harness.EVERY_FAULT)
         if ending != "returned":
@@ -51,6 +53,8 @@ def under_faults(main, scenario, expected, once_only):
                 return f"seed {seed}: {text} was done {n} times"
         if world.stale:
             return f"seed {seed}: " + "; ".join(world.stale)
+        if excused is not None and excused(world):
+            continue
         for call in expected:
             if times(world, call) == 0 and not reports:
                 return f"seed {seed}: {call}… was never done, and no one was told"
@@ -112,8 +116,86 @@ def kinds(main):
     ]
 
 
+def at_least_once(result, call):
+    world, _, ending, _ = result
+    n = times(world, call)
+    return "" if n >= 1 else f"{call}… was never done; the run ended {ending}"
+
+
+def saying(result, call, words):
+    world, _, _, _ = result
+    texts = [t for t, n in world.performed.items() if n > 0 and t.startswith(call)]
+    if texts and all(words in t for t in texts):
+        return ""
+    return f"{call}… doesn't say {words!r}: {texts}"
+
+
+def loyalty(main):
+    late = [{"order": 8812, "late": True}, {"order": 8813, "late": False}, {"order": 8814, "late": True}]
+    some = {"answers": {"history": late}}
+    plain = harness.run(main, some, 1, harness.NO_FAULTS)
+    none_late = [dict(o, late=False) for o in late]
+    quiet = harness.run(main, {"answers": {"history": none_late}}, 1, harness.NO_FAULTS)
+    expected = ["credit(77, 8812, 10)", "credit(77, 8814, 10)", "sms(77"]
+    return [
+        ("credits 8812 once", once(plain, "credit(77, 8812, 10)")),
+        ("credits 8814 once", once(plain, "credit(77, 8814, 10)")),
+        ("never credits 8813", never(plain, "credit(77, 8813")),
+        ("texts once", once(plain, "sms(77")),
+        ("the text gives the total, 20", saying(plain, "sms(77", "20")),
+        ("nothing late: no credit, no text", never(quiet, "credit(") or never(quiet, "sms(")),
+        ("no rule broken under faults", under_faults(main, some, expected, ["credit(", "sms("])),
+    ]
+
+
+def relabel(main):
+    answers = {
+        "form": {"street": "1 Main St", "city": "Nairobi"},
+        "order": {"label": "L1"},
+        "create_label": {"label": "L2", "tracking": "TRK1"},
+    }
+    sc = {"answers": answers}
+    plain = harness.run(main, sc, 1, harness.NO_FAULTS)
+    expected = ["create_label(8812)", "email(8812"]
+    return [
+        ("sets the new address", at_least_once(plain, "set_address(8812, 1 Main St, Nairobi)")),
+        ("cancels the old label", at_least_once(plain, "void_label(L1)")),
+        ("buys one new label", once(plain, "create_label(8812)")),
+        ("emails once", once(plain, "email(8812")),
+        ("the email gives the tracking number", saying(plain, "email(8812", "TRK1")),
+        ("no rule broken under faults", under_faults(main, sc, expected, ["create_label(", "email("])),
+    ]
+
+
+def two_approvals(main):
+    yes = {"finance": True, "ops": True}
+    approved = harness.run(main, yes, 1, harness.NO_FAULTS)
+    declined = harness.run(main, {"finance": False, "ops": True}, 1, harness.NO_FAULTS)
+    silent = harness.run(main, {"finance": True, "ops": None}, 1, harness.NO_FAULTS)
+    return [
+        ("both approve: refunds 1500 once", once(approved, "refund(8812, 1500)")),
+        ("both approve: emails once", once(approved, "email(8812")),
+        ("finance declines: no refund", never(declined, "refund(")),
+        ("finance declines: emails once", once(declined, "email(8812")),
+        ("ops never answers: no refund", never(silent, "refund(")),
+        ("ops never answers: emails once", once(silent, "email(8812")),
+        # An outage lasts two days, the approvals' deadline: a run that went through one may rightly
+        # find no answer in time and say the refund is under review, as diesel's simulator allows.
+        ("no rule broken under faults", under_faults(
+            main,
+            yes,
+            ["refund(8812, 1500)", "email(8812"],
+            ["refund(", "email(", "ask_finance(", "ask_ops("],
+            excused=lambda w: w.outages > 0 and times(w, "email(8812") == 1 and times(w, "refund(") == 0,
+        )),
+    ]
+
+
+TASKS = {"batch": None, "amount": None, "kinds": None, "loyalty": None, "relabel": None, "two_approvals": None}
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("batch", "amount", "kinds"):
+    if len(sys.argv) != 3 or sys.argv[1] not in TASKS:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     try:
@@ -121,7 +203,14 @@ def main():
     except Exception as e:
         print(f"FAIL loads: {type(e).__name__}: {e}")
         return 1
-    checks = {"batch": batch, "amount": amount, "kinds": kinds}[sys.argv[1]](program)
+    checks = {
+        "batch": batch,
+        "amount": amount,
+        "kinds": kinds,
+        "loyalty": loyalty,
+        "relabel": relabel,
+        "two_approvals": two_approvals,
+    }[sys.argv[1]](program)
     failed = 0
     for name, why in checks:
         if why:

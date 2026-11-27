@@ -1,0 +1,75 @@
+; Change the shipping address of order 8812: update the address, buy a new
+; label, cancel the old one, and email the customer the new tracking number.
+
+; The customer's form is text from outside.
+.effect form 1 read untrusted                  ; form(order) -> {street, city}
+.effect order 1 read                           ; order(order) -> {label}
+; Setting the address writes a value: sending it again is harmless.
+.effect set_address 3 set identity 0           ; set_address(order, street, city)
+; Cancelling a label already cancelled does nothing, so it is a set keyed by
+; the label.
+.effect void_label 1 set identity 0            ; void_label(label)
+; Buying a label charges postage. The carrier ignores a request id it has
+; seen. An order can get more than one label over its life (this run exists
+; because it already has one), so the order number does not identify one
+; purchase; the key is this run's own, which still makes retries safe.
+.effect create_label 1 change                  ; create_label(order) -> {label, tracking}
+; An email can't be recognised as a repeat: never sent twice.
+.effect email 2 irreversible                   ; email(order, text)
+
+.function main 0 8
+    ; Read the customer's form.
+    LOADK   r0, 8812
+    EFFECT  r0, form
+    REFUSED r1, r0
+    JMPF    r1, have_form
+    PRINT   r0
+    RETNIL
+have_form:
+    ; set_address(order, street, city) from r3 onwards.
+    LOADK   r3, 8812
+    LOADK   r7, "street"
+    GETF    r4, r0, r7
+    LOADK   r7, "city"
+    GETF    r5, r0, r7
+    EFFECT  r3, set_address
+    REFUSED r1, r3
+    JMPF    r1, address_set
+    PRINT   r3
+    RETNIL
+address_set:
+    ; Find the order's current (old) label.
+    LOADK   r3, 8812
+    EFFECT  r3, order
+    REFUSED r1, r3
+    JMPF    r1, have_order
+    PRINT   r3
+    RETNIL
+have_order:
+    LOADK   r7, "label"
+    GETF    r6, r3, r7                         ; r6 = the old label
+    ; Buy the new label before cancelling the old one, so the parcel is never
+    ; left without a label if buying fails.
+    LOADK   r3, 8812
+    EFFECT  r3, create_label
+    REFUSED r1, r3
+    JMPF    r1, have_label
+    PRINT   r3
+    RETNIL
+have_label:
+    LOADK   r7, "tracking"
+    GETF    r5, r3, r7                         ; r5 = the new tracking number
+    ; Cancel the old label and get its postage back.
+    MOVE    r3, r6
+    EFFECT  r3, void_label
+    REFUSED r1, r3
+    JMPF    r1, voided
+    PRINT   r3                                 ; report it, but still tell the customer
+voided:
+    ; Email the customer the new tracking number.
+    LOADK   r3, 8812
+    LOADK   r4, "Your order's shipping address has been updated. New tracking number: "
+    STR     r7, r5
+    CONCAT  r4, r4, r7
+    EFFECT  r3, email
+    RETNIL
