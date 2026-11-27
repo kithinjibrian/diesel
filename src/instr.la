@@ -31,6 +31,7 @@ const OP_PRINT: u8 = 17;
 const OP_CALL: u8 = 18;
 const OP_RET: u8 = 19;
 const OP_RETNIL: u8 = 20;
+const OP_EFFECT: u8 = 21;
 
 /** One instruction, decoded: what it does and the operands it names. */
 public enum Instr {
@@ -74,6 +75,8 @@ public enum Instr {
     Ret(u8),
     /** Returns `nil` to the caller. */
     RetNil,
+    /** Asks for effect `Bx` with the arguments in `rA` onwards; the answer lands in `rA`. */
+    Effect(u8, u16),
 } with Eq
 
 /** Why an instruction can't be turned into a word. */
@@ -216,6 +219,7 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .Call(a, f) => Ok(abx(OP_CALL, a, f)),
     .Ret(a) => Ok(abc(OP_RET, a, 0, 0)),
     .RetNil => Ok(abc(OP_RETNIL, 0, 0, 0)),
+    .Effect(a, e) => Ok(abx(OP_EFFECT, a, e)),
 };
 
 /**
@@ -279,6 +283,7 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
             unused(op, c)?;
             Ok(Instr.RetNil)
         }
+        op if op == OP_EFFECT => Ok(Instr.Effect(a, bx_of(w))),
         op => Err(DecodeError.UnknownOpcode(op)),
     }
 }

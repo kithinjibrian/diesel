@@ -4,7 +4,7 @@ import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
 import diesel.program { Program };
 import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.vm { Vm, Stop };
 
 // Helpers. Sources are written as a list of lines, joined with line
 // breaks, since a Lugha string can't span lines. Most instructions are
@@ -56,7 +56,7 @@ fun fact_source(): string[] = [
 @test
 fun fact_assembles_loads_and_runs() {
     let mut machine = Vm.new(load.load(assembled(fact_source())).unwrap());
-    assert_eq(machine.run(), Ok(Value.Nil));
+    assert_eq(machine.run(), Ok(Stop.Done(Value.Nil)));
     assert_eq(machine.output(), ["3628800"]);
 }
 

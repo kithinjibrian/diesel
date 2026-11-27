@@ -2,7 +2,7 @@ import diesel.assembler;
 import diesel.disassembler;
 import diesel.instr { Instr };
 import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function };
+import diesel.program { Program, Function, Effect };
 import diesel.value { Value };
 
 // Helpers.
@@ -216,7 +216,13 @@ fun an_entry_line_when_the_entry_isnt_main() {
 fun functions_without_names_print_by_number() {
     let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.RetNil]);
     let other = function(0, 1, [Instr.RetNil]);
-    let p = Program { constants: [Value.Int(5)], functions: [main, other], entry: 0, names: [] };
+    let p = Program {
+        constants: [Value.Int(5)],
+        functions: [main, other],
+        effects: [],
+        entry: 0,
+        names: [],
+    };
     assert_eq(lines_of(p), [
         ".entry f0",
         "",
@@ -238,6 +244,7 @@ fun names_the_text_cant_use_print_by_number() {
     let p = Program {
         constants: [],
         functions: [f, f, f, f, f],
+        effects: [],
         entry: 0,
         names: ["main", "", "r1", "two words", "main"],
     };
@@ -254,7 +261,13 @@ fun names_the_text_cant_use_print_by_number() {
 @test
 fun a_program_with_unusable_names_still_assembles_back_to_its_meaning() {
     let f = function(0, 1, [Instr.RetNil]);
-    let p = Program { constants: [], functions: [f, f], entry: 1, names: ["x y", "main"] };
+    let p = Program {
+        constants: [],
+        functions: [f, f],
+        effects: [],
+        entry: 1,
+        names: ["x y", "main"],
+    };
     let back = assembler.assemble(text_of(p)).unwrap();
     assert_eq(back.functions, p.functions);
     assert_eq(back.entry, 1);
@@ -308,6 +321,7 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
     let p = Program {
         constants: [],
         functions: [function(0, 1, [Instr.RetNil])],
+        effects: [],
         entry: 3,
         names: [],
     };
@@ -315,4 +329,19 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
         disassembler.disassemble(p),
         Err(LoadError { function: 3, at: None, problem: Problem.NoEntry }),
     );
+}
+
+// Effects.
+
+@test
+fun an_effect_prints_by_number() {
+    let main = function(0, 2, [Instr.Effect(1, 0), Instr.RetNil]);
+    let p = Program {
+        constants: [],
+        functions: [main],
+        effects: [Effect { name: "approve", params: 1 }],
+        entry: 0,
+        names: ["main"],
+    };
+    assert(lines_of(p).iter().any(fun(l) = l == "    EFFECT   r1, e0"));
 }

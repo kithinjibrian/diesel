@@ -39,6 +39,8 @@ public fun assemble(text: string): Result<Program, AsmError> {
     Ok(Program {
         constants: reading.constants,
         functions: functions,
+        // Assembly text can't declare effects yet.
+        effects: [],
         entry: entry,
         names: reading.drafts.map(fun(d) = d.name),
     })

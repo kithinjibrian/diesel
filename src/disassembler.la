@@ -110,6 +110,8 @@ fun line(i: Instr, at: i64, constants: Value[], names: string[]): string = match
     .Call(a, f) => op("CALL", [reg(a), names[f]]),
     .Ret(a) => op("RET", [reg(a)]),
     .RetNil => op("RETNIL", []),
+    // Effects have no assembly text yet; eN names effect N until they do.
+    .Effect(a, e) => op("EFFECT", [reg(a), "e{e}"]),
 };
 
 /**

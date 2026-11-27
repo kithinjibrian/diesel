@@ -1,6 +1,6 @@
 /**
- * A program as its sections: the constants it uses, its functions, and
- * the function that runs first.
+ * A program as its sections: the constants it uses, its functions, the
+ * effects it may ask for, and the function that runs first.
  *
  * Doesn't check that a program makes sense: anyone can build one, right
  * or wrong, and `load` decides whether it can run.
@@ -18,12 +18,25 @@ public struct Function {
     public code: u32[],
 } with Eq
 
+/**
+ * One effect a program may ask for: something only the outside world can
+ * do, which the VM hands to whoever runs it.
+ */
+public struct Effect {
+    /** How the host knows what is asked: required, and unique in the program. */
+    public name: string,
+    /** How many arguments an `EFFECT` passes. */
+    public params: u16,
+} with Eq
+
 /** A whole program: its sections. */
 public struct Program {
     /** Every constant the program uses; `LOADK` names one by its position. */
     public constants: Value[],
     /** Every function; `CALL` names one by its position. */
     public functions: Function[],
+    /** Every effect the program may ask for; `EFFECT` names one by its position. */
+    public effects: Effect[],
     /** The position of the function that runs first. */
     public entry: u16,
     /**

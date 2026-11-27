@@ -218,6 +218,8 @@ fun every_instruction_survives_encode_then_decode() {
         Instr.Call(2, 1),
         Instr.Ret(1),
         Instr.RetNil,
+        Instr.Effect(4, 2),
+        Instr.Effect(255, 65535),
     ];
     for i of all {
         let word = instr.encode(i).unwrap();
@@ -243,6 +245,7 @@ fun every_valid_word_survives_decode_then_encode() {
         0x00010212,
         0x00000113,
         0x00000014,
+        0x00020415,
     ];
     for w of words {
         let i = instr.decode(w).unwrap();
@@ -259,7 +262,7 @@ fun opcode_zero_is_refused() {
 
 @test
 fun opcodes_past_the_last_are_refused() {
-    assert_eq(instr.decode(21), Err(DecodeError.UnknownOpcode(21)));
+    assert_eq(instr.decode(22), Err(DecodeError.UnknownOpcode(22)));
     assert_eq(instr.decode(255), Err(DecodeError.UnknownOpcode(255)));
 }
 

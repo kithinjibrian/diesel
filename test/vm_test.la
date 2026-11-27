@@ -2,7 +2,7 @@ import diesel.value { Value };
 import diesel.program { Program, Function };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
-import diesel.vm { Vm, RunError, Fault };
+import diesel.vm { Vm, RunError, Fault, Stop };
 
 // Helpers. Every program here is one function with no parameters, the
 // entry. Constants may be any value, so a test puts its operands in the
@@ -12,13 +12,23 @@ import diesel.vm { Vm, RunError, Fault };
 fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
     let code = is.map(fun(i) = instr.encode(i).unwrap());
     let f = Function { params: 0, registers: registers, code: code };
-    load.load(Program { constants: constants, functions: [f], entry: 0, names: [] }).unwrap()
+    load.load(Program {
+        constants: constants,
+        functions: [f],
+        effects: [],
+        entry: 0,
+        names: [],
+    }).unwrap()
 }
 
 /** Runs a program and gives back its result and everything it printed. */
 fun ran(registers: u16, constants: Value[], is: Instr[]): (Result<Value, RunError>, string[]) {
     let mut machine = Vm.new(loaded(registers, constants, is));
-    let r = machine.run();
+    let r: Result<Value, RunError> = match machine.run() {
+        .Ok(.Done(v)) => Ok(v),
+        .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
+        .Err(e) => Err(e),
+    };
     (r, machine.output())
 }
 

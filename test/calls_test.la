@@ -2,7 +2,7 @@ import diesel.value { Value };
 import diesel.program { Program, Function };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
-import diesel.vm { Vm, RunError, Fault };
+import diesel.vm { Vm, RunError, Fault, Stop };
 
 // Helpers. Function 0 is always the entry.
 
@@ -17,6 +17,7 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Program {
     constants: constants,
     functions: functions,
+    effects: [],
     entry: 0,
     names: [],
 }).unwrap();
@@ -24,14 +25,21 @@ fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Progra
 /** Runs a program with the usual frame limit; gives back its result and what it printed. */
 fun ran(constants: Value[], functions: Function[]): (Result<Value, RunError>, string[]) {
     let mut machine = Vm.new(loaded(constants, functions));
-    let r = machine.run();
+    let r = finished(machine.run());
     (r, machine.output())
 }
+
+/** A run's result, for programs that ask for no effects: what they returned, or their fault. */
+fun finished(r: Result<Stop, RunError>): Result<Value, RunError> = match r {
+    .Ok(.Done(v)) => Ok(v),
+    .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
+    .Err(e) => Err(e),
+};
 
 /** Runs a program allowing at most `limit` frames; gives back its result. */
 fun ran_with_limit(limit: i64, functions: Function[]): Result<Value, RunError> {
     let mut machine = Vm.with_frame_limit(loaded([], functions), limit);
-    machine.run()
+    finished(machine.run())
 }
 
 /** The fault of a run in function `f` at instruction `at`. */
@@ -183,7 +191,7 @@ fun each_return_removes_the_window_its_call_added() {
     // fact(10) goes eleven frames deep; once it is back in main, only main's
     // one register is left.
     let mut machine = Vm.new(loaded([int(10), int(1)], [fact_main(), fact()]));
-    assert_eq(machine.run(), Ok(int(3628800)));
+    assert_eq(machine.run(), Ok(Stop.Done(int(3628800))));
     assert_eq(machine.stack_len(), 1);
 }
 
@@ -204,7 +212,7 @@ fun calls_in_a_loop_dont_grow_the_stack() {
     ]);
     let work = function(0, 4, [Instr.RetNil]);
     let mut machine = Vm.new(loaded([int(5), int(1), int(0)], [main, work]));
-    assert_eq(machine.run(), Ok(Value.Nil));
+    assert_eq(machine.run(), Ok(Stop.Done(Value.Nil)));
     assert_eq(machine.stack_len(), 3);
 }
 

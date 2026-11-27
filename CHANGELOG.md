@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## Programs ask for effects, and the VM yields
+
+- A program has an effects section: each effect a name, required and unique, and a parameter
+  count. `load` checks it, and `Loaded.effects()` gives it back.
+- `EFFECT rA, eN` (opcode 21) asks for effect `N` with the arguments in `rA` onwards. The VM never
+  performs it: `run` stops and returns `Stop.Yield(Request)`, with the effect's number, name and
+  arguments. `resume(answer)` puts the answer in `rA` and runs on.
+- `run` and `resume` return `Stop.Done(value)` when the entry function returns. Resuming when
+  nothing waits, or running while something does, is an error that leaves the VM unchanged.
+- The runner performs no effects: a program that asks for one fails with `Unanswered`.
+- Assembly text can't declare or ask for effects yet; the disassembler prints `EFFECT rA, eN`.
+
 ## A runner runs assembly files
 
 - `lughac run examples/run.la -- FILE` assembles, loads and runs a diesel assembly file, printing

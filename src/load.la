@@ -8,7 +8,7 @@
  */
 
 import value { Value };
-import program { Program, Function };
+import program { Program, Function, Effect };
 import instr { Instr, DecodeError };
 
 /** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
@@ -18,6 +18,7 @@ const MAX_REGISTERS: u16 = 256;
 public struct Loaded {
     private constants: Value[],
     private functions: LoadedFunction[],
+    private effects: Effect[],
     private entry: u16,
 } with Eq
 
@@ -37,6 +38,9 @@ impl Loaded {
 
     /** Returns the number of the function that runs first. */
     fun entry(self): u16 = self.entry;
+
+    /** Returns the effects the program may ask for, in their numbered order. */
+    public fun effects(self): Effect[] = self.effects;
 }
 
 impl LoadedFunction {
@@ -52,7 +56,7 @@ impl LoadedFunction {
 
 /** Where a program can't run, and why. */
 public struct LoadError {
-    /** The number of the function the problem is in. */
+    /** The number of the function the problem is in; -1 when it is in no function. */
     public function: i64,
     /** The position of the instruction the problem is in, if it is in one. */
     public at: Option<i64>,
@@ -80,8 +84,14 @@ public enum Problem {
     JumpOutside(i64),
     /** A `CALL` names a function that doesn't exist; holds its number. */
     NoFunction(u16),
-    /** A `CALL`'s arguments run past the caller's window; holds `A` and how many. */
+    /** A `CALL`'s or `EFFECT`'s arguments run past the window; holds `A` and how many. */
     ArgumentsOutside(u8, u16),
+    /** An `EFFECT` names an effect that doesn't exist; holds its number. */
+    NoEffect(u16),
+    /** An effect has an empty name; holds its number. */
+    EffectUnnamed(i64),
+    /** Two effects share a name; holds it. */
+    EffectNamedTwice(string),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -98,6 +108,9 @@ impl Display for Problem {
         .JumpOutside(to) => "the jump lands at {to}, outside the function's code",
         .NoFunction(f) => "function f{f} doesn't exist",
         .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
+        .NoEffect(e) => "effect e{e} doesn't exist",
+        .EffectUnnamed(e) => "effect e{e} has no name",
+        .EffectNamedTwice(name) => "two effects are named \"{name}\"",
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -105,17 +118,29 @@ impl Display for Problem {
 impl Display for LoadError {
     fun show(self): string = match self.at {
         .Some(at) => "function {self.function}, instruction {at}: {self.problem}",
-        .None => "function {self.function}: {self.problem}",
+        // A problem with the effects section belongs to no function.
+        .None => if self.function < 0 {
+            "{self.problem}"
+        } else {
+            "function {self.function}: {self.problem}"
+        },
     };
 }
 
 /**
  * Checks a program and gives it back ready to run.
  *
- * Errors: a `LoadError` for the first problem found, checking the entry,
- * then each function in order, then each instruction in order.
+ * Errors: a `LoadError` for the first problem found, checking the effects,
+ * then the entry, then each function in order, then each instruction in
+ * order.
  */
 public fun load(p: Program): Result<Loaded, LoadError> {
+    match check_effects(p.effects) {
+        .Ok(_) => {}
+        .Err(problem) => {
+            return Err(LoadError { function: -1, at: None, problem: problem });
+        }
+    }
     if p.entry as i64 >= p.functions.len {
         return Err(LoadError { function: p.entry as i64, at: None, problem: Problem.NoEntry });
     }
@@ -131,7 +156,22 @@ public fun load(p: Program): Result<Loaded, LoadError> {
     for n in 0..p.functions.len {
         functions.push(load_function(p, n)?);
     }
-    Ok(Loaded { constants: p.constants, functions: functions, entry: p.entry })
+    Ok(Loaded { constants: p.constants, functions: functions, effects: p.effects, entry: p.entry })
+}
+
+/** Checks that every effect has a name, and no two share one: a host knows effects by name. */
+private fun check_effects(effects: Effect[]): Result<(), Problem> {
+    let mut seen: Set<string> = Set {};
+    for n in 0..effects.len {
+        let name = effects[n].name;
+        if name == "" {
+            return Err(Problem.EffectUnnamed(n));
+        }
+        if !seen.insert(name) {
+            return Err(Problem.EffectNamedTwice(name));
+        }
+    }
+    Ok(())
 }
 
 /** Checks function `n` of a program and decodes its code. */
@@ -195,6 +235,16 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
             }
             Ok(())
         }
+        .Effect(a, e) => {
+            if e as i64 >= p.effects.len {
+                return Err(Problem.NoEffect(e));
+            }
+            let n = p.effects[e].params;
+            if a as i64 + n as i64 > f.registers as i64 {
+                return Err(Problem.ArgumentsOutside(a, n));
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -241,4 +291,5 @@ private fun registers(i: Instr): u8[] = match i {
     .Call(a, _) => [a],
     .Ret(a) => [a],
     .RetNil => [],
+    .Effect(a, _) => [a],
 };

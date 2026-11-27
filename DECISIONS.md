@@ -16,8 +16,8 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **Effects:** how a program asks for an effect (decision 16 says the VM stops and hands the
-  request to its caller), how effects are declared, and whether `PRINT` becomes the first one.
+- **Effects:** how effects are declared beyond a name and a parameter count, how a host says an
+  effect failed or its outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
 ---
@@ -524,3 +524,30 @@ deterministic and testable, extends the rule that the VM core takes no capabilit
 same run be driven live, from a journal, or by a simulator, by changing only the host.
 
 **Rules out:** I/O instructions in the VM, and the VM calling back into host code while it runs.
+
+### 17. `EFFECT` asks for an effect, and the VM yields until it gets the answer
+
+**Decision:** A program has an effects section: each effect has a name, required and unique, and a
+parameter count; its number is its position. One instruction asks for one:
+
+| Opcode | Instruction | Format | Does |
+| --- | --- | --- | --- |
+| 21 | `EFFECT` | ABx | asks for effect `Bx`; its arguments are registers `A` onwards, and the answer lands in `A` |
+
+At `EFFECT`, the VM copies the arguments into a request (the effect's number, name and
+arguments), remembers which register waits, moves past the instruction and stops. `run` and
+`resume` give back either `Done` with what the entry function returned, or `Yield` with the
+request. `resume(answer)` puts the answer in the waiting register and runs on. Resuming when
+nothing waits, or running while something does, is a fault that leaves the VM as it was.
+
+`load` checks that every effect is named, that no two share a name, that each `EFFECT` names an
+effect that exists, and that its arguments stay inside the function's registers.
+
+**Why:** It is decision 16 made concrete. Copying `CALL`'s shape means one way of passing
+arguments to learn, and room for 65 536 effects. The name is required, unlike a function's,
+because a host can't perform an effect it can't identify, and it travels in the request so a host
+needs only the request. Stopping costs nothing because calls keep their frames as data: the VM's
+whole state is in the `Vm` value at every instruction, so yielding is returning from the run loop.
+
+**Rules out, for now:** a host saying an effect failed, rather than giving a value; checking the
+kind of the answer; and limits on how often a program yields.

@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function };
+import diesel.program { Program, Function, Effect };
 import diesel.instr { Instr, DecodeError };
 import diesel.load { LoadError, Problem };
 
@@ -17,6 +17,7 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun with_functions(functions: Function[]): Program = Program {
     constants: [],
     functions: functions,
+    effects: [],
     entry: 0,
     names: [],
 };
@@ -30,7 +31,13 @@ fun error_of(p: Program): LoadError = match load.load(p) {
 fun square_program(): Program {
     let main = function(0, 1, [Instr.LoadK(0, 0), Instr.Call(0, 1), Instr.Print(0), Instr.RetNil]);
     let square = function(1, 2, [Instr.Mul(1, 0, 0), Instr.Ret(1)]);
-    Program { constants: [Value.Int(5)], functions: [main, square], entry: 0, names: [] }
+    Program {
+        constants: [Value.Int(5)],
+        functions: [main, square],
+        effects: [],
+        entry: 0,
+        names: [],
+    }
 }
 
 @test
@@ -209,7 +216,7 @@ fun values_print_as_print_will_write_them() {
 @test
 fun a_program_holds_its_sections() {
     let f = Function { params: 1, registers: 2, code: [0x00000113] };
-    let p = Program { constants: [Value.Int(5)], functions: [f], entry: 0, names: [] };
+    let p = Program { constants: [Value.Int(5)], functions: [f], effects: [], entry: 0, names: [] };
     assert_eq(p.functions[0].registers, 2);
     assert_eq(p.constants[0], Value.Int(5));
 }
@@ -228,4 +235,66 @@ fun values_name_their_kind() {
     assert_eq(Value.Int(1).kind(), "int");
     assert_eq(Value.Bool(true).kind(), "bool");
     assert_eq(Value.Nil.kind(), "nil");
+}
+
+// Effects.
+
+/** A program whose entry is function 0, asking for the given effects. */
+fun with_effects(effects: Effect[], functions: Function[]): Program = Program {
+    effects: effects,
+    ..with_functions(functions),
+};
+
+fun approve(): Effect = Effect { name: "approve", params: 1 };
+
+@test
+fun a_program_with_effects_loads_and_keeps_them() {
+    let main = function(0, 2, [Instr.Effect(0, 0), Instr.RetNil]);
+    let p = with_effects([approve(), Effect { name: "now", params: 0 }], [main]);
+    assert_eq(load.load(p).unwrap().effects(), p.effects);
+}
+
+@test
+fun an_effect_that_doesnt_exist_is_refused() {
+    let p = with_effects([approve()], [function(0, 2, [Instr.Effect(0, 1), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoEffect(1) });
+}
+
+@test
+fun effect_arguments_past_the_window_are_refused() {
+    let three = Effect { name: "quote", params: 3 };
+    let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError {
+        function: 0,
+        at: Some(0),
+        problem: Problem.ArgumentsOutside(2, 3),
+    });
+}
+
+@test
+fun an_effect_with_no_name_is_refused() {
+    let p = with_effects([approve(), Effect { name: "", params: 0 }], [
+        function(0, 1, [Instr.RetNil]),
+    ]);
+    let e = error_of(p);
+    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.EffectUnnamed(1) });
+    assert_eq("{e}", "effect e1 has no name");
+}
+
+@test
+fun two_effects_with_one_name_are_refused() {
+    let p = with_effects([approve(), approve()], [function(0, 1, [Instr.RetNil])]);
+    let e = error_of(p);
+    assert_eq(e, LoadError {
+        function: -1,
+        at: None,
+        problem: Problem.EffectNamedTwice("approve"),
+    });
+    assert_eq("{e}", "two effects are named \"approve\"");
+}
+
+@test
+fun effects_are_checked_before_the_entry() {
+    let p = Program { entry: 9, ..with_effects([Effect { name: "", params: 0 }], []) };
+    assert_eq(error_of(p).problem, Problem.EffectUnnamed(0));
 }
