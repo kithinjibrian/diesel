@@ -2,7 +2,7 @@
 
 Experiments that test whether diesel helps agents write correct durable programs. Each round
 records its setup, its results and what they do and don't show. The materials live in
-`experiments/`.
+`experiments/`. `FINDINGS.md` summarises what the rounds found.
 
 ## Round 1: agents write assembly from the guide
 
