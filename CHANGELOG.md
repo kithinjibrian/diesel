@@ -2,6 +2,13 @@
 
 What each finished piece of work changed, newest first.
 
+## Fix: a program that faults was reported stuck after a crash
+
+- A simulated run whose program stops at its own fault ended `Faulted` with no faults, but after a
+  crash, when the host replayed the journal, it ended `Stuck("replaying the journal diverged…")`
+  and broke a rule. A fault reached by replaying the same program is where the run itself faulted,
+  so it now ends `Faulted` either way, as a repaired run already did.
+
 ## The simulator's world forgets keys on its own schedule
 
 - A simulation can say how long a service really remembers a key (`Config.remembers`, or

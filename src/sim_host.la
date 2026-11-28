@@ -351,7 +351,12 @@ fun recover(prog: Loaded, disk: Disk, mut report: Report): Result<(Vm, Journal),
             .Moved(m) => Ok((m, log)),
             // Every effect had its answer: replaying the journal finished the run.
             .Ended(_, v) => Err(Ending.Returned(v)),
-            .Diverged(d) => Err(Ending.Stuck("replaying the journal diverged {d}")),
+            // The program is the one that wrote the journal, and the VM is
+            // deterministic: a fault on replay is where the run itself faulted.
+            .Diverged(d) => Err(match d.fault {
+                .Some(f) => Ending.Faulted(f),
+                .None => Ending.Stuck("replaying the journal diverged {d}"),
+            }),
         },
     }
 }

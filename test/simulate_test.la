@@ -331,3 +331,24 @@ fun an_effect_the_scenario_does_not_name_is_remembered_as_declared() {
 fun no_faults_keeps_what_the_world_remembers() {
     assert_eq(simulate.no_faults(forgets_after_a_day()).remembers, Map { "refund": DAY });
 }
+
+/** Refunds, then faults on its own: `LT` on a bool. */
+fun refund_then_fault(): string = [
+    ".effect refund 2 change identity 0",
+    ".function main 0 2",
+    "    LOADK   r0, 8812",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "    LT      r1, r0, r1",
+    "    RETNIL",
+].join("\n");
+
+@test
+fun a_program_that_faults_ends_faulted_after_a_crash_too() {
+    // With no faults it ends at its own fault; a crash and a replay of the
+    // journal reach the same fault, which is how the run ends, not a divergence.
+    match first_broken(refund_then_fault(), simulate.every_fault()) {
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+        .None => {}
+    }
+}
