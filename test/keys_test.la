@@ -1,0 +1,175 @@
+import diesel.assembler;
+import diesel.compensate { Undo };
+import diesel.disassembler;
+import diesel.journal { Journal, Begin, Intent, Compensation, Entry, EntryState, Reply, After };
+import diesel.load { Problem };
+import diesel.program { EffectKind, Doubt };
+import diesel.simulate { Config };
+import diesel.stops { Request };
+import diesel.value { Value };
+
+// A key's lifetime: unknown when a program doesn't state it, so a resend is
+// in doubt; `keys forever` when the other side keeps keys for good.
+
+const T: i64 = 1_700_000_000;
+const DAY: i64 = 86_400;
+const FOREVER: i64 = -1;
+
+fun refund_req(keys: i64): Request = Request {
+    seq: 0,
+    effect: 0,
+    name: "refund",
+    kind: EffectKind.Change,
+    doubt: Doubt.Ask,
+    timeout: 0,
+    keys: keys,
+    fresh: [],
+    untrusted: false,
+    vouches: false,
+    trusted: false,
+    args: [Value.Int(8812), Value.Int(400)],
+    identity: [Value.Int(8812)],
+    depends: [],
+    group: -1,
+};
+
+fun performed(b: Begin): Intent = match b {
+    .Perform(i) => i,
+    other => panic("expected Perform, got {other.debug()}"),
+};
+
+@test
+fun an_unknown_lifetime_puts_a_resend_in_doubt() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(refund_req(0), T).unwrap());
+    match j.finish(i.seq, Reply.Unknown, T + 1) {
+        .Ok(.InDoubt(e)) => assert_eq(e.key, "refund/8812"),
+        other => panic("expected InDoubt, got {other.debug()}"),
+    }
+    // After a crash, too.
+    match j.begin(refund_req(0), T + 1) {
+        .Ok(.InDoubt(_)) => {}
+        other => panic("expected InDoubt after a crash, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_key_kept_for_ever_is_sent_again_at_any_time() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(refund_req(FOREVER), T).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Unknown, T + 1), Ok(After.SendAgain(i)));
+    assert_eq(j.begin(refund_req(FOREVER), T + 3_650 * DAY), Ok(Begin.Perform(i)));
+}
+
+@test
+fun a_stated_lifetime_still_bounds_resends() {
+    let mut j = Journal.new("r");
+    let i = performed(j.begin(refund_req(DAY), T).unwrap());
+    assert_eq(j.finish(i.seq, Reply.Unknown, T + DAY), Ok(After.SendAgain(i)));
+    match j.begin(refund_req(DAY), T + DAY + 1) {
+        .Ok(.InDoubt(_)) => {}
+        other => panic("expected InDoubt past the lifetime, got {other.debug()}"),
+    }
+}
+
+fun load_problem(effect_line: string): Problem {
+    let p = assembler.assemble(effect_line + "\n.function main 0 1\n    RETNIL").unwrap();
+    match load.load(p) {
+        .Err(e) => e.problem,
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+@test
+fun keys_forever_is_only_for_sets_and_changes() {
+    assert_eq(load_problem(".effect quote 1 read keys forever"), Problem.KeysOnUnkeyed("quote"));
+    assert_eq(
+        load_problem(".effect email 1 irreversible keys forever"),
+        Problem.KeysOnUnkeyed("email"),
+    );
+}
+
+@test
+fun keys_forever_reads_and_prints_back() {
+    let text = ".effect tag 2 set keys forever identity 0\n.function main 0 1\n    RETNIL";
+    let p = assembler.assemble(text).unwrap();
+    assert_eq(p.effects[0].keys, FOREVER);
+    let back = disassembler.disassemble(p).unwrap();
+    assert(back.contains("keys forever"));
+    assert_eq(assembler.assemble(back).unwrap(), p);
+}
+
+@test
+fun a_lifetime_that_isnt_one_is_refused_on_load() {
+    let mut p = assembler.assemble(
+        ".effect refund 2 change identity 0\n.function main 0 1\n    RETNIL",
+    ).unwrap();
+    p.effects[0].keys = -2;
+    match load.load(p) {
+        .Err(e) => assert_eq(e.problem, Problem.BadKeys("refund", -2)),
+        .Ok(_) => panic("expected a refusal"),
+    }
+}
+
+/** A journal holding one compensation, sent at `T` with no answer, keyed with `keys`. */
+fun compensating(keys: i64): Journal {
+    let mut j = Journal.new("r");
+    j.compensations.push(Compensation {
+        seq: 0,
+        entry: Entry {
+            effect: "reverse_refund",
+            kind: EffectKind.Change,
+            doubt: Doubt.Ask,
+            timeout: 0,
+            keys: keys,
+            sent_at: T,
+            answered_at: 0,
+            fresh: [],
+            depends: [],
+            untrusted: false,
+            vouches: false,
+            trusted: false,
+            tainted: false,
+            taint_from: "",
+            args: [Value.Int(8812)],
+            key: "undo:refund/8812",
+            group: -1,
+            state: EntryState.Pending,
+        },
+    });
+    j
+}
+
+@test
+fun a_compensation_follows_the_same_rule() {
+    let mut unknown = compensating(0);
+    match compensate.next(mut unknown, T + 1) {
+        .Some(.InDoubt(_)) => {}
+        other => panic("expected InDoubt, got {other.debug()}"),
+    }
+    let mut kept = compensating(FOREVER);
+    match compensate.next(mut kept, T + 1) {
+        .Some(.Send(_)) => {}
+        other => panic("expected Send, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_refund_with_no_lifetime_is_never_done_twice_in_a_world_that_forgets() {
+    let text = ".effect refund 2 change identity 0\n.function main 0 2\n    LOADK r0, 8812\n    LOADK r1, 400\n    EFFECT r0, refund\n    RETNIL";
+    let mut c = Config { outage: 0.5, ..simulate.every_fault() };
+    c.remembers["refund"] = DAY;
+    let s = simulate.explore(text, 300, c);
+    match s.first_broken {
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+        .None => {}
+    }
+    // Some run met a resend and was put in doubt instead.
+    let mut doubted = false;
+    for seed in 0..300 {
+        if simulate.run(text, seed.truncate<u64>(), c).doubts.len > 0 {
+            doubted = true;
+        }
+    }
+    assert(doubted);
+}

@@ -34,7 +34,7 @@ fun restock(): string = [
 fun restock_fixed(): string = [
     ".effect order 1 read",
     ".effect refund 2 change identity 0 compensate reverse_refund",
-    ".effect reverse_refund 3 change",
+    ".effect reverse_refund 3 change keys forever",
     ".effect confirm 1 read",
     ".function main 0 3",
     "    LOADK   r0, 8812",

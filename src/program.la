@@ -64,6 +64,12 @@ public struct Fresh {
     public within: i64,
 } with Eq
 
+/** An effect's key lifetime when the program doesn't state it: a resend is in doubt. */
+public const KEYS_UNKNOWN: i64 = 0;
+
+/** An effect's key lifetime when the other side keeps its keys for good: `keys forever`. */
+public const KEYS_FOREVER: i64 = -1;
+
 /**
  * One effect a program may ask for: something only the outside world can
  * do, which the VM hands to whoever runs it.
@@ -84,7 +90,11 @@ public struct Effect {
     public doubt: Doubt,
     /** For a `read`, the seconds it may wait before it gives up; 0 for no limit. */
     public timeout: i64,
-    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
+    /**
+     * For a `set` or `change`, the seconds the other side remembers its key;
+     * `KEYS_FOREVER` when it keeps them for good; `KEYS_UNKNOWN` when the
+     * program doesn't say, so a resend is never trusted.
+     */
     public keys: i64,
     /** How old what it rests on may be; none means no limit. */
     public fresh: Fresh[],

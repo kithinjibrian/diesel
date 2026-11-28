@@ -11,7 +11,7 @@
  */
 
 import journal { Journal, Entry, EntryState, Compensation, Intent, JournalError, Reply };
-import program { Effect, EffectKind, Doubt };
+import program { Effect, EffectKind, Doubt, KEYS_UNKNOWN };
 import value { Value };
 
 /** What a host does with the next compensation. */
@@ -78,7 +78,7 @@ public fun next(mut j: Journal, now: i64): Option<Undo> {
                 }
                 // Sent before without an answer: as for any effect, it goes again
                 // with its key only while that can't do it twice.
-                let expired = c.entry.keys > 0 && now > c.entry.sent_at + c.entry.keys;
+                let expired = c.entry.keys == KEYS_UNKNOWN || c.entry.keys > 0 && now > c.entry.sent_at + c.entry.keys;
                 if c.entry.kind == EffectKind.Irreversible || expired {
                     return Some(Undo.InDoubt(i));
                 }

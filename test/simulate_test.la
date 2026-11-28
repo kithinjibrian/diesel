@@ -3,8 +3,8 @@ import diesel.value { Value };
 
 // The refund program with an email after the refund, line for line.
 fun refund_then_email(): string = [
-    ".effect approve 1 change",
-    ".effect refund 2 change identity 0",
+    ".effect approve 1 change keys forever",
+    ".effect refund 2 change identity 0 keys forever",
     ".effect email 1 irreversible",
     ".function main 0 3",
     "    LOADK   r0, 400",
@@ -109,7 +109,7 @@ fun a_program_that_faults_by_itself_isnt_a_broken_rule() {
 }
 
 fun refund_refusable(): string = [
-    ".effect refund 2 change identity 0",
+    ".effect refund 2 change identity 0 keys forever",
     ".effect email 2 irreversible doubt skip identity 0",
     ".function main 0 4",
     "    LOADK   r0, 8812",
@@ -305,8 +305,16 @@ fun a_key_lifetime_declared_right_breaks_no_rule() {
 }
 
 @test
-fun a_key_lifetime_left_undeclared_is_caught() {
+fun a_key_lifetime_left_undeclared_is_in_doubt_not_repeated() {
     match first_broken(keyed_refund(""), forgets_after_a_day()) {
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+        .None => {}
+    }
+}
+
+@test
+fun a_key_claimed_kept_for_ever_is_caught_when_the_world_forgets() {
+    match first_broken(keyed_refund(" keys forever"), forgets_after_a_day()) {
         .Some(r) => assert(
             r.broken.iter().any(fun(b) = b.contains("refund") && b.contains("2 times")),
         ),

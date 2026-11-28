@@ -9,7 +9,7 @@
  * capabilities: a host saves the journal's bytes where it keeps its runs.
  */
 
-import program { EffectKind, Doubt, Fresh };
+import program { EffectKind, Doubt, Fresh, KEYS_UNKNOWN };
 import journal_bytes;
 import journal_checks;
 import stops { Request };
@@ -336,9 +336,11 @@ impl Journal {
             }
             return After.InDoubt(e);
         }
-        // Past the key's lifetime the other side would take it as new: sending
-        // it could do it twice.
-        if e.keys > 0 && now > e.sent_at + e.keys {
+        // Past the key's lifetime the other side would take it as new, and with
+        // a lifetime nobody stated it may already be past: sending it could do it twice.
+        // A read changes nothing, so it is asked again whatever its lifetime.
+        let keyed = e.kind == EffectKind.Set || e.kind == EffectKind.Change;
+        if keyed && (e.keys == KEYS_UNKNOWN || e.keys > 0 && now > e.sent_at + e.keys) {
             return After.InDoubt(e);
         }
         After.SendAgain(intent(seq, e))

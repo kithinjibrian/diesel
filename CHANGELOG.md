@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## A key whose lifetime isn't stated is never trusted for a resend
+
+- A `set` or `change` with no `keys` clause has an unknown lifetime: after a crash or an unknown
+  reply it isn't sent again but is in doubt, for a person to check by its key. Before, leaving the
+  clause out meant the key was kept for ever and the effect was resent at any time, which refunded
+  twice when an outage outlived the provider's memory.
+- `keys forever` says the other side keeps keys for good, and gets resends back. `keys N UNIT`
+  behaves as before. Compensations follow the same rule.
+- A key lifetime other than a positive number, unknown or for ever is refused when a program loads.
+- Journals written before read an unstated lifetime as unknown: an effect in flight is in doubt
+  instead of being sent again.
+
 ## Fix: a program that faults was reported stuck after a crash
 
 - A simulated run whose program stops at its own fault ended `Faulted` with no faults, but after a

@@ -14,7 +14,7 @@
 import asm_error { AsmError, AsmProblem };
 import asm_lexer { Token, Kind };
 import asm_operands { count_at, check_name, fail };
-import program { Effect, EffectKind, Doubt, Fresh };
+import program { Effect, EffectKind, Doubt, Fresh, KEYS_UNKNOWN, KEYS_FOREVER };
 
 /**
  * Returns the effect a `.effect` line declares, the tokens from `start` up
@@ -103,8 +103,17 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
                 at += 2;
             }
             .Name(word) if word == "keys" && keys.is_none() => {
-                keys = Some(duration_at(tokens, at + 1, end, line)?);
-                at += 3;
+                let forever = at + 1 < end && match tokens[at + 1].kind {
+                    .Name(w) => w == "forever",
+                    _ => false,
+                };
+                if forever {
+                    keys = Some(KEYS_FOREVER);
+                    at += 2;
+                } else {
+                    keys = Some(duration_at(tokens, at + 1, end, line)?);
+                    at += 3;
+                }
             }
             k => {
                 return Err(
@@ -127,7 +136,7 @@ fun effect_line(tokens: Token[], start: i64, end: i64): Result<(Effect, Token), 
         identity: identity.unwrap_or([]),
         doubt: doubt.unwrap_or(Doubt.Ask),
         timeout: timeout.unwrap_or(0),
-        keys: keys.unwrap_or(0),
+        keys: keys.unwrap_or(KEYS_UNKNOWN),
         fresh: fresh,
         untrusted: untrusted,
         vouches: vouches,

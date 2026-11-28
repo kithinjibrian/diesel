@@ -9,8 +9,8 @@ import diesel.value { Value };
 // an irreversible email when `emailing`.
 fun refund_with(amount: string, emailing: bool): string {
     let mut lines = [
-        ".effect approve 1 change",
-        ".effect refund 2 change identity 0",
+        ".effect approve 1 change keys forever",
+        ".effect refund 2 change identity 0 keys forever",
         ".effect email 1 irreversible",
         "",
         ".function main 0 3",

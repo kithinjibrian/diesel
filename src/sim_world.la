@@ -166,7 +166,9 @@ fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
     // wrong claim can be caught. After that the key is new, and the effect is done again.
     let life = c.remembers.get(i.effect).unwrap_or(i.keys);
     let remembered = match w.first_seen.get(i.key) {
-        .Some(t) => life == 0 || w.now <= t + life,
+        // Unless the scenario says, a key the program calls unknown or for ever is
+        // kept for good, so the world only catches what the scenario knows.
+        .Some(t) => life <= 0 || w.now <= t + life,
         .None => false,
     };
     // A read is asked afresh every time; a keyed write the other side remembers.

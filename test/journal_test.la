@@ -8,7 +8,7 @@ import diesel.journal {
     JournalRestoreError,
     Reply,
 };
-import diesel.program { EffectKind, Doubt };
+import diesel.program { EffectKind, Doubt, KEYS_FOREVER };
 import diesel.stops { Request };
 import diesel.value { Value };
 
@@ -28,7 +28,8 @@ fun req(
     kind: kind,
     doubt: Doubt.Ask,
     timeout: 0,
-    keys: 0,
+    // Kept for good, so an unknown reply is sent again, as these tests expect.
+    keys: if kind == EffectKind.Set || kind == EffectKind.Change { KEYS_FOREVER } else { 0 },
     fresh: [],
     untrusted: false,
     vouches: false,

@@ -7,8 +7,9 @@
  *   `compound` do the work of the string, integer, array and record
  *   instructions, and `json_values` turns JSON into values and back;
  * - `program` lays a program out as its sections;
- * - `load` checks a program before it runs, with `flow` finding where each
- *   branch's paths meet and what they could write;
+ * - `load` checks a program before it runs, with `load_effects` checking
+ *   its effect declarations and `flow` finding where each branch's paths
+ *   meet and what they could write;
  * - `vm` runs a loaded program, `stops` holds what running gives back,
  *   `gather` builds the group of asks a `GATHER` makes, and `labels`
  *   tracks which effects each value depends on;

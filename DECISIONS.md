@@ -1169,3 +1169,25 @@ declared 7 and 30 days for a payment provider that remembers keys for one, and p
 provider keeps a key is a fact about the provider; the program's declaration is its belief, and the
 simulator exists to catch a wrong belief. No default lifetime for unnamed effects, so every
 existing scenario keeps its meaning; no new rule, since an effect done twice already breaks one.
+
+### 42. A key whose lifetime isn't stated is never trusted for a resend
+
+**Decision:** A `set` or `change` without a `keys` clause has an unknown key lifetime: after a
+crash or an unknown reply it is in doubt, not sent again, and a person checks it by its key. `keys
+forever` says the other side keeps keys for good, and such an effect is sent again at any time.
+`keys N UNIT` is unchanged. Compensations follow the same rule. Reads are asked again and
+irreversible effects never sent twice, as before. The lifetime stays an `i64`: 0 is unknown, -1 for
+ever, anything else positive; load refuses any other value. This amends decision 27, where no
+clause meant for ever.
+
+**Why:** Silence about a key's lifetime was read as "kept for ever", the one reading under which a
+resend can do an effect twice. The experiments found it: programs that gave no lifetime refunded
+twice when an outage outlived the provider's day, on every platform tried. Read as unknown, the
+worst a silent program can do is put a retry in doubt. The same lesson as the durable-platform
+rounds: the question that decides whether a retry is safe shouldn't have a dangerous default.
+`keys forever` exists because some services do keep keys for good, and a program that knows it
+gets its resends back. 0 for unknown means journals and fingerprints keep their formats, and old
+journals are read the cautious way.
+
+**Rules out:** catching a lifetime stated wrongly (that is the simulator's job, decision 41), and
+a separate `keys unknown` keyword.

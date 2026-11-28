@@ -12,8 +12,8 @@ import diesel.vm { Vm };
 
 /** Approve 400, refund order 8812 once, email the customer: an irreversible act. */
 fun refund_text(): string = [
-    ".effect approve 1 change",
-    ".effect refund 2 change identity 0",
+    ".effect approve 1 change keys forever",
+    ".effect refund 2 change identity 0 keys forever",
     ".effect email 1 irreversible",
     ".function main 0 3",
     "    LOADK  r0, 400",

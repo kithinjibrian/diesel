@@ -104,7 +104,7 @@ fun without_fresh_clauses_nothing_is_stale() {
 
 @test
 fun a_retry_is_never_checked() {
-    let mut m = Vm.new(loaded(refund_program(" fresh order 1 hours")));
+    let mut m = Vm.new(loaded(refund_program(" fresh order 1 hours keys forever")));
     let mut j = Journal.new("r");
     let mut s = m.run();
     for _ in 0..2 {

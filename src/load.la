@@ -8,8 +8,8 @@
  */
 
 import value { Value };
-import program { Program, Function, Effect, EffectKind, Doubt, Fresh };
-import asm_names { is_name };
+import program { Program, Function, Effect, EffectKind };
+import load_effects;
 import fingerprint;
 import text;
 import flow;
@@ -128,6 +128,8 @@ public enum Problem {
     TimeoutOnWrite(string),
     /** A key lifetime on an effect that isn't a `set` or `change`; holds its name. */
     KeysOnUnkeyed(string),
+    /** A key lifetime that is neither positive, unknown (0) nor for ever (-1): the effect, and it. */
+    BadKeys(string, i64),
     /** A `fresh` clause names an effect that doesn't exist: the effect, and the name. */
     FreshUnknown(string, string),
     /** An effect's `fresh` clause names the effect itself. */
@@ -174,6 +176,7 @@ impl Display for Problem {
         .DoubtOnKeyed(name) => "effect {name} isn't irreversible, so it is sent again when in doubt and takes no doubt policy",
         .TimeoutOnWrite(name) => "effect {name} isn't a read, so it can't time out: a write that times out may have happened",
         .KeysOnUnkeyed(name) => "effect {name} isn't a set or a change, so it has no key to remember",
+        .BadKeys(name, keys) => "effect {name} has a key lifetime of {keys}, which is neither seconds, unknown nor for ever",
         .FreshUnknown(name, named) => "effect {name} rests on effect {named}, which doesn't exist",
         .FreshSelf(name) => "effect {name} can't rest on itself",
         .VouchesForUntrusted(name) => "effect {name} can't both be untrusted and vouch for its answers",
@@ -211,7 +214,7 @@ impl Display for LoadError {
  * order.
  */
 public fun load(p: Program): Result<Loaded, LoadError> {
-    match check_effects(p.effects) {
+    match load_effects.check(p.effects) {
         .Ok(_) => {}
         .Err(problem) => {
             return Err(LoadError { function: -1, at: None, problem: problem });
@@ -251,107 +254,6 @@ public fun load(p: Program): Result<Loaded, LoadError> {
         entry: p.entry,
         fingerprint: fingerprint.fingerprint(p),
     })
-}
-
-/**
- * Checks every effect's declaration: a name, unique and writable as text,
- * since a host knows effects by name; and an identity made of arguments
- * the effect takes, each once.
- */
-private fun check_effects(effects: Effect[]): Result<(), Problem> {
-    let mut seen: Set<string> = Set {};
-    for n in 0..effects.len {
-        let e = effects[n];
-        if e.name == "" {
-            return Err(Problem.EffectUnnamed(n));
-        }
-        if !is_name(e.name) {
-            return Err(Problem.BadEffectName(e.name));
-        }
-        if !seen.insert(e.name) {
-            return Err(Problem.EffectNamedTwice(e.name));
-        }
-        check_identity(e)?;
-    }
-    for e of effects {
-        check_fresh(e, effects)?;
-        check_compensate(e, effects)?;
-    }
-    Ok(())
-}
-
-/**
- * Checks that an effect's compensation is another effect that changes
- * something, taking the effect's arguments and then its answer.
- */
-private fun check_compensate(e: Effect, effects: Effect[]): Result<(), Problem> {
-    if e.compensate == "" {
-        return Ok(());
-    }
-    if e.kind == EffectKind.Read {
-        return Err(Problem.CompensateOnRead(e.name));
-    }
-    if e.compensate == e.name {
-        return Err(Problem.CompensateSelf(e.name));
-    }
-    let found: Effect[] = effects.iter().filter(fun(o) = o.name == e.compensate).collect();
-    if found.len == 0 {
-        return Err(Problem.CompensateUnknown(e.name, e.compensate));
-    }
-    let c = found[0];
-    if c.kind == EffectKind.Read {
-        return Err(Problem.CompensateIsRead(e.name, c.name));
-    }
-    if c.params as i64 != e.params as i64 + 1 {
-        return Err(Problem.CompensateArity(e.name, c.name));
-    }
-    Ok(())
-}
-
-/** Checks that an effect's `fresh` clauses name other effects that exist, each once. */
-private fun check_fresh(e: Effect, effects: Effect[]): Result<(), Problem> {
-    let mut named: Set<string> = Set {};
-    for f of e.fresh {
-        if f.effect == e.name {
-            return Err(Problem.FreshSelf(e.name));
-        }
-        if f.effect != "" && !effects.iter().any(fun(o) = o.name == f.effect) {
-            return Err(Problem.FreshUnknown(e.name, f.effect));
-        }
-        if !named.insert(f.effect) {
-            return Err(Problem.FreshTwice(e.name, f.effect));
-        }
-    }
-    Ok(())
-}
-
-/** Checks that an effect's identity names arguments it takes, each once, and that a read has none. */
-private fun check_identity(e: Effect): Result<(), Problem> {
-    if e.kind == EffectKind.Read && e.identity.len > 0 {
-        return Err(Problem.ReadWithIdentity(e.name));
-    }
-    if e.kind != EffectKind.Irreversible && e.doubt != Doubt.Ask {
-        return Err(Problem.DoubtOnKeyed(e.name));
-    }
-    if e.kind != EffectKind.Read && e.timeout != 0 {
-        return Err(Problem.TimeoutOnWrite(e.name));
-    }
-    if e.kind != EffectKind.Set && e.kind != EffectKind.Change && e.keys != 0 {
-        return Err(Problem.KeysOnUnkeyed(e.name));
-    }
-    if e.untrusted && e.vouches {
-        return Err(Problem.VouchesForUntrusted(e.name));
-    }
-    let mut named: Set<u16> = Set {};
-    for p of e.identity {
-        if p >= e.params {
-            return Err(Problem.IdentityOutside(e.name, p));
-        }
-        if !named.insert(p) {
-            return Err(Problem.IdentityTwice(e.name, p));
-        }
-    }
-    Ok(())
 }
 
 /** Checks function `n` of a program and decodes its code. */

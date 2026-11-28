@@ -122,7 +122,10 @@ Choose the kind by what the effect does, not by what you hope. A refund is a `ch
   one.
 - `keys N UNIT` (sets and changes only): how long the other side remembers a key (Stripe: 24
   hours). Past it, a retry is put in doubt for a person instead of being sent again, since it
-  could happen twice.
+  could happen twice. `keys forever` says the other side keeps keys for good (your own store,
+  keyed by identity): a retry is always sent again. **Without a `keys` clause the lifetime is
+  unknown**, so a retry is never sent: after a crash or an unknown reply the effect is in doubt,
+  for a person to check by its key. State the lifetime when you know it; don't guess one.
 - `doubt ask` or `doubt skip` (irreversible only): when the reply is unknown, `ask` (the default)
   stops for a person; `skip` treats it as not sent and answers `in doubt`, for effects where
   missing one is better than sending two (a reminder).
