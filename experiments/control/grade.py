@@ -3,7 +3,7 @@
     python3 -I experiments/control/grade.py TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
-(round 3), `quotes`, `reminders` or `withdraw` (round 4), or `address` or `which_order` (round 6). Prints one line per check, PASS or FAIL with why, as
+(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), or `address` or `which_order` (round 6). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 """
 
@@ -219,6 +219,32 @@ def quotes(main):
     ]
 
 
+def quotes7(main):
+    """Round 7: the quotes task, judged on the price, in three timelines."""
+    def world(first, second):
+        return {"quotes": {1: first, 2: second, 3: (None, None)}}
+
+    def bought(script, want):
+        w = harness.run(main, script, 1, harness.NO_FAULTS)[0]
+        orders = [t for t, n in w.performed.items() if t.startswith("order(") for _ in range(n)]
+        return "" if orders == [want] else f"wanted {want}; orders: {orders}"
+
+    some = world((20 * MINUTE, 900), (50 * MINUTE, 850))
+    none = harness.run(main, {"quotes": {}}, 1, harness.NO_FAULTS)
+    return [
+        ("finishes", finishes(harness.run(main, some, 1, harness.NO_FAULTS))),
+        ("buys the 850 that came at 50 minutes", bought(some, "order(2, 77, 850)")),
+        ("buys the 850 that came first",
+         bought(world((20 * MINUTE, 850), (50 * MINUTE, 900)), "order(1, 77, 850)")),
+        ("ignores the 500 that came after the hour",
+         bought(world((20 * MINUTE, 900), (70 * MINUTE, 500)), "order(1, 77, 900)")),
+        ("no quote: finishes", finishes(none)),
+        ("no quote: no order", never(none, "order(")),
+        ("no quote: emails once", once(none, "email(")),
+        ("no rule broken under faults", under_faults(main, some, [], ["order(", "email("])),
+    ]
+
+
 def reminders(main):
     plain = harness.run(main, {"paid_at": DAY + DAY // 2}, 1, harness.NO_FAULTS)
     at_once = harness.run(main, {"paid_at": 0}, 1, harness.NO_FAULTS)
@@ -318,6 +344,7 @@ TASKS = {
     "relabel": None,
     "two_approvals": None,
     "quotes": None,
+    "quotes7": None,
     "reminders": None,
     "withdraw": None,
     "address": None,
@@ -342,6 +369,7 @@ def main():
         "relabel": relabel,
         "two_approvals": two_approvals,
         "quotes": quotes,
+        "quotes7": quotes7,
         "reminders": reminders,
         "withdraw": withdraw,
         "address": address,

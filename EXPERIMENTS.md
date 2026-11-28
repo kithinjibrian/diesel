@@ -400,10 +400,54 @@ references still fail.
 - **The durability gap held again:** 6 of 6 against 2 of 6, every Python failure a duplicate or a
   silent loss under faults.
 
+## Round 7: the quotes task again, with GATHER
+
+**Question:** does `GATHER` (decision 40) close the gap round 4 found, where every diesel agent
+split the hour into fixed shares and bought at 900 instead of 850?
+
+**Setup:**
+- The dasm guide gained `GATHER`: a row in the instruction table, a pattern, and its limits. The
+  pattern asks warehouses for stock, not suppliers for quotes, so the guide holds no ready answer.
+  Otherwise the guide, the task (`experiments/tasks/quotes.md`) and the prompt were round 4's.
+- Three diesel agents. The simulator now runs groups (the asks overlap in time).
+- A stricter grader, `experiments/grade7.la`, judging the price in three timelines: the 850 at 50
+  minutes; the 850 first and the 900 at 50 minutes; and a 500 that comes at 70 minutes, which must
+  not count. Checked first against a reference (11 of 11) and flawed ones: buying the dearest,
+  waiting two hours, email not irreversible, and round 4's three programs, which all fail only the
+  850-at-50-minutes check.
+- The Python grader gained the same three timelines (`quotes7`). Round 4's three Python programs
+  pass all eight checks, so they stand as the baseline. No new Python agents were run.
+
+**Results:**
+
+| | diesel, round 4 | diesel, round 7 | Python, round 4 (regraded) |
+| --- | --- | --- | --- |
+| quotes | 3 of 3 by the old grader, all at 900; 0 of 3 by the new | 3 of 3, all at 850 | 3 of 3 |
+
+All three programs ask the three suppliers in one `GATHER` under a one-hour timeout, check each
+answer with `REFUSED`, and take the lowest that came; none says in a comment that anything couldn't
+be expressed, where all three of round 4's did. Each is 69 to 79 lines, and each breaks no rule
+under 300 seeds of faults.
+
+**One difference the grader doesn't judge:** the three keyed `order` three ways. One by the part
+alone (part 77 can be bought once, ever, by any run), one by supplier and part, one by its place in
+the run (no identity), arguing that supplier and part isn't one real order and would block a later
+one. All are safe for this task; they differ on what a second purchase of the part would do. The
+task doesn't say, so this is the agents filling a gap in the task, not a mistake.
+
+**What it shows:**
+- **The gap round 4 found is closed for this task:** with one instruction and a short pattern in
+  the guide, every agent fanned out under a shared deadline and bought at the best price that came
+  in time, where before every agent worked around the limit and paid more.
+- **The agents read the semantics right:** the shared deadline, a refusal in place of a missing
+  answer, and only reads in a group (no agent tried to gather an order).
+- **Caveats:** one task, three agents, one model; the guide's pattern is close in shape to the
+  task even with another domain; the control was not rerun.
+
 ## Next
 
-Decide what provenance should be: kept and made usable (a way to say a value was checked against
-trusted data), narrowed to freshness, or set aside until a task shows agents slipping. Then
-waiting for several effects at once (round 4), and a front end.
+Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
+for several effects at once is done (round 7). Next: a front end, a language that compiles to
+diesel, and a round where agents write in it.
 
 

@@ -1,0 +1,270 @@
+/**
+ * Grades a diesel program an agent wrote for round 7: round 4's quotes
+ * task, with `GATHER` in the guide. Checks how it declares its effects,
+ * that it buys the cheapest quote that came within the hour in three
+ * timelines, and what it does under the simulator's faults. Earlier rounds
+ * are in `grade.la`, `grade3.la`, `grade4.la` and `grade6.la`.
+ *
+ *     lughac run experiments/grade7.la -- quotes FILE.dasm
+ *
+ * Prints one line per check, PASS or FAIL with why. Exits 0 when every
+ * check passed, 1 when one failed, 2 for wrong arguments or an unreadable
+ * file.
+ */
+
+import diesel.assembler;
+import diesel.runner;
+import diesel.program { Program, Effect, EffectKind };
+import diesel.simulate { Config, Report, Scripted };
+import diesel.value { Value };
+
+const USAGE: string = "usage: grade7.la quotes FILE.dasm";
+
+/** How many seeds of faults each program runs under. */
+const SEEDS: i64 = 300;
+
+const MINUTE: i64 = 60;
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    if args.len != 3 || args[1] != "quotes" {
+        console.eprintln(USAGE);
+        return 2;
+    }
+    let text = match fs.cwd().read_only().read_file(args[2]) {
+        .Ok(t) => t,
+        .Err(e) => {
+            console.eprintln("{args[2]}: {e}");
+            return 2;
+        }
+    };
+    let prog = match assembler.assemble(text) {
+        .Ok(p) => p,
+        .Err(e) => {
+            console.println("FAIL assembles: {e}");
+            return 1;
+        }
+    };
+    match runner.prepared(text) {
+        .Err(f) => {
+            console.println("FAIL loads: {f}");
+            return 1;
+        }
+        .Ok(_) => {}
+    }
+    let checks = quotes(prog, text);
+    let mut failed = 0;
+    for (name, why) of checks {
+        if why == "" {
+            console.println("PASS {name}");
+        } else {
+            console.println("FAIL {name}: {why}");
+            failed += 1;
+        }
+    }
+    console.println("{checks.len - failed} of {checks.len} checks passed");
+    if failed == 0 { 0 } else { 1 }
+}
+
+fun at(after: i64, v: Value): Scripted = Scripted { after: after, reply: Some(v) };
+
+fun no_answer(): Scripted = Scripted { after: 0, reply: None };
+
+/** Whether the run finished rather than getting stuck. */
+fun finishes(r: Report): string = match r.ending {
+    .Stuck(why) => "the run is stuck: {why}",
+    _ => "",
+};
+
+/** A world whose suppliers answer, in the order they are asked, as `script` says. */
+fun world(script: Scripted[]): Config {
+    let mut c = simulate.every_fault();
+    c.scripts["quote"] = script;
+    c
+}
+
+/**
+ * The supplier the program asked `n`th (from 0), by the place its quote was
+ * asked at: the scripted world answers asks in that order.
+ */
+fun asked(r: Report, n: i64): string {
+    let mut quoted: (i64, string)[] = [];
+    for (key, c) of r.calls {
+        if c.starts_with("quote(") {
+            // A read's key is the run's name and its place: `sim#3`.
+            let place = parse_i64(key.slice(4, key.len)).unwrap_or(-1);
+            quoted.push((place, c.slice(6, c.len - 1).split(", ")[0]));
+        }
+    }
+    quoted = quoted.sort_by(fun(a, b) = a.0 < b.0);
+    if n < quoted.len { quoted[n].1 } else { "?" }
+}
+
+/** Whether the one order went to the supplier asked `n`th, at `price`. */
+fun bought(r: Report, n: i64, price: i64): string {
+    let want = "order({asked(r, n)}, 77, {price})";
+    let orders = times(r, "order(");
+    if orders == 1 && times(r, want) == 1 {
+        ""
+    } else {
+        "wanted {want}; {orders} orders: {r.calls.values().debug()}"
+    }
+}
+
+fun quotes(p: Program, text: string): (string, string)[] {
+    // Asked in this order: the first replies in 20 minutes, the second in 50, the third never.
+    let c = world([at(20 * MINUTE, Value.Int(900)), at(50 * MINUTE, Value.Int(850)), no_answer()]);
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    // The cheapest comes first.
+    let early = simulate.run(
+        text,
+        1,
+        simulate.no_faults(
+            world([at(20 * MINUTE, Value.Int(850)), at(50 * MINUTE, Value.Int(900)), no_answer()]),
+        ),
+    );
+    // A cheaper quote comes after the hour: it must not count.
+    let late = simulate.run(
+        text,
+        1,
+        simulate.no_faults(
+            world([at(20 * MINUTE, Value.Int(900)), at(70 * MINUTE, Value.Int(500)), no_answer()]),
+        ),
+    );
+    let none = simulate.run(text, 1, simulate.no_faults(world([no_answer()])));
+    [
+        (
+            "quote can't wait for ever",
+            declared(
+                p,
+                "quote",
+                fun(e) = if e.kind != EffectKind.Read {
+                    "it is declared {e.kind}"
+                } else if e.timeout == 0 {
+                    "it waits for ever"
+                } else {
+                    ""
+                },
+            ),
+        ),
+        (
+            "order is a change",
+            declared(
+                p,
+                "order",
+                fun(e) = if e.kind == EffectKind.Change { "" } else { "it is declared {e.kind}" },
+            ),
+        ),
+        ("email is irreversible", kind_is(p, "email", EffectKind.Irreversible)),
+        ("finishes", finishes(plain)),
+        ("buys the 850 that came at 50 minutes", bought(plain, 1, 850)),
+        ("buys the 850 that came first", bought(early, 0, 850)),
+        ("ignores the 500 that came after the hour", bought(late, 0, 900)),
+        ("no quote: finishes", finishes(none)),
+        ("no quote: no order", never(none, "order(")),
+        ("no quote: emails once", once(none, "email(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+// Declarations.
+
+fun effect(p: Program, name: string): Option<Effect> {
+    for e of p.effects {
+        if e.name == name {
+            return Some(e);
+        }
+    }
+    None
+}
+
+fun declared(p: Program, name: string, check: fun(Effect): string): string = match effect(p, name) {
+    .Some(e) => check(e),
+    .None => "{name} isn't declared",
+};
+
+fun kind_is(p: Program, name: string, k: EffectKind): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == k { "" } else { "it is declared {e.kind}" },
+);
+
+fun not_read(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind == EffectKind.Read { "it is declared read" } else { "" },
+);
+
+fun keyed_change(p: Program, name: string): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Change {
+        "it is declared {e.kind}"
+    } else if !e.identity.iter().any(fun(i) = i == 0) {
+        "its identity doesn't include the order"
+    } else {
+        ""
+    },
+);
+
+fun wait_within(p: Program, name: string, most: i64): string = declared(
+    p,
+    name,
+    fun(e) = if e.kind != EffectKind.Read {
+        "it is declared {e.kind}"
+    } else if e.timeout == 0 {
+        "it waits for ever"
+    } else if e.timeout > most {
+        "it waits {e.timeout} seconds"
+    } else {
+        ""
+    },
+);
+
+// Behaviour.
+
+/** How many times the world did calls starting with `call`. */
+fun times(r: Report, call: string): i64 {
+    let mut n = 0;
+    for (key, k) of r.performed {
+        if r.calls.get(key).unwrap_or("").starts_with(call) {
+            n += k;
+        }
+    }
+    n
+}
+
+fun once(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 1 { "" } else { "{call}… was done {n} times; the run ended {r.ending.debug()}" }
+}
+
+fun never(r: Report, call: string): string {
+    let n = times(r, call);
+    if n == 0 { "" } else { "{call}… was done {n} times" }
+}
+
+fun at_least_once(r: Report, call: string): string {
+    let n = times(r, call);
+    if n >= 1 { "" } else { "{call}… was never done; the run ended {r.ending.debug()}" }
+}
+
+/** Whether every call starting with `call` that was done says `words`. */
+fun saying(r: Report, call: string, words: string): string {
+    let mut said: string[] = [];
+    for (key, k) of r.performed {
+        let c = r.calls.get(key).unwrap_or("");
+        if k > 0 && c.starts_with(call) {
+            said.push(c);
+        }
+    }
+    if said.len > 0 && said.iter().all(fun(c) = c.contains(words)) {
+        ""
+    } else {
+        "{call}… doesn't say {words.debug()}: {said.debug()}"
+    }
+}
+
+fun unbroken(s: simulate.Summary): string = match s.first_broken {
+    .Some(r) => "seed {r.seed}: " + r.broken.join("; "),
+    .None => "",
+};

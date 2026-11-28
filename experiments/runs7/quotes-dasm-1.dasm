@@ -1,0 +1,69 @@
+; Buy part 77 from the supplier that quoted the lowest price within one hour.
+;
+; quote(supplier, part): a read; the hour is its timeout, shared by all three asks
+; because they go out together in one GATHER. A quote that hasn't come by then is
+; the refusal "timed out" and is not counted.
+.effect quote 2 read timeout 1 hours
+; order(supplier, part, price): creates an order, so a change. The supplier ignores
+; a request id it has seen; the real-world thing being done once is "buy part 77",
+; so the part is the identity (the price is not part of what identifies the order).
+.effect order 3 change identity 1
+; email(text): can't be recognised as a repeat, so never sent twice.
+.effect email 1 irreversible
+
+.function main 0 10
+    ; r0 asks/answers, r1 index, r2 count, r3 best price, r4 best supplier,
+    ; r5-r7 scratch, r8 supplier, r9 part
+    NEWARR  r0
+    LOADK   r9, 77
+    LOADK   r8, 1
+    NEWARR  r5
+    APPEND  r5, r8
+    APPEND  r5, r9
+    APPEND  r0, r5                ; [[1, 77]]
+    LOADK   r8, 2
+    NEWARR  r5
+    APPEND  r5, r8
+    APPEND  r5, r9
+    APPEND  r0, r5                ; [[1, 77], [2, 77]]
+    LOADK   r8, 3
+    NEWARR  r5
+    APPEND  r5, r8
+    APPEND  r5, r9
+    APPEND  r0, r5                ; [[1, 77], [2, 77], [3, 77]]
+    GATHER  r0, quote             ; all asked at once; after the hour, what came
+    LOADK   r1, 0
+    LEN     r2, r0
+    LOADNIL r3
+    LOADNIL r4
+loop:
+    LT      r5, r1, r2
+    JMPF    r5, chosen
+    GETI    r6, r0, r1
+    REFUSED r5, r6
+    JMPF    r5, got               ; a real quote
+    JMP     next                  ; timed out: not counted
+got:
+    JMPF    r3, take              ; no best yet
+    LT      r5, r6, r3
+    JMPF    r5, next              ; not cheaper (ties keep the earlier supplier)
+take:
+    MOVE    r3, r6
+    LOADK   r7, 1
+    ADD     r4, r1, r7            ; supplier number = index + 1
+next:
+    LOADK   r7, 1
+    ADD     r1, r1, r7
+    JMP     loop
+chosen:
+    JMPF    r4, none
+    MOVE    r5, r4                ; order(supplier, part, price)
+    MOVE    r6, r9
+    MOVE    r7, r3
+    EFFECT  r5, order
+    PRINT   r5
+    RETNIL
+none:
+    LOADK   r5, "No supplier quoted a price for part 77 within one hour; nothing was ordered."
+    EFFECT  r5, email
+    RETNIL

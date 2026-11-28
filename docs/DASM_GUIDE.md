@@ -147,20 +147,23 @@ does. It is why `fresh` and `trusted` work even when the fact only steered a `JM
 **Ask several at once, and take what came by one deadline:**
 
 ```
-.effect quote 1 read timeout 1 hours
+.effect stock 2 read timeout 30 minutes   ; stock(warehouse, sku): units on hand
 
 .function main 0 4
     NEWARR  r0                    ; the asks: one argument list each
-    LOADK   r1, "acme"
-    NEWARR  r2
-    APPEND  r2, r1
-    APPEND  r0, r2                ; r0 = [["acme"]]
-    LOADK   r1, "bolt"
-    NEWARR  r2
-    APPEND  r2, r1
-    APPEND  r0, r2                ; r0 = [["acme"], ["bolt"]]
-    GATHER  r0, quote             ; both asked together, sharing the hour
-    PRINT   r0                    ; e.g. [900, refused: timed out]
+    LOADK   r1, "nairobi"
+    LOADK   r2, 4417
+    NEWARR  r3
+    APPEND  r3, r1
+    APPEND  r3, r2
+    APPEND  r0, r3                ; r0 = [["nairobi", 4417]]
+    LOADK   r1, "mombasa"
+    NEWARR  r3
+    APPEND  r3, r1
+    APPEND  r3, r2
+    APPEND  r0, r3                ; r0 = [["nairobi", 4417], ["mombasa", 4417]]
+    GATHER  r0, stock             ; both asked together, sharing the 30 minutes
+    PRINT   r0                    ; e.g. [12, refused: timed out]
     RETNIL
 ```
 
