@@ -67,6 +67,13 @@ fun drive(
             .Ok(.YieldGroup(rs)) => (rs, true),
         };
         let r = rs[0];
+        // Places are the same in every history, so the limit falls at the same ask
+        // whatever faults fell before it.
+        if rs.iter().any(fun(q) = q.seq >= config.max_effects) {
+            report.runaway = true;
+            report.ending = Ending.Stuck("asked {config.max_effects} effects without ending");
+            break;
+        }
         if rs.iter().any(fun(q) = q.seq == until) {
             paused = true;
             break;

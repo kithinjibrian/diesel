@@ -36,9 +36,18 @@ fun broken(r: Report, plain: Report): string[] {
     out
 }
 
-/** Stale or steered sends, and effects other than reads performed more than once. */
+/**
+ * Stale or steered sends, effects other than reads performed more than
+ * once, and a run stopped for never ending: a program that never ends is
+ * wrong whatever the faults, so this holds even when the run without
+ * faults is a runaway too.
+ */
 fun repeated(r: Report): string[] {
     let mut out: string[] = r.stale_sends;
+    match r.ending {
+        .Stuck(why) if r.runaway => out.push("the run {why}"),
+        _ => {}
+    }
     for (key, n) of r.performed {
         if !is_read(r, key) && n > 1 {
             out.push("{shown(r, key)} was performed {n} times");

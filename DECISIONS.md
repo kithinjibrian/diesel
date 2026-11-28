@@ -20,6 +20,13 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
+### A limit on instructions between stops
+
+A program that loops without asking anything (`again: JMP again`) runs for ever, in the VM and in
+the simulator. Should the VM fault after too many instructions without a stop, and if so, how many,
+and should a host be able to set it? It would change the VM for real hosts, where a long
+computation between effects may be legitimate.
+
 ---
 
 ## DEFERRED
@@ -1191,3 +1198,22 @@ journals are read the cautious way.
 
 **Rules out:** catching a lifetime stated wrongly (that is the simulator's job, decision 41), and
 a separate `keys unknown` keyword.
+
+### 43. The simulator stops a run that asks too many effects
+
+**Decision:** A simulation's config sets the most effects a run may ask, counted by place
+(`max_effects`, 500 by default). A run that reaches it ends `Stuck("asked N effects without
+ending")`, nothing more is sent, and it breaks a rule, even when the same program without faults
+never ends either. Repairs go through the same loop and get the same rule. Real hosts have no such
+limit.
+
+**Why:** A program that kept asking, such as one retrying an effect refused as stale, hung the
+simulator, and with it every grader. A place is the one count crashes and replays can't change, so
+the limit falls at the same ask in every history and a seed still describes one history. A runaway
+breaks a rule on its own, since comparing it with a runaway without faults would find them agree.
+500 is well above what the tasks so far ask (under 150) and, as the simulator stands, a runaway
+seed takes about ten seconds; its cost grows much faster than a run's length, which is to be fixed
+separately.
+
+**Rules out, for now:** a limit on instructions between stops (an open question), and any limit
+in a real host.

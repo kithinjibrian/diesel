@@ -44,6 +44,12 @@ public struct Config {
     /** The most faults in one run, so every run ends. */
     public max_faults: i64,
     /**
+     * The most effects a run may ask, counted by place: a run that reaches
+     * it is stopped as a runaway, since a program that never stops asking
+     * would otherwise never end.
+     */
+    public max_effects: i64,
+    /**
      * How the world answers each effect, by name, over time: the nth
      * distinct ask in a run gets the nth entry, the last repeating. An
      * effect with no script answers from `answers` at once (a wait, an hour
@@ -78,6 +84,7 @@ public fun every_fault(): Config = Config {
     lost_run: 0.05,
     outage: 0.05,
     max_faults: 8,
+    max_effects: 500,
     scripts: Map {},
     remembers: Map {},
 };
@@ -93,6 +100,7 @@ public fun no_faults(c: Config): Config = Config {
     lost_run: 0.0,
     outage: 0.0,
     max_faults: 0,
+    max_effects: c.max_effects,
     scripts: c.scripts,
     remembers: c.remembers,
 };
@@ -143,6 +151,8 @@ public struct Report {
     public trace: string[],
     /** The rules this run broke; empty when it broke none. */
     public broken: string[],
+    /** Whether the run was stopped for asking `max_effects` effects without ending. */
+    public runaway: bool,
 }
 
 /** What many simulated runs did together. */
@@ -268,6 +278,7 @@ fun simulated(seed: u64, ending: Ending): Report = Report {
     stale_sends: [],
     trace: [],
     broken: [],
+    runaway: false,
 };
 
 /** The run once, under `config`'s faults drawn from `seed`. */

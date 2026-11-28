@@ -2,6 +2,15 @@
 
 What each finished piece of work changed, newest first.
 
+## The simulator stops a run that never ends
+
+- A simulated run that asks 500 effects without ending is stopped as stuck and breaks a rule, "the
+  run asked 500 effects without ending", even when the run without faults never ends either. A
+  program that kept asking used to hang the simulator for good. The limit is `Config.max_effects`,
+  or `--max-effects=N` to the example.
+- A program that loops without asking anything still runs for ever; whether the VM should limit
+  that is an open question.
+
 ## Fix: the simulator did an effect the world refuses when settling a doubt
 
 - When an effect was in doubt and had not been done, the simulator's stand-in for a person did it
