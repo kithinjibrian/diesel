@@ -17,3 +17,6 @@ __pycache__/
 
 # The Temporal experiment's Python environment
 experiments/temporal/.venv/
+
+# The rules library's Python environment
+python/.venv/

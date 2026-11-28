@@ -2,6 +2,16 @@
 
 What each finished piece of work changed, newest first.
 
+## diesel's rules for Temporal: declared effects, keyed and retried by kind
+
+- `diesel_temporal`, a Python library for Temporal workflows. Every effect is declared once with
+  its kind, its identity and how long the service remembers a key, and called only through `call`.
+- Keys come from the identity, the same in every run and retry. Reads and writes whose keys are
+  kept for good are retried until they answer. A write is retried only while its key lasts, and
+  not at all when the lifetime is unknown. An irreversible effect is sent once.
+- An unknown outcome that can't safely be retried raises `InDoubt` with the key, for a person to
+  check. A service's definite "no" (`NotDone`) is returned as `Refused`.
+
 ## The simulator stops a run that never ends
 
 - A simulated run that asks 500 effects without ending is stopped as stuck and breaks a rule, "the

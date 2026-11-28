@@ -1,0 +1,16 @@
+[project]
+name = "diesel-temporal"
+version = "0.1.0"
+description = "diesel's rules for Temporal workflows: every effect declares its kind, keyed by identity, retried by its kind's rule"
+requires-python = ">=3.12"
+dependencies = ["temporalio>=1.37"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["diesel_temporal"]
+
+[tool.ruff]
+line-length = 100
