@@ -108,8 +108,10 @@ fun a_program_that_faults_by_itself_isnt_a_broken_rule() {
     assert_eq(r.broken, []);
 }
 
+// No key lifetime, so an unknown reply puts the refund in doubt, and a
+// person settling it meets the world's refusal too.
 fun refund_refusable(): string = [
-    ".effect refund 2 change identity 0 keys forever",
+    ".effect refund 2 change identity 0",
     ".effect email 2 irreversible doubt skip identity 0",
     ".function main 0 4",
     "    LOADK   r0, 8812",

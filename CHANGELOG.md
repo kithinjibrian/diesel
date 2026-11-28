@@ -2,6 +2,13 @@
 
 What each finished piece of work changed, newest first.
 
+## Fix: the simulator did an effect the world refuses when settling a doubt
+
+- When an effect was in doubt and had not been done, the simulator's stand-in for a person did it
+  regardless of the world's refusals, so a run broke the rule "performed, though a run with no
+  faults never performs it". The person now goes through the same service and is refused too, as
+  the run without faults was. Compensations a person makes right by hand are unchanged.
+
 ## A key whose lifetime isn't stated is never trusted for a resend
 
 - A `set` or `change` with no `keys` clause has an unknown lifetime: after a crash or an unknown

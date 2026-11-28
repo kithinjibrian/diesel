@@ -14,7 +14,7 @@ import snapshot;
 import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
-import sim_world { World, Dice, respond, really_do, checked, shown_reply };
+import sim_world { World, Dice, respond, done_by_a_person, checked, shown_reply };
 import sim_group { Round };
 
 /** What the host keeps on disk. */
@@ -287,9 +287,10 @@ fun account(mut report: Report, log: Journal, world: World) {
 }
 
 /**
- * Resolves an irreversible effect in doubt as a person would, by checking
- * whether it was done: if it was, its reply is recorded; if not, it is done
- * now. Returns the value the run resumes with.
+ * Resolves an effect in doubt as a person would, by checking whether it was
+ * done: if it was, its reply is recorded; if not, they do it now, through
+ * the same service, which may refuse it. Returns the value the run resumes
+ * with.
  */
 fun resolve(
     mut world: World,
@@ -308,8 +309,11 @@ fun resolve(
             r
         }
         .None => {
-            report.trace.push("{at}: in doubt; it hadn't been done, so it is done now");
-            really_do(mut world, journal.intent(seq, e), config)
+            let r = done_by_a_person(mut world, journal.intent(seq, e), config);
+            report.trace.push(
+                "{at}: in doubt; it hadn't been done, so a person does it: {shown_reply(r)}",
+            );
+            r
         }
     };
     match log.finish(seq, reply, world.now).unwrap() {

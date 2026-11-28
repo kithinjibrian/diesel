@@ -253,6 +253,19 @@ fun really_do(mut w: World, i: Intent, c: Config): Reply {
     r
 }
 
+/**
+ * Does an effect in doubt that a person found wasn't done, as they would: through
+ * the same service, so one the world refuses is refused again and never done.
+ */
+fun done_by_a_person(mut w: World, i: Intent, c: Config): Reply {
+    if c.refuse.has(i.effect) {
+        let r = Reply.NotDone("refused by the world");
+        w.replies[i.key] = r;
+        return r;
+    }
+    really_do(mut w, i, c)
+}
+
 /** What a person checking an effect in doubt would find: done, with its reply, or not. */
 fun checked(w: World, key: string): Option<Reply> = if w.done.get(key).unwrap_or(0) > 0 {
     w.replies.get(key)
