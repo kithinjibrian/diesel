@@ -644,11 +644,78 @@ up. Round 5's agents were given the clause and guessed a figure, and round 9's P
 it out and said why. Of the two, leaving it out was the better instinct, and diesel now rewards
 it.
 
+## Round 10: freshness, diesel against a library that offers it
+
+**Question:** does diesel's tracking of what each effect rests on, refusing it when a fact is too
+old, help agents more than a library's simpler freshness option does? The plan, with its
+prediction and readings fixed before any agent ran, is `experiments/plan10.md`.
+
+**Setup:**
+- **Two new tasks:**
+  - `ship`: ship once the warehouse has a slot, hours away, only if the order isn't cancelled, on a
+    status no more than 15 minutes old;
+  - `payout`: pay a seller after a half-hour finance approval, on a balance no more than 10 minutes
+    old and an exchange rate no more than an hour old.
+- **Three arms, four agents per task:**
+  - diesel, with `REFERENCE_DASM_NOW.md`;
+  - Python with kinds and `fresh={service: seconds}`, which refuses a call when that service's last
+    recorded answer is too old (`REFERENCE_FRESH.md`);
+  - Python with kinds only (`REFERENCE_KINDS_NOW.md`).
+  Both Python arms follow diesel's current key rule. Programs in `experiments/runs10/`.
+
+**Results:**
+
+| Task | diesel | Python, kinds and fresh | Python, kinds only |
+| --- | --- | --- | --- |
+| ship | 4 of 4 | 4 of 4 | 4 of 4 |
+| payout | 4 of 4 | 4 of 4 | 1 of 4 |
+| **all** | **8 of 8** | **8 of 8** | **5 of 8** |
+
+**By the plan's rule, a tie:** diesel minus the library is 0. Freshness, as these agents used it,
+is carried by a library too.
+
+**What each arm did:**
+- **Every diesel program declared exactly the facts the task named:** `fresh status 15 minutes` on
+  `ship`, and `fresh balance 10 minutes fresh rate 1 hours` on `payout`. None used the blanket form
+  (`fresh N UNIT`), and none needed it. Each handled the `stale:` refusal by checking again.
+- **Every library program named the same facts** in `fresh=` and checked again on `STALE`.
+- **No agent in any arm fell for the planned traps.** None checked the status before the long wait.
+  None named only one of `payout`'s two facts.
+- **The three kinds-only failures are one mistake,** the one round 9 found:
+  - the program read the clock *after* the rate (`rate = …; rate_at = ctx.now()`);
+  - a replay after an outage reaches that line late, so `rate_at` is the time now and the
+    two-day-old rate looks fresh;
+  - the world caught the payment on a rate over an hour old.
+  All three wrote careful freshness checks. The check was in the wrong place, which only a replay
+  reveals. In `ship` all four put the clock read before the status call, or close enough to it, and
+  passed.
+
+**Two grader fixes after seeing the programs, before counting** (in `plan10.md`):
+- **Lookups answer at once.** Three diesel `payout` programs gave `rate` and `balance` a one-minute
+  timeout, and diesel's simulator answers a read with a timeout an hour later. This is round 5's
+  artifact again.
+- **The short-balance scenario scripted its own balance.** Both fixes were rechecked against the
+  references.
+
+**What it shows:**
+- **Freshness needs support:** without it, three of four agents got `payout` wrong, all the same
+  way. A program can't reason safely about the clock under replay.
+- **A library's support was enough here.** Named per service and measured from recorded times, it
+  did as well as diesel's VM. The extra precision of diesel's tracking (what an effect rests on,
+  through branches) didn't come into play: agents named every fact, because the task named them.
+- **Where diesel's tracking could still matter is untested:** a fact the task doesn't name, that a
+  decision rests on without the agent noticing. These tasks named every fact.
+
+**Caveats:** four agents a cell; one model; the tasks name their facts, which favours a library that
+needs them named.
+
 ## Next
 
-Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
-for several effects at once is done (round 7). Rounds 8 and 9 found that declaring each effect's
-kind is what helps agents, beyond durable execution, and that a library can carry most of it. What
-diesel offers beyond such a library (state as a value, repair, freshness, the simulator) is still
-unmeasured. The simulator now takes a key's lifetime from the scenario, and the corrected results
-show that a key's lifetime is a fact agents guess at when no one gives it.
+Rounds 8 to 10 asked what diesel gives agents beyond a library on a durable platform:
+- **declaring each effect's kind:** yes, and a library carries most of it (rounds 8, 9);
+- **an unknown key lifetime as the safe default:** caught what agents left out (decision 42);
+- **freshness:** needed, and a library carries it, when the task names the facts (round 10).
+
+Still unmeasured: a fact the agent doesn't notice the decision rests on (where diesel's tracking
+differs from a library's), repair, state as a value, and the simulator in agents' hands. To fix:
+the simulator has no limit on effects per run.

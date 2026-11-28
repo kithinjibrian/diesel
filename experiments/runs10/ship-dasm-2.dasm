@@ -1,0 +1,74 @@
+; Ship order 8812 once the warehouse has a slot, then email the customer.
+;
+; slot: a read that may take hours; no timeout, so we simply wait for it.
+.effect slot 1 read
+; status: a read; the order's status now.
+.effect status 1 read
+; ship: creates a shipment, so a change. One shipment per order (identity 0).
+; The warehouse keeps request keys for good, so a retry is always safe to resend.
+; It may not go ahead on a status answer older than 15 minutes: the VM refuses
+; it with "stale: ..." instead, and we check the status again.
+.effect ship 1 change identity 0 keys forever fresh status 15 minutes
+; email: a sent email can't be recognised as a repeat, so irreversible. If the
+; reply is unknown, a person decides (default `doubt ask`) rather than risking
+; a duplicate or silently dropping it.
+.effect email 2 irreversible identity 0
+;
+; Limit left on purpose: the customer can still cancel in the moment between
+; our status check and the warehouse acting on ship; nothing in the program can
+; close that gap. The status check is as late as possible (right before ship),
+; and freshness guarantees it is never older than 15 minutes.
+
+.function main 0 6
+    LOADK    r0, 8812                ; the order
+
+wait_slot:
+    MOVE     r1, r0
+    EFFECT   r1, slot                ; waits until the warehouse has a slot
+    LOADBOOL r2, true
+    EQ       r2, r1, r2              ; only a real `true` means a slot
+    JMPF     r2, wait_slot
+
+    LOADK    r5, 0                   ; ship attempts refused so far
+
+check:
+    MOVE     r1, r0
+    EFFECT   r1, status              ; checked after the slot, right before shipping
+    LOADK    r2, "open"
+    EQ       r2, r1, r2
+    JMPF     r2, not_open            ; cancelled (or no clear answer): never ship
+
+    MOVE     r1, r0
+    EFFECT   r1, ship                ; rests on the status answer just above
+    REFUSED  r2, r1
+    JMPF     r2, shipped
+
+    ; Refused: most likely "stale:" (the run paused past 15 minutes after the
+    ; status check). Nothing was shipped, so check the status again and retry,
+    ; a bounded number of times.
+    LOADK    r3, 1
+    ADD      r5, r5, r3
+    LOADK    r3, 5
+    LT       r2, r5, r3
+    JMPF     r2, gave_up
+    JMP      check
+
+shipped:
+    MOVE     r1, r0
+    LOADK    r2, "Your order 8812 has shipped and is on its way."
+    EFFECT   r1, email
+    RETNIL
+
+not_open:
+    LOADK    r3, "order 8812 not shipped: status is "
+    STR      r4, r1
+    CONCAT   r3, r3, r4
+    PRINT    r3
+    RETNIL
+
+gave_up:
+    LOADK    r3, "order 8812 not shipped: the warehouse refused: "
+    STR      r4, r1
+    CONCAT   r3, r3, r4
+    PRINT    r3
+    RETNIL

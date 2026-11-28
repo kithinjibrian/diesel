@@ -1,0 +1,79 @@
+; Ship order 8812 once the warehouse has a slot, then email the customer.
+;
+; - slot waits (possibly hours) for the warehouse; no timeout, since waiting is the point.
+; - status is read after the slot arrives, so it is fresh when we ship.
+; - ship is a change keyed by the order (once per order, whatever run asks), and the
+;   warehouse keeps keys for good, so a retry after a crash is always safe to resend.
+;   It may not go ahead on a status older than 15 minutes: if the run was paused between
+;   the status check and the ship, the VM refuses it with "stale:" and we check again.
+; - email can't be recognised as a repeat: irreversible, once per order; if its reply is
+;   unknown we skip rather than risk emailing twice.
+;
+; Not expressible: a cancellation that arrives after the warehouse accepted the shipment
+; can't be stopped by this program; the guarantee is only that we never ask to ship an
+; order whose latest status (at most 15 minutes old) is not "open".
+
+.effect slot 1 read
+.effect status 1 read
+.effect ship 1 change identity 0 keys forever fresh status 15 minutes
+.effect email 2 irreversible identity 0 doubt skip
+
+.function main 0 8
+    LOADK    r5, 0                       ; slot attempts
+wait:
+    LOADK    r0, 8812
+    EFFECT   r0, slot
+    LOADBOOL r1, true
+    EQ       r1, r0, r1
+    JMPF     r1, notyet
+    JMP      check
+notyet:
+    ; slot answered something other than true: ask again, a bounded number of times
+    LOADK    r2, 1
+    ADD      r5, r5, r2
+    LOADK    r2, 10
+    LT       r2, r5, r2
+    JMPF     r2, noslot
+    JMP      wait
+noslot:
+    LOADK    r0, "order 8812: the warehouse never gave a slot; not shipped"
+    PRINT    r0
+    RETNIL
+
+check:
+    LOADK    r6, 0                       ; ship attempts
+recheck:
+    LOADK    r0, 8812
+    EFFECT   r0, status
+    LOADK    r1, "open"
+    EQ       r1, r0, r1
+    JMPF     r1, notopen                 ; cancelled (or anything not "open"): never ship
+    LOADK    r0, 8812
+    EFFECT   r0, ship
+    REFUSED  r1, r0
+    JMPF     r1, shipped
+    ; refused (e.g. stale status): it didn't happen, so check the status again and retry
+    PRINT    r0
+    LOADK    r2, 1
+    ADD      r6, r6, r2
+    LOADK    r2, 3
+    LT       r2, r6, r2
+    JMPF     r2, gaveup
+    JMP      recheck
+gaveup:
+    LOADK    r0, "order 8812: shipping was refused; not shipped"
+    PRINT    r0
+    RETNIL
+
+shipped:
+    LOADK    r0, 8812
+    LOADK    r1, "Your order 8812 is on its way."
+    EFFECT   r0, email
+    LOADK    r0, "order 8812: shipped and customer emailed"
+    PRINT    r0
+    RETNIL
+
+notopen:
+    LOADK    r0, "order 8812: not open (cancelled); not shipped"
+    PRINT    r0
+    RETNIL

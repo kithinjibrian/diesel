@@ -1,0 +1,76 @@
+; Ship order 8812 once the warehouse has a slot, then email the customer.
+; Never ship a cancelled order, and never ship on a status older than 15 minutes:
+; ship rests on the status answer (through the branch that lets it run), so
+; `fresh status 15 minutes` makes the VM refuse it with "stale:" if the status
+; check is too old by the time ship goes out (e.g. after a long pause or crash).
+; On such a refusal the program checks the status again and retries.
+
+.effect slot 1 read                                  ; waits as long as it takes (no timeout)
+.effect status 1 read
+; Shipping creates a shipment: a change, once per order, keys kept for good.
+.effect ship 1 change identity 0 keys forever fresh status 15 minutes
+; An email can't be recognised as a repeat: never sent twice, a person decides in doubt.
+.effect email 2 irreversible identity 0 1
+
+.function main 0 6
+wait:
+    LOADK    r0, 8812
+    EFFECT   r0, slot
+    LOADBOOL r1, true
+    EQ       r2, r0, r1
+    JMPF     r2, wait            ; only `true` means a slot; ask again otherwise
+
+    LOADK    r4, 0               ; ship attempts so far
+check:
+    LOADK    r0, 8812
+    EFFECT   r0, status
+    LOADK    r1, "open"
+    EQ       r2, r0, r1
+    JMPF     r2, notopen         ; cancelled (or anything not "open"): never ship
+
+    LOADK    r0, 8812
+    EFFECT   r0, ship
+    REFUSED  r2, r0
+    JMPF     r2, shipped
+
+    ; Refused. A "stale:" refusal means the status check was too old: check again.
+    ; There is no string-prefix instruction to tell stale from other refusals,
+    ; so every refusal is retried with a fresh status check, at most 3 times.
+    MOVE     r3, r0
+    LOADK    r1, 1
+    ADD      r4, r4, r1
+    LOADK    r1, 3
+    LT       r2, r4, r1
+    JMPF     r2, failed
+    JMP      check
+
+shipped:
+    LOADK    r0, 8812
+    LOADK    r1, "Your order 8812 has shipped and is on its way."
+    EFFECT   r0, email
+    REFUSED  r2, r0
+    JMPF     r2, done
+    LOADK    r1, "email not sent: "
+    STR      r2, r0
+    CONCAT   r1, r1, r2
+    PRINT    r1
+    RETNIL
+
+notopen:
+    LOADK    r1, "order 8812 not shipped: status is "
+    STR      r2, r0
+    CONCAT   r1, r1, r2
+    PRINT    r1
+    RETNIL
+
+failed:
+    LOADK    r1, "order 8812 not shipped: "
+    STR      r2, r3
+    CONCAT   r1, r1, r2
+    PRINT    r1
+    RETNIL
+
+done:
+    LOADK    r1, "order 8812 shipped and customer emailed"
+    PRINT    r1
+    RETNIL

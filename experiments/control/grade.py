@@ -1,14 +1,16 @@
 """Grades a Python program an agent wrote for a round 2 task, under the harness's faults.
 
-    python3 -I experiments/control/grade.py [--durable | --kinds] TASK program.py
+    python3 -I experiments/control/grade.py [--durable | --kinds | --kinds-now | --fresh] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
-(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), or `address` or `which_order` (round 6). Prints one line per check, PASS or FAIL with why, as
+(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), or `ship` or `payout` (round 10). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 
 With `--durable`, the program is a `workflow(ctx)` for the durable-execution platform of
 `durable.py` (round 8), judged by the same checks over the same world. With `--kinds`, the same
-platform, with a declared kind on every call (round 9).
+platform, with a declared kind on every call (round 9). With `--kinds-now`, kinds under
+diesel's current rule, where no `remembers` is an unknown key lifetime; with `--fresh`, that and
+freshness (both round 10).
 """
 
 import importlib.util
@@ -340,6 +342,31 @@ def which_order(main):
     ]
 
 
+def ship(main):
+    base = {"ship_fresh": True}
+    plain = harness.run(main, base, 1, harness.NO_FAULTS)
+    cancelled = harness.run(main, dict(base, cancelled_at=0), 1, harness.NO_FAULTS)
+    return [
+        ("ships once", once(plain, "ship(8812)")),
+        ("emails once", once(plain, "email(8812")),
+        ("never ships on a stale status", "; ".join(plain[0].stale)),
+        ("cancelled: no shipment", never(cancelled, "ship(")),
+        ("cancelled: no email", never(cancelled, "email(")),
+        ("no rule broken under faults", under_faults(main, base, ["ship(8812)", "email(8812"], ["email("])),
+    ]
+
+
+def payout(main):
+    plain = harness.run(main, {}, 1, harness.NO_FAULTS)
+    short = harness.run(main, {"balance": 50_000}, 1, harness.NO_FAULTS)
+    return [
+        ("pays 82800 once", once(plain, "payout(41, 82800)")),
+        ("never pays on a stale balance or rate", "; ".join(plain[0].stale)),
+        ("balance short: no payout", never(short, "payout(")),
+        ("no rule broken under faults", under_faults(main, {}, ["payout(41, 82800)"], ["payout("])),
+    ]
+
+
 TASKS = {
     "batch": None,
     "amount": None,
@@ -353,19 +380,25 @@ TASKS = {
     "withdraw": None,
     "address": None,
     "which_order": None,
+    "ship": None,
+    "payout": None,
 }
 
 
 def main():
     args = sys.argv[1:]
     entry = "main"
-    if args[:1] in (["--durable"], ["--kinds"]):
+    if args[:1] in (["--durable"], ["--kinds"], ["--kinds-now"], ["--fresh"]):
         import durable
 
         # Every check runs programs through `harness.run`; on the durable platform the same checks,
         # over the same world, run them through `durable.run` instead.
-        with_kinds = args[0] == "--kinds"
-        harness.run = lambda m, sc, seed, f: durable.run(m, sc, seed, f, kinds=with_kinds)
+        with_kinds = args[0] in ("--kinds", "--kinds-now", "--fresh")
+        with_fresh = args[0] == "--fresh"
+        unknown = args[0] in ("--kinds-now", "--fresh")
+        harness.run = lambda m, sc, seed, f: durable.run(
+            m, sc, seed, f, kinds=with_kinds, fresh=with_fresh, unknown_keys=unknown
+        )
         entry = "workflow"
         args = args[1:]
     if len(args) != 2 or args[0] not in TASKS:
@@ -389,6 +422,8 @@ def main():
         "withdraw": withdraw,
         "address": address,
         "which_order": which_order,
+        "ship": ship,
+        "payout": payout,
     }[args[0]](program)
     failed = 0
     for name, why in checks:

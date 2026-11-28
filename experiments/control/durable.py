@@ -37,6 +37,16 @@ class InDoubt:
 
 IN_DOUBT = InDoubt()
 
+
+class Stale:
+    """What a call answers when a fact it must rest on is too old: it wasn't sent."""
+
+    def __repr__(self):
+        return "STALE"
+
+
+STALE = Stale()
+
 KINDS = ("read", "set", "change", "irreversible")
 
 
@@ -50,6 +60,8 @@ class Platform:
         self.saved = 0
         # journal position -> (attempts so far, what), for a call in flight
         self.tries = {}
+        # journal position -> when that step was recorded
+        self.times = {}
         # journal position -> when a call was first sent, for keys the service may forget
         self.first = {}
 
@@ -85,6 +97,7 @@ class Ctx:
 
     def _record(self, kind, what, outcome):
         self._platform.journal.append((kind, what, copy.deepcopy(outcome)))
+        self._platform.times[len(self._platform.journal) - 1] = self._world.now
         self._at += 1
         self._platform.saved = len(self._platform.journal)
         if self._dice.roll("crash"):
@@ -175,11 +188,17 @@ class KindsCtx(Ctx):
     the platform retries it by diesel's rule for that kind."""
 
     IN_DOUBT = IN_DOUBT
+    # Whether a set or change with no `remembers` has an unknown key lifetime, so a resend is in
+    # doubt, as in diesel now; round 9 ran with it off, when no lifetime meant for ever.
+    UNKNOWN_KEYS = False
 
     def call(self, name, *args, kind=None, key=None, remembers=None):
         """Calls service `name`; `kind` decides what happens after a lost or unknown reply."""
         if kind not in KINDS:
             raise BadKind(f"{name}: kind must be one of {', '.join(KINDS)}, not {kind!r}")
+        if not (remembers is None or remembers == "forever"
+                or (isinstance(remembers, int) and remembers > 0)):
+            raise BadKind(f"{name}: remembers must be seconds or \"forever\", not {remembers!r}")
         self._step()
         what = (name, copy.deepcopy(list(args)), kind, key, remembers)
         outcome = self._replayed("call", what)
@@ -199,9 +218,11 @@ class KindsCtx(Ctx):
         sent_key = key if kind != "read" else None
         while True:
             if tried > 0:
+                keyed = kind in ("set", "change")
                 doubt = (
                     kind == "irreversible"
-                    or (kind in ("set", "change") and remembers is not None
+                    or (keyed and remembers is None and self.UNKNOWN_KEYS)
+                    or (keyed and isinstance(remembers, int)
                         and self._world.now - first > remembers)
                 )
                 if doubt:
@@ -225,10 +246,64 @@ class KindsCtx(Ctx):
             return copy.deepcopy(reply)
 
 
-def run(workflow, scenario, seed, faults, kinds=False):
+class KindsNowCtx(KindsCtx):
+    """The platform with kinds under diesel's current rule: no `remembers` is an unknown lifetime."""
+
+    UNKNOWN_KEYS = True
+
+
+class FreshCtx(KindsNowCtx):
+    """The platform with kinds and freshness: a call may name the services whose last answers must
+    be recent enough, and isn't sent when one is too old."""
+
+    STALE = STALE
+
+    def call(self, name, *args, kind=None, key=None, remembers=None, fresh=None):
+        """As with kinds; with `fresh={service: seconds}`, answers `STALE` without sending when the
+        last answer of a named service was recorded longer ago than that, or never."""
+        if fresh:
+            if not isinstance(fresh, dict) or not all(
+                isinstance(k, str) and isinstance(v, int) and v >= 0 for k, v in fresh.items()
+            ):
+                raise BadKind(f"{name}: fresh must map service names to seconds, not {fresh!r}")
+            self._step()
+            what = (name, copy.deepcopy(list(args)), copy.deepcopy(fresh))
+            outcome = self._replayed("fresh", what)
+            if outcome is None:
+                why = self._too_old(fresh)
+                if why:
+                    self._record("fresh", what, ("stale", why))
+                    return STALE
+                # Saved with the call it lets through, as a clock reading is.
+                self._platform.journal.append(("fresh", what, ("ok", None)))
+                self._at += 1
+            elif outcome[0] == "stale":
+                return STALE
+        return super().call(name, *args, kind=kind, key=key, remembers=remembers)
+
+    def _too_old(self, fresh):
+        """Why a call can't go now: a named service whose last answer is too old, or none."""
+        journal = self._platform.journal
+        for service, limit in sorted(fresh.items()):
+            at = None
+            for pos in range(len(journal) - 1, -1, -1):
+                kind, what, outcome = journal[pos]
+                if kind == "call" and what[0] == service and outcome[0] == "ok":
+                    at = self._platform.times.get(pos)
+                    break
+            if at is None:
+                return f"{service} was never answered"
+            if self._world.now - at > limit:
+                return f"{service} answered {self._world.now - at} seconds ago, past {limit}"
+        return ""
+
+
+def run(workflow, scenario, seed, faults, kinds=False, fresh=False, unknown_keys=False):
     """Runs `workflow` to the end through crashes; returns as `harness.run` does.
 
     With `kinds`, every call declares its kind, and the platform retries it by diesel's rules.
+    With `fresh` too, a call may name the services whose answers must be recent enough. With
+    `unknown_keys`, a set or change with no `remembers` is in doubt on a resend (implied by `fresh`).
     """
     world = harness.World(scenario)
     dice = harness.Dice(seed, faults)
@@ -237,12 +312,15 @@ def run(workflow, scenario, seed, faults, kinds=False):
     reports = []
     crashes = 0
     while True:
-        ctx = (KindsCtx if kinds else Ctx)(world, dice, platform, budget)
+        cls = FreshCtx if fresh else KindsNowCtx if kinds and unknown_keys else KindsCtx if kinds else Ctx
+        ctx = cls(world, dice, platform, budget)
         try:
             workflow(ctx)
             return world, reports + ctx.reports, "returned", crashes
         except Crash:
             del platform.journal[platform.saved :]
+            for pos in [p for p in platform.times if p >= platform.saved]:
+                del platform.times[pos]
             reports += ctx.reports
             crashes += 1
             if dice.roll("outage"):

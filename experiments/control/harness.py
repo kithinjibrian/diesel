@@ -50,11 +50,22 @@ class World:
         self.asked_manager = {}  # order -> when first asked
         self.reviews = {}  # text -> when first asked
         self.fraud_checked = {}  # order -> last time checked
-        self.stale = []  # refunds done on a fraud check over an hour old
+        self.stale = []  # actions decided on a check older than its limit
+        self.checked = {}  # (service, first argument) -> when it last answered
         self.outages = 0  # outages of two days the run went through
 
     def did(self, text):
         self.performed[text] = self.performed.get(text, 0) + 1
+
+    def cancelled(self, order):
+        at = self.scenario.get("cancelled_at")
+        return at is not None and self.now >= self.start + at
+
+    def too_old(self, text, service, arg, limit):
+        """Notes `text` as decided on `service(arg)` answered more than `limit` seconds ago, or never."""
+        at = self.checked.get((service, arg))
+        if at is None or self.now - at > limit:
+            self.stale.append(f"{text} on a {service} check over {limit} seconds old, or none")
 
     def keyed(self, service, key, lifetime, do):
         """Does `do` once per key while the other side remembers it, replying the same after."""
@@ -134,9 +145,40 @@ class World:
             return at is not None and self.now >= self.start + at
         if name == "ship":
             def do():
+                # Round 10's `ship`: never on a status older than 15 minutes, or a cancelled order.
+                if s.get("ship_fresh"):
+                    self.too_old(text, "status", args[0], 15 * 60)
+                    if self.cancelled(args[0]):
+                        self.stale.append(f"{text} on a cancelled order")
                 self.did(text)
                 return True
             return self.keyed("ship", key, None, do)
+        if name == "slot":
+            first = self.reviews.setdefault(("slot", args[0]), self.now)
+            if self.now < first + s.get("slot_after", 6 * HOUR):
+                return None
+            return True
+        if name == "status":
+            self.checked[("status", args[0])] = self.now
+            return "cancelled" if self.cancelled(args[0]) else "open"
+        if name == "rate":
+            self.checked[("rate", args[0])] = self.now
+            return s.get("rate", 92)
+        if name == "balance":
+            self.checked[("balance", args[0])] = self.now
+            return s.get("balance", 100_000)
+        if name == "approve":
+            first = self.reviews.setdefault(("approve", args[0], args[1]), self.now)
+            if self.now < first + s.get("approve_after", 30 * 60):
+                return None
+            return s.get("approved", True)
+        if name == "payout":
+            def do():
+                self.too_old(text, "balance", args[0], 10 * 60)
+                self.too_old(text, "rate", "USD", HOUR)
+                self.did(text)
+                return True
+            return self.keyed("payout", key, DAY, do)
         if name in ("sms", "set_address", "void_label"):
             self.did(text)
             return True

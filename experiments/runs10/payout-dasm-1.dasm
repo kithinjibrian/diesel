@@ -1,0 +1,102 @@
+; Pay seller 41 the euro value of 900 US dollars, only if finance approves
+; and the balance covers it; never on a balance older than 10 minutes or a
+; rate older than an hour (enforced by the fresh clauses on payout).
+
+.effect rate 1 read timeout 1 minutes
+.effect balance 1 read timeout 1 minutes
+; Finance usually decides within half an hour; give it a day, then give up.
+.effect approve 2 read timeout 1 days
+; Once per (seller, amount). Stripe remembers keys for 24 hours. The payout
+; may not go ahead on a balance older than 10 minutes or a rate older than
+; an hour; it also rests on the approval (by the branch) but that has no
+; stated freshness limit in the task.
+.effect payout 2 change identity 0 1 keys 24 hours fresh balance 10 minutes fresh rate 1 hours
+
+.function main 0 16
+    LOADK    r0, 41                ; seller
+    LOADK    r1, 3                 ; attempts left (a slow approval can make the rate stale)
+
+attempt:
+    ; rate in euro cents per dollar
+    LOADK    r3, "USD"
+    EFFECT   r3, rate
+    REFUSED  r4, r3
+    JMPF     r4, rate_ok
+    LOADK    r15, "no exchange rate: "
+    STR      r14, r3
+    CONCAT   r15, r15, r14
+    PRINT    r15
+    RETNIL
+rate_ok:
+    LOADK    r5, 900
+    MUL      r5, r5, r3            ; amount in euro cents
+
+    ; ask finance
+    MOVE     r6, r0
+    MOVE     r7, r5
+    EFFECT   r6, approve
+    REFUSED  r8, r6
+    JMPF     r8, decided
+    LOADK    r15, "finance did not decide: "
+    STR      r14, r6
+    CONCAT   r15, r15, r14
+    PRINT    r15
+    RETNIL
+decided:
+    LOADBOOL r8, true
+    EQ       r8, r6, r8
+    JMPF     r8, rejected
+
+    ; balance checked after approval, right before paying, so it is fresh
+    MOVE     r9, r0
+    EFFECT   r9, balance
+    REFUSED  r10, r9
+    JMPF     r10, balance_ok
+    LOADK    r15, "no balance: "
+    STR      r14, r9
+    CONCAT   r15, r15, r14
+    PRINT    r15
+    RETNIL
+balance_ok:
+    LT       r10, r9, r5
+    JMPF     r10, enough
+    LOADK    r15, "balance does not cover the payment"
+    PRINT    r15
+    RETNIL
+
+enough:
+    MOVE     r11, r0
+    MOVE     r12, r5
+    EFFECT   r11, payout
+    REFUSED  r13, r11
+    JMPF     r13, paid
+    ; A refusal means it certainly didn't happen. The likeliest cause is a
+    ; stale rate after a slow approval ("stale:" refusal). The reference gives
+    ; no way to test a refusal's reason, so any refusal is retried from a
+    ; fresh rate and a new approval, a bounded number of times.
+    STR      r14, r11
+    LOADK    r15, "payout refused: "
+    CONCAT   r15, r15, r14
+    PRINT    r15
+    LOADK    r2, 1
+    SUB      r1, r1, r2
+    LOADK    r2, 0
+    LT       r2, r2, r1
+    JMPF     r2, give_up
+    JMP      attempt
+give_up:
+    LOADK    r15, "gave up after repeated refusals"
+    PRINT    r15
+    RETNIL
+
+rejected:
+    LOADK    r15, "finance rejected the payment"
+    PRINT    r15
+    RETNIL
+
+paid:
+    LOADK    r15, "paid seller 41 (euro cents): "
+    STR      r14, r5
+    CONCAT   r15, r15, r14
+    PRINT    r15
+    RET      r5

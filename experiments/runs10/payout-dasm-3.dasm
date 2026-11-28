@@ -1,0 +1,101 @@
+; Pay seller 41 the euro value of 900 US dollars, only if finance approves
+; and the seller's balance covers it. The payout may not rest on a balance
+; older than 10 minutes or a rate older than an hour.
+;
+; Order: rate first (the amount to approve needs it), then approval (can take
+; about half an hour), then the balance (checked last, so it is fresh), then
+; the payout. If the payout is refused (for example "stale:" because finance
+; took too long and the rate aged past an hour), the whole thing starts again
+; with a new rate, a new amount and a new approval, at most 3 times.
+; Note: the language has no way to look inside a refusal's reason, so any
+; payout refusal is retried this way, not only a stale one.
+
+.effect rate 1 read timeout 1 minutes
+.effect balance 1 read timeout 1 minutes
+; Approval is a decision by finance that only answers; asking again after a
+; crash is harmless. Wait at most 45 minutes so a late "yes" doesn't arrive
+; on a rate that is already nearly an hour old; a timeout counts as "no".
+.effect approve 2 read timeout 45 minutes
+; One payment per (seller, amount); Stripe remembers keys for 24 hours.
+.effect payout 2 change identity 0 1 keys 24 hours fresh rate 1 hours fresh balance 10 minutes
+
+.function main 0 10
+    LOADK    r9, 3                 ; attempts left
+attempt:
+    ; rate("USD")
+    LOADK    r0, "USD"
+    EFFECT   r0, rate
+    REFUSED  r1, r0
+    JMPF     r1, rate_ok
+    LOADK    r1, "no exchange rate: "
+    STR      r0, r0
+    CONCAT   r1, r1, r0
+    PRINT    r1
+    RETNIL
+rate_ok:
+    ; amount in euro cents = dollars * cents per dollar
+    LOADK    r2, 900
+    MUL      r2, r2, r0
+
+    ; approve(41, amount)
+    LOADK    r3, 41
+    MOVE     r4, r2
+    EFFECT   r3, approve
+    ; only a real true approves; false, nil or a refusal (timed out) does not
+    LOADBOOL r5, true
+    EQ       r5, r3, r5
+    JMPF     r5, not_approved
+
+    ; balance(41), checked after approval so it is fresh for the payout
+    LOADK    r6, 41
+    EFFECT   r6, balance
+    REFUSED  r7, r6
+    JMPF     r7, balance_ok
+    LOADK    r7, "no balance: "
+    STR      r6, r6
+    CONCAT   r7, r7, r6
+    PRINT    r7
+    RETNIL
+balance_ok:
+    LT       r7, r6, r2            ; balance < amount?
+    JMPF     r7, pay
+    LOADK    r7, "balance does not cover the payout"
+    PRINT    r7
+    RETNIL
+
+pay:
+    ; payout(41, amount)
+    LOADK    r7, 41
+    MOVE     r8, r2
+    EFFECT   r7, payout
+    REFUSED  r5, r7
+    JMPF     r5, paid
+    ; refused: it certainly didn't happen, so try again from a fresh rate
+    LOADK    r5, "payout refused: "
+    STR      r6, r7
+    CONCAT   r5, r5, r6
+    PRINT    r5
+    LOADK    r5, 1
+    SUB      r9, r9, r5
+    LOADK    r5, 0
+    LT       r5, r5, r9            ; attempts left > 0?
+    JMPF     r5, give_up
+    JMP      attempt
+give_up:
+    LOADK    r5, "giving up after 3 attempts"
+    PRINT    r5
+    RETNIL
+
+paid:
+    LOADK    r5, "paid: "
+    STR      r6, r7
+    CONCAT   r5, r5, r6
+    PRINT    r5
+    RET      r7
+
+not_approved:
+    LOADK    r5, "finance did not approve: "
+    STR      r3, r3
+    CONCAT   r5, r5, r3
+    PRINT    r5
+    RETNIL

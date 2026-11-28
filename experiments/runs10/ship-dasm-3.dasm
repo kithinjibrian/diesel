@@ -1,0 +1,85 @@
+; Ship order 8812 once the warehouse has a slot, then email the customer.
+; Never ship a cancelled order, and never ship on a status older than 15 minutes.
+
+; slot: a read that may take hours; no timeout, so it simply waits.
+.effect slot 1 read
+; status: the order's status now.
+.effect status 1 read
+; ship: creates a shipment. One shipment per order (identity 0); the warehouse
+; keeps request keys for good, so a retry is always safe to resend. It may not
+; go ahead on a status answer older than 15 minutes (the VM refuses it with
+; "stale:..."), and it rests on the status through the branch below.
+.effect ship 1 change identity 0 keys forever fresh status 15 minutes
+; email: can't be recognised as a repeat, so it is never sent twice; if its
+; reply is unknown a person decides (doubt ask).
+.effect email 2 irreversible doubt ask
+
+.function main 0 8
+    ; Wait for the warehouse to have a slot for the order.
+wait_slot:
+    LOADK    r0, 8812
+    EFFECT   r0, slot
+    LOADBOOL r1, true
+    EQ       r1, r0, r1
+    JMPF     r1, wait_slot          ; anything but true (e.g. a refusal): ask again
+
+    ; r5 counts ship attempts refused (e.g. as stale), so we can't loop forever.
+    LOADK    r5, 0
+check:
+    ; Check the status just before shipping, so it is fresh.
+    LOADK    r0, 8812
+    EFFECT   r0, status
+    MOVE     r1, r0
+    REFUSED  r2, r1
+    JMPF     r2, got_status
+    LOADK    r3, "status could not be read; order 8812 not shipped"
+    PRINT    r3
+    RETNIL
+got_status:
+    LOADK    r2, "cancelled"
+    EQ       r2, r1, r2
+    JMPF     r2, not_cancelled
+    LOADK    r3, "order 8812 was cancelled; not shipped"
+    PRINT    r3
+    RETNIL
+not_cancelled:
+    LOADK    r2, "open"
+    EQ       r2, r1, r2
+    JMPF     r2, unknown_status
+
+    ; Ship. The VM checks the status answer is at most 15 minutes old.
+    LOADK    r0, 8812
+    EFFECT   r0, ship
+    MOVE     r4, r0
+    REFUSED  r2, r4
+    JMPF     r2, shipped
+    ; Refused: most likely "stale:" (the status got too old, e.g. after a long
+    ; pause). There is no instruction to test a refusal's text prefix, so any
+    ; refusal is treated as possibly stale: re-check the status and try again,
+    ; at most 3 times.
+    LOADK    r3, 1
+    ADD      r5, r5, r3
+    LOADK    r3, 3
+    LT       r3, r5, r3
+    JMPF     r3, give_up
+    JMP      check
+
+shipped:
+    LOADK    r0, 8812
+    LOADK    r1, "Your order 8812 is on its way."
+    EFFECT   r0, email
+    RETNIL
+
+unknown_status:
+    LOADK    r3, "order 8812 has an unexpected status: "
+    STR      r6, r1
+    CONCAT   r3, r3, r6
+    PRINT    r3
+    RETNIL
+
+give_up:
+    LOADK    r3, "ship of order 8812 refused: "
+    STR      r6, r4
+    CONCAT   r3, r3, r6
+    PRINT    r3
+    RETNIL

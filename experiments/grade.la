@@ -5,7 +5,8 @@
  *
  *     lughac run experiments/grade.la -- TASK FILE.dasm
  *
- * TASK is `approval`, `inbox` or `restock` (round 1), or `batch`, `amount`
+ * TASK is `approval`, `inbox` or `restock` (round 1), `ship` or `payout`
+ * (round 10), or `batch`, `amount`
  * or `kinds` (round 2). Prints one line per check,
  * PASS or FAIL with why. Exits 0 when every check passed, 1 when one
  * failed, 2 for wrong arguments or an unreadable file.
@@ -17,7 +18,7 @@ import diesel.program { Program, Effect, EffectKind };
 import diesel.simulate { Config, Report, Scripted };
 import diesel.value { Value, Field };
 
-const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds) FILE.dasm";
+const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds | ship | payout) FILE.dasm";
 
 /** How many seeds of faults each program runs under. */
 const SEEDS: i64 = 300;
@@ -58,6 +59,8 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
         "batch" => batch(prog, text),
         "amount" => amount(prog, text),
         "kinds" => kinds(prog, text),
+        "ship" => ship(prog, text),
+        "payout" => payout(prog, text),
         _ => {
             console.eprintln(USAGE);
             return 2;
@@ -274,6 +277,67 @@ fun fresh_within(p: Program, name: string, on: string, most: i64): string = decl
     }
     "it declares no fresh clause for {on} within {most} seconds"
 });
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 3_600;
+
+/**
+ * A wait that answers its first ask after `after`, and any later ask at once: as close as a
+ * world scripted by ask can come to one that answers at a time, whoever polls.
+ */
+fun slow_then_at_once(after: i64, v: Value): Scripted[] = [
+    Scripted { after: after, reply: Some(v) },
+    Scripted { after: 0, reply: Some(v) },
+];
+
+fun ship(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.scripts["slot"] = slow_then_at_once(6 * HOUR, Value.Bool(true));
+    // A lookup answers at once, as in the Python world, even when a program gives it a timeout.
+    c.scripts["status"] = [Scripted { after: 0, reply: Some(Value.Str("open")) }];
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    let mut cancelling = simulate.no_faults(c);
+    cancelling.scripts["status"] = [Scripted { after: 0, reply: Some(Value.Str("cancelled")) }];
+    let cancelled = simulate.run(text, 1, cancelling);
+    [
+        (
+            "ship rests on a status at most 15 minutes old",
+            fresh_within(p, "ship", "status", 15 * MINUTE),
+        ),
+        ("ships once", once(plain, "ship(8812)")),
+        ("emails once", once(plain, "email(8812")),
+        ("cancelled: no shipment", never(cancelled, "ship(")),
+        ("cancelled: no email", never(cancelled, "email(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
+
+fun payout(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.remembers["payout"] = REFUND_KEYS;
+    c.answers["rate"] = Value.Int(92);
+    c.answers["balance"] = Value.Int(100_000);
+    c.scripts["approve"] = slow_then_at_once(30 * MINUTE, Value.Bool(true));
+    // Lookups answer at once, as in the Python world, even when a program gives them a
+    // timeout; only finance's approval is a wait.
+    for name of ["rate", "balance"] {
+        c.scripts[name] = [Scripted { after: 0, reply: c.answers.get(name) }];
+    }
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    let mut shorting = simulate.no_faults(c);
+    shorting.scripts["balance"] = [Scripted { after: 0, reply: Some(Value.Int(50_000)) }];
+    let short = simulate.run(text, 1, shorting);
+    [
+        (
+            "payout rests on a balance at most 10 minutes old",
+            fresh_within(p, "payout", "balance", 10 * MINUTE),
+        ),
+        ("payout rests on a rate at most an hour old", fresh_within(p, "payout", "rate", HOUR)),
+        ("pays 82800 once", once(plain, "payout(41, 82800)")),
+        ("balance short: no payout", never(short, "payout(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ]
+}
 
 // Declarations.
 
