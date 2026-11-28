@@ -1227,3 +1227,26 @@ separately.
 
 **Rules out, for now:** a limit on instructions between stops (an open question), and any limit
 in a real host.
+
+### 44. diesel is a tool for agents: its rules go where agents work, and diesel is where they are tried
+
+**Decision:** diesel's goal is a tool that helps agents write correct durable programs, not a VM
+built to learn from. Its rules, stated in `RULES.md`, are delivered first as a library over a
+durable-execution platform agents already use: Temporal's Python SDK. diesel itself stays as the
+laboratory: a rule is tried in diesel and its simulator first, kept only with an experiment behind
+it, and then carried to the library. A language of diesel's own is built only if an experiment
+shows agents need something a library can't give.
+
+**Why:**
+- **The rules are what helped, and they were portable.** In twelve rounds, the help came from
+  declared effect kinds, identity keys, an unknown key lifetime as the safe default, and
+  freshness. A library on a durable platform carried each one nearly as well.
+- **Real Temporal was close.** On the same tasks it scored 9 of 15, with the remaining failures
+  judgement calls the rules remove.
+- **The VM-only feature hasn't helped yet.** Tracking what an effect rests on has helped no agent.
+  Repair and state as a value are untested.
+- **Agents already know Python and Temporal, and that knowledge showed.** A new language starts
+  them from nothing.
+
+**Rules out, for now:** a front end for diesel, and more VM features, except where they serve an
+experiment.
