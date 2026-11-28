@@ -1,0 +1,26 @@
+; Asks three suppliers for a quote at once, and takes whatever came within
+; the hour: one stop, three asks in flight, one shared deadline.
+;
+;     lughac run examples/host.la -- start examples/gather.dasm q1
+;     lughac run examples/host.la -- answer examples/gather.dasm q1 2 850
+;     DIESEL_NOW=… lughac run examples/host.la -- tick examples/gather.dasm q1
+
+.effect quote 1 read timeout 1 hours
+
+.function main 0 4
+    NEWARR  r0
+    LOADK   r1, "acme"
+    NEWARR  r2
+    APPEND  r2, r1
+    APPEND  r0, r2
+    LOADK   r1, "bolt"
+    NEWARR  r2
+    APPEND  r2, r1
+    APPEND  r0, r2
+    LOADK   r1, "cord"
+    NEWARR  r2
+    APPEND  r2, r1
+    APPEND  r0, r2
+    GATHER  r0, quote
+    PRINT   r0
+    RETNIL

@@ -63,6 +63,10 @@ fun drive(
                 break;
             }
             .Ok(.Yield(r)) => r,
+            .Ok(.YieldGroup(_)) => {
+                report.ending = Ending.Stuck("GATHER isn't simulated yet");
+                break;
+            }
         };
         if r.seq == until {
             paused = true;
@@ -210,8 +214,8 @@ fun drive(
                     .Ok((m, j)) => {
                         machine = m;
                         log = j;
-                        stop = match machine.request() {
-                            .Some(waiting) => Ok(Stop.Yield(waiting)),
+                        stop = match machine.stopped() {
+                            .Some(waiting) => Ok(waiting),
                             .None => machine.run(),
                         };
                     }

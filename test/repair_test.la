@@ -92,7 +92,7 @@ fun waiting(s: Step): Waiting = match s {
 fun run_to(text: string, answers: Value[]): Waiting {
     let mut w = waiting(host.start(text, "r", T));
     for v of answers {
-        w = waiting(host.answer(text, w.run, w.journal, w.intent.seq, Reply.Done(v), T + 1));
+        w = waiting(host.answer(text, w.run, w.journal, w.intents[0].seq, Reply.Done(v), T + 1));
     }
     w
 }
@@ -293,7 +293,7 @@ fun the_host_previews_without_changing_anything_and_applies_when_told() {
     }
     match host_repair.repair(waits_fixed(), w.journal, true, T) {
         .Applied(.Waiting(after)) => {
-            assert_eq(after.intent.effect, "refund");
+            assert_eq(after.intents[0].effect, "refund");
             assert_eq(log(after).history.len, 1);
         }
         other => panic("{other.debug()}"),
@@ -312,7 +312,7 @@ fun a_run_kept_in_a_store_is_repaired_under_its_lease() {
         other => panic("{other.debug()}"),
     }
     match runs.repair(mut st, waits_fixed(), "r", "A", true, T + 400, 300) {
-        .Applied(.Waiting(w)) => assert_eq(w.intent.effect, "refund"),
+        .Applied(.Waiting(w)) => assert_eq(w.intents[0].effect, "refund"),
         other => panic("{other.debug()}"),
     }
     // Saved: the run now fits the fixed program.

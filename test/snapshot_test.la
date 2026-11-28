@@ -120,6 +120,7 @@ fun a_waiting_run_saves_restores_and_carries_on() {
                 args: [int(500)],
                 identity: [],
                 depends: [],
+                group: -1,
             }),
         ),
     );
@@ -212,8 +213,11 @@ fun a_state_the_vm_couldnt_reach_is_refused() {
     // The top frame's ip: frames start after 4 + 1 + 32 + 1 + 8 + 8 + 4 bytes; ip is 2 bytes into a frame.
     let top_ip = 4 + 1 + 32 + 1 + 8 + 8 + 4 + 2 * 11 + 2;
     let e = refused(nested(), with_byte(b, top_ip, 1));
-    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after an EFFECT"));
-    assert_eq("{e}", "the VM can't be in this state: a waiting run isn't just after an EFFECT");
+    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after an EFFECT or a GATHER"));
+    assert_eq(
+        "{e}",
+        "the VM can't be in this state: a waiting run isn't just after an EFFECT or a GATHER",
+    );
 }
 
 // No byte is trusted.

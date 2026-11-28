@@ -16,6 +16,7 @@ import vm { Vm };
 import labels { Tracker, Flow, Scope };
 import text;
 import stops { Fault, Frame };
+import gather;
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
@@ -275,7 +276,17 @@ fun check(
     }
     match before(program, top) {
         .Some(.Effect(_, _)) => Ok(()),
-        _ => Err(impossible("a waiting run isn't just after an EFFECT")),
+        // Its register holds the asks until they are answered, so the group
+        // is rebuilt from it: they must be asks the instruction could make.
+        .Some(.Gather(a, e)) => match gather.asks(
+            program.effects()[e],
+            a,
+            stack[top.base + a as i64],
+        ) {
+            .Ok(lists) if lists.len > 0 && lists.len <= asked => Ok(()),
+            _ => Err(impossible("a run waiting at a GATHER doesn't hold asks it could have made")),
+        },
+        _ => Err(impossible("a waiting run isn't just after an EFFECT or a GATHER")),
     }
 }
 

@@ -28,6 +28,7 @@ fun ran(registers: u16, constants: Value[], is: Instr[]): (Result<Value, RunErro
     let r: Result<Value, RunError> = match machine.run() {
         .Ok(.Done(v)) => Ok(v),
         .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
+        .Ok(.YieldGroup(_)) => panic("the program gathered, but no effect was expected"),
         .Err(e) => Err(e),
     };
     (r, machine.output())

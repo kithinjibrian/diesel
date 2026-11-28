@@ -114,8 +114,8 @@ fun deploy(fixed: Loaded, mut s: Sim, config: Config, mut dice: Dice) {
     match replay.replay(fixed, log) {
         .Moved(m) => {
             let mut moved = m;
-            let first: Result<Stop, RunError> = match moved.request() {
-                .Some(r) => Ok(Stop.Yield(r)),
+            let first: Result<Stop, RunError> = match moved.stopped() {
+                .Some(s) => Ok(s),
                 .None => moved.run(),
             };
             s.machine = moved;

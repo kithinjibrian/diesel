@@ -52,6 +52,7 @@ fun planned(seq: i64, e: Entry, by: Effect, answer: Value): Compensation {
             taint_from: "",
             args: args,
             key: "undo:" + e.key,
+            group: -1,
             state: EntryState.Pending,
         },
     }

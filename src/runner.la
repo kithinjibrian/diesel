@@ -62,6 +62,7 @@ public fun run_text(text: string): Outcome = match prepared(text) {
         let result: Result<Value, Failure> = match machine.run() {
             .Ok(.Done(v)) => Ok(v),
             .Ok(.Yield(r)) => Err(Failure.Unanswered(r.name)),
+            .Ok(.YieldGroup(rs)) => Err(Failure.Unanswered(rs[0].name)),
             .Err(e) => Err(Failure.Running(e)),
         };
         Outcome { output: machine.output(), result: result }

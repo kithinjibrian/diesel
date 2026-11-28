@@ -82,7 +82,7 @@ fun waiting(s: Step): Waiting = match s {
 fun run_to(text: string, replies: Reply[]): Waiting {
     let mut w = waiting(host.start(text, "o", T));
     for r of replies {
-        w = waiting(host.answer(text, w.run, w.journal, w.intent.seq, r, T + 1));
+        w = waiting(host.answer(text, w.run, w.journal, w.intents[0].seq, r, T + 1));
     }
     w
 }
@@ -178,9 +178,9 @@ fun the_run_waits_for_its_compensation_then_goes_on_under_a_new_key() {
     let undo = waiting(applied(host_repair.repair(restock_fixed(), refunded().journal, true, T)));
     assert(undo.undoing);
     assert(!undo.in_doubt);
-    assert_eq(undo.intent.seq, 1);
-    assert_eq(undo.intent.effect, "reverse_refund");
-    assert_eq(undo.intent.key, "undo:refund/8812");
+    assert_eq(undo.intents[0].seq, 1);
+    assert_eq(undo.intents[0].effect, "reverse_refund");
+    assert_eq(undo.intents[0].key, "undo:refund/8812");
     // The run's own effects wait until it is done.
     assert_eq(
         host.answer(restock_fixed(), undo.run, undo.journal, 1, done(Value.Bool(true)), T),
@@ -190,10 +190,10 @@ fun the_run_waits_for_its_compensation_then_goes_on_under_a_new_key() {
         host_repair.answer_undo(restock_fixed(), undo.journal, 1, done(Value.Bool(true)), T),
     );
     assert(!next.undoing);
-    assert_eq(next.intent.effect, "refund");
-    assert_eq(next.intent.args, [Value.Int(8812), Value.Int(350)]);
+    assert_eq(next.intents[0].effect, "refund");
+    assert_eq(next.intents[0].args, [Value.Int(8812), Value.Int(350)]);
     // Not the reversed refund's key: the other side would take it for that one.
-    assert_eq(next.intent.key, "refund/8812~1");
+    assert_eq(next.intents[0].key, "refund/8812~1");
 }
 
 @test
@@ -204,7 +204,7 @@ fun an_unknown_reply_sends_the_compensation_again_with_its_key() {
     );
     assert(again.undoing);
     assert(!again.in_doubt);
-    assert_eq(again.intent.key, "undo:refund/8812");
+    assert_eq(again.intents[0].key, "undo:refund/8812");
 }
 
 @test
@@ -225,7 +225,7 @@ fun a_refused_compensation_is_in_doubt_until_a_person_answers_it() {
     let next = waiting(
         host_repair.answer_undo(restock_fixed(), doubt.journal, 1, done(Value.Bool(true)), T),
     );
-    assert_eq(next.intent.effect, "refund");
+    assert_eq(next.intents[0].effect, "refund");
 }
 
 @test
@@ -242,7 +242,7 @@ fun a_run_that_ends_after_its_compensations_ends() {
     let w = run_to(asks(xyw(), ["x", "w"]), [done(Value.Int(1))]);
     let fixed = asks(xyw(), []);
     let undo = waiting(applied(host_repair.repair(fixed, w.journal, true, T)));
-    assert_eq(undo.intent.effect, "ux");
+    assert_eq(undo.intents[0].effect, "ux");
     match host_repair.answer_undo(fixed, undo.journal, 0, done(Value.Bool(true)), T) {
         .Ended(_) => {}
         other => panic("{other.debug()}"),
@@ -267,7 +267,7 @@ fun a_run_kept_in_a_store_is_compensated_under_its_lease() {
     // Its name isn't free while it is being repaired.
     assert_eq(runs.start(mut st, restock(), "o", "A", T, 300), Step.Refused(Refusal.Exists));
     match runs.answer_undo(mut st, restock_fixed(), "o", "A", 1, done(Value.Bool(true)), T, 300) {
-        .Waiting(w) => assert_eq(w.intent.key, "refund/8812~1"),
+        .Waiting(w) => assert_eq(w.intents[0].key, "refund/8812~1"),
         other => panic("{other.debug()}"),
     }
 }

@@ -89,6 +89,20 @@ impl Tracker {
     }
 
     /**
+     * Instruction `i` ran in the frame whose registers start at `base` and
+     * went on to the next: a `JMPF` opens a branch meeting at `meets`, and
+     * any other instruction that writes a register labels it.
+     */
+    fun ran(mut self, i: Instr, base: i64, meets: i64) = match i {
+        .JmpF(a, _) => self.branch_on(base + a as i64, meets),
+        .Refused(a, b) => self.refused(base + a as i64, base + b as i64),
+        _ => match data(i) {
+            .Some((a, reads)) => self.write(base + a as i64, reads.map(fun(r) = base + r as i64)),
+            .None => {}
+        },
+    };
+
+    /**
      * Opens a branch on register `cond` until `until`. A condition with no
      * label decides nothing about effects; a branch meeting where the
      * innermost one does joins it, so a loop doesn't grow the scopes.
@@ -158,6 +172,11 @@ impl Tracker {
     /** The answer to effect `seq` lands on register `at`. */
     fun answer(mut self, at: i64, seq: i64) {
         self.labels[at] = union([seq], self.pending);
+    }
+
+    /** The answers to a group's effects `seqs`, ascending, land on register `at` as one array. */
+    fun answer_all(mut self, at: i64, seqs: i64[]) {
+        self.labels[at] = union(seqs, self.pending);
     }
 }
 

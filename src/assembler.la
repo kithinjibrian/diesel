@@ -74,9 +74,11 @@ fun resolve(
 ): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
-    .Effect(a, name, token) => match reading.effect_numbers.get(name) {
+    .Effect(a, name, token, gathers) => match reading.effect_numbers.get(name) {
         .Some(e) => match e.try_into<u16>() {
-            .Some(number) => Ok(Instr.Effect(a, number)),
+            .Some(number) => Ok(
+                if gathers { Instr.Gather(a, number) } else { Instr.Effect(a, number) },
+            ),
             .None => Err(
                 asm_operands.fail(
                     token,

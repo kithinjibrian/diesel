@@ -102,7 +102,7 @@ fun branch_writes(code: Instr[], meets: i64[]): i64[][] {
 
 /** The register an instruction writes in its own frame, if any: a call's and an effect's result too. */
 fun written(i: Instr): Option<i64> = match i {
-    .Call(a, _) | .Effect(a, _) => Some(a as i64),
+    .Call(a, _) | .Effect(a, _) | .Gather(a, _) => Some(a as i64),
     _ => match labels.data(i) {
         .Some((a, _)) => Some(a as i64),
         .None => None,

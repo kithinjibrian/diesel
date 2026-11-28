@@ -363,7 +363,7 @@ fun an_old_answer_is_read_by_name_after_the_program_changes() {
     let w = waiting(
         host.answer(order_fields(false), first.run, first.journal, 0, journal.Reply.Done(order), 0),
     );
-    assert_eq(w.intent.args, [int(8812), int(400)]);
+    assert_eq(w.intents[0].args, [int(8812), int(400)]);
     // The journal keeps the record as answered.
     let j = journal.restore(w.journal).unwrap();
     assert_eq(journal.restore(j.save()), Ok(j));

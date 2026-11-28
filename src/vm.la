@@ -17,6 +17,7 @@ import stops { RunError, Fault, Stop, Request, Frame };
 import instr { Instr };
 import labels { Tracker };
 import compound;
+import gather;
 import text;
 import numbers;
 
@@ -25,6 +26,7 @@ enum Step {
     Next,
     Done(Value),
     Yield(Request),
+    YieldGroup(Request[]),
 }
 
 /** How many frames a VM allows unless it is told otherwise, the entry's included. */
@@ -42,10 +44,11 @@ public struct Vm {
     /** The most frames there may be at once, the entry's included. */
     private frame_limit: i64,
     /**
-     * Where in the stack the register waiting for an effect's answer is,
-     * and the request it waits on; `None` when nothing is waiting.
+     * Where in the stack the register waiting for an answer is, the
+     * requests it waits on, and whether they are a group from `GATHER`,
+     * answered as one array; `None` when nothing is waiting.
      */
-    private waiting: Option<(i64, Request)>,
+    private waiting: Option<(i64, Request[], bool)>,
     /** How many effects the run has asked, the waiting one included. */
     private asked: i64,
     /** Whether the program has returned or stopped at a fault: it can't go on. */
@@ -109,12 +112,19 @@ impl Vm {
         if waiting {
             // Nothing has run since the effect was asked, so its branch label is the one now.
             machine.tracker.pending = machine.tracker.branch();
-            // `snapshot` checked that the top frame is just after an `EFFECT`.
+            // `snapshot` checked that the top frame is just after an `EFFECT`,
+            // or a `GATHER` whose register still holds its asks, as it does
+            // until they are answered.
             let top = frames[frames.len - 1];
             match l.functions()[top.function].code()[top.ip - 1] {
                 .Effect(a, e) => {
                     let r = machine.request_for(a, e, asked - 1);
-                    machine.waiting = Some((top.base + a as i64, r));
+                    machine.waiting = Some((top.base + a as i64, [r], false));
+                }
+                .Gather(a, e) => {
+                    let n = machine.group_for(a, e, 0).map(fun(rs) = rs.len).unwrap_or(0);
+                    let rs = machine.group_for(a, e, asked - n).unwrap_or([]);
+                    machine.waiting = Some((top.base + a as i64, rs, true));
                 }
                 _ => {}
             }
@@ -122,9 +132,22 @@ impl Vm {
         machine
     }
 
-    /** Returns the request the run waits on, if it waits on one. */
+    /** Returns the request the run waits on, if it waits on one: a group's first. */
     public fun request(self): Option<Request> = match self.waiting {
-        .Some((_, r)) => Some(r),
+        .Some((_, rs, _)) => Some(rs[0]),
+        .None => None,
+    };
+
+    /** Returns every request the run waits on: one, a group's, or none. */
+    public fun requests(self): Request[] = match self.waiting {
+        .Some((_, rs, _)) => rs,
+        .None => [],
+    };
+
+    /** Returns the stop the run waits at, if it waits: for `resume`, or for `resume_all`. */
+    public fun stopped(self): Option<Stop> = match self.waiting {
+        .Some((_, rs, true)) => Some(Stop.YieldGroup(rs)),
+        .Some((_, rs, false)) => Some(Stop.Yield(rs[0])),
         .None => None,
     };
 
@@ -165,8 +188,8 @@ impl Vm {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((_, r)) => {
-                return Err(self.misuse(Fault.StillWaiting(r.name)));
+            .Some((_, rs, _)) => {
+                return Err(self.misuse(Fault.StillWaiting(rs[0].name)));
             }
             .None => {}
         }
@@ -177,21 +200,58 @@ impl Vm {
      * Gives the waiting effect its answer, which lands in the register that
      * asked, and runs on as `run` does.
      *
-     * Errors: as `run`'s, and `NotWaiting` when no effect is waiting, which
-     * leaves the VM unchanged. Either gives `Finished` once the program has
-     * returned or stopped at a fault.
+     * Errors: as `run`'s, and `NotWaiting` when no single effect is
+     * waiting, which leaves the VM unchanged. Either gives `Finished` once
+     * the program has returned or stopped at a fault.
      */
     public fun resume(mut self, answer: Value): Result<Stop, RunError> {
         if self.finished {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((at, r)) => {
+            .Some((at, rs, false)) => {
                 self.stack[at] = answer;
-                self.tracker.answer(at, r.seq);
+                self.tracker.answer(at, rs[0].seq);
                 self.waiting = None;
             }
-            .None => {
+            _ => {
+                return Err(self.misuse(Fault.NotWaiting));
+            }
+        }
+        self.go()
+    }
+
+    /**
+     * Gives a waiting group its answers, in the order asked; they land in
+     * the register that asked as one array, and the run goes on as `run`.
+     *
+     * Errors: as `resume`'s, `NotWaiting` when no group waits, and
+     * `WrongAnswers` for the wrong number of answers, both leaving the VM
+     * unchanged; `TooBig` ends the run when the array would nest too deep.
+     */
+    public fun resume_all(mut self, answers: Value[]): Result<Stop, RunError> {
+        if self.finished {
+            return Err(self.misuse(Fault.Finished));
+        }
+        match self.waiting {
+            .Some((at, rs, true)) => {
+                if answers.len != rs.len {
+                    return Err(self.misuse(Fault.WrongAnswers(rs.len, answers.len)));
+                }
+                let v = Value.Arr(answers);
+                if value.depth(v) > value.MAX_DEPTH {
+                    self.finished = true;
+                    return Err(
+                        self.misuse(
+                            Fault.TooBig("GATHER", "values nested over {value.MAX_DEPTH} deep"),
+                        ),
+                    );
+                }
+                self.stack[at] = v;
+                self.tracker.answer_all(at, rs.map(fun(r) = r.seq));
+                self.waiting = None;
+            }
+            _ => {
                 return Err(self.misuse(Fault.NotWaiting));
             }
         }
@@ -217,29 +277,16 @@ impl Vm {
             // after its own instruction.
             self.frames[top].ip = frame.ip + 1;
             match self.step(i) {
-                .Ok(.Next) => match i {
-                    .JmpF(a, _) => self.tracker.branch_on(
-                        frame.base + a as i64,
-                        f.meets()[frame.ip],
-                    ),
-                    .Refused(a, b) => self.tracker.refused(
-                        frame.base + a as i64,
-                        frame.base + b as i64,
-                    ),
-                    _ => match labels.data(i) {
-                        .Some((a, reads)) => self.tracker.write(
-                            frame.base + a as i64,
-                            reads.map(fun(r) = frame.base + r as i64),
-                        ),
-                        .None => {}
-                    },
-                },
+                .Ok(.Next) => self.tracker.ran(i, frame.base, f.meets()[frame.ip]),
                 .Ok(.Done(v)) => {
                     self.finished = true;
                     return Ok(Stop.Done(v));
                 }
                 .Ok(.Yield(r)) => {
                     return Ok(Stop.Yield(r));
+                }
+                .Ok(.YieldGroup(rs)) => {
+                    return Ok(Stop.YieldGroup(rs));
                 }
                 .Err(fault) => {
                     self.finished = true;
@@ -268,81 +315,13 @@ impl Vm {
             .LoadBool(a, v) => {
                 self.set(a, Value.Bool(v));
             }
-            .Add(a, b, c) => {
-                self.set(
-                    a,
-                    numbers.arith(
-                        "ADD",
-                        b,
-                        self.get(b),
-                        c,
-                        self.get(c),
-                        fun(x, y) = x.checked_add(y),
-                    )?,
-                );
+            .Add(_, _, _) | .Sub(_, _, _) | .Mul(_, _, _) | .Div(_, _, _) | .Mod(_, _, _) | .Neg(_, _) => {
+                let base = self.base();
+                numbers.step(i, mut self.stack, base)?;
             }
-            .Sub(a, b, c) => {
-                self.set(
-                    a,
-                    numbers.arith(
-                        "SUB",
-                        b,
-                        self.get(b),
-                        c,
-                        self.get(c),
-                        fun(x, y) = x.checked_sub(y),
-                    )?,
-                );
-            }
-            .Mul(a, b, c) => {
-                self.set(
-                    a,
-                    numbers.arith(
-                        "MUL",
-                        b,
-                        self.get(b),
-                        c,
-                        self.get(c),
-                        fun(x, y) = x.checked_mul(y),
-                    )?,
-                );
-            }
-            .Div(a, b, c) => {
-                self.set(a, numbers.div(b, self.get(b), c, self.get(c))?);
-            }
-            .Mod(a, b, c) => {
-                self.set(a, numbers.modulo(b, self.get(b), c, self.get(c))?);
-            }
-            .Neg(a, b) => {
-                self.set(a, numbers.neg(b, self.get(b))?);
-            }
-            .Eq(a, b, c) => {
-                self.set(a, Value.Bool(self.get(b) == self.get(c)));
-            }
-            .Lt(a, b, c) => {
-                self.set(a, Value.Bool(text.before("LT", b, self.get(b), c, self.get(c), false)?));
-            }
-            .Le(a, b, c) => {
-                self.set(a, Value.Bool(text.before("LE", b, self.get(b), c, self.get(c), true)?));
-            }
-            .Concat(a, b, c) => {
-                self.set(a, text.concat("CONCAT", b, self.get(b), c, self.get(c))?);
-            }
-            .Len(a, b) => {
-                self.set(a, text.length("LEN", b, self.get(b))?);
-            }
-            .Str(a, b) => {
-                self.set(a, text.to_text("STR", self.get(b))?);
-            }
-            .Refused(a, b) => {
-                let refused = match self.get(b) {
-                    .Refused(_) => true,
-                    _ => false,
-                };
-                self.set(a, Value.Bool(refused));
-            }
-            .Not(a, b) => {
-                self.set(a, Value.Bool(self.get(b).is_false()));
+            .Eq(_, _, _) | .Lt(_, _, _) | .Le(_, _, _) | .Concat(_, _, _) | .Len(_, _) | .Str(_, _) | .Refused(_, _) | .Not(_, _) => {
+                let base = self.base();
+                text.step(i, mut self.stack, base)?;
             }
             .NewArr(_) | .NewRec(_) | .Append(_, _) | .GetI(_, _, _) | .SetI(_, _, _) | .SetF(_, _, _) | .GetF(_, _, _) | .HasF(_, _, _) => {
                 let base = self.base();
@@ -371,6 +350,20 @@ impl Vm {
             .Effect(a, e) => {
                 return Ok(Step.Yield(self.ask(a, e)));
             }
+            .Gather(a, e) => {
+                let at = self.base() + a as i64;
+                let rs = self.group_for(a, e, self.asked)?;
+                if rs.len == 0 {
+                    // Nothing to wait for: the answer is an empty array, at once.
+                    self.stack[at] = Value.Arr([]);
+                    self.tracker.write(at, [at]);
+                    return Ok(Step.Next);
+                }
+                self.tracker.pending = self.tracker.branch();
+                self.asked += rs.len;
+                self.waiting = Some((at, rs, true));
+                return Ok(Step.YieldGroup(rs));
+            }
         }
         Ok(Step.Next)
     }
@@ -384,8 +377,20 @@ impl Vm {
         self.tracker.pending = self.tracker.branch();
         let r = self.request_for(a, e, self.asked);
         self.asked += 1;
-        self.waiting = Some((self.base() + a as i64, r));
+        self.waiting = Some((self.base() + a as i64, [r], false));
         r
+    }
+
+    /**
+     * Builds the group `GATHER` asks of effect `e` from register `a`, its
+     * places from `first` on, each resting on the branch and on the array.
+     */
+    fun group_for(self, a: u8, e: u16, first: i64): Result<Request[], Fault> {
+        let effect = self.program.effects()[e];
+        let at = self.base() + a as i64;
+        let lists = gather.asks(effect, a, self.stack[at])?;
+        let depends = labels.union(self.tracker.branch(), self.tracker.labels[at]);
+        Ok(gather.requests(effect, e, first, lists, depends))
     }
 
     /** Builds the request for effect `e` with the arguments in the running function's `a` onwards. */

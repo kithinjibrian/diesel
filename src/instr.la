@@ -44,6 +44,7 @@ const OP_NEWREC: u8 = 30;
 const OP_SETF: u8 = 31;
 const OP_GETF: u8 = 32;
 const OP_HASF: u8 = 33;
+const OP_GATHER: u8 = 34;
 
 /** One instruction, decoded: what it does and the operands it names. */
 public enum Instr {
@@ -89,6 +90,11 @@ public enum Instr {
     RetNil,
     /** Asks for effect `Bx` with the arguments in `rA` onwards; the answer lands in `rA`. */
     Effect(u8, u16),
+    /**
+     * Asks for effect `Bx` once for each argument list in the array `rA`,
+     * all at once; the answers land in `rA` as an array, in the order asked.
+     */
+    Gather(u8, u16),
     /** `rA = rB` joined with `rC`, both strings */
     Concat(u8, u8, u8),
     /** `rA` = how many characters the string `rB` holds */
@@ -256,6 +262,7 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .Ret(a) => Ok(abc(OP_RET, a, 0, 0)),
     .RetNil => Ok(abc(OP_RETNIL, 0, 0, 0)),
     .Effect(a, e) => Ok(abx(OP_EFFECT, a, e)),
+    .Gather(a, e) => Ok(abx(OP_GATHER, a, e)),
     .Concat(a, b, c) => Ok(abc(OP_CONCAT, a, b, c)),
     .Len(a, b) => Ok(abc(OP_LEN, a, b, 0)),
     .Str(a, b) => Ok(abc(OP_STR, a, b, 0)),
@@ -332,6 +339,7 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
             Ok(Instr.RetNil)
         }
         op if op == OP_EFFECT => Ok(Instr.Effect(a, bx_of(w))),
+        op if op == OP_GATHER => Ok(Instr.Gather(a, bx_of(w))),
         op if op == OP_CONCAT => Ok(Instr.Concat(a, b, c)),
         op if op == OP_LEN => {
             unused(op, c)?;

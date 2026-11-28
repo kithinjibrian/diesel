@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## Asking several at once, under one deadline
+
+- `GATHER rA, effect` asks a read once for each argument list in the array `rA`, all at once. The
+  asks are recorded together, so they share the effect's timeout; when every ask is answered or
+  timed out, `rA` holds the answers as an array, in the order asked, with a refusal where one didn't
+  come.
+- A host answers the asks in any order and the run goes on once, when the group is complete; a
+  crash between answers loses nothing, and `tick` times out every ask still waiting at the
+  deadline. A host's wait now lists every effect waiting (`Waiting.intents`), and the example host
+  prints one line each.
+- Replay, repair and saved runs handle groups; the journal's format moved to 10. The simulator
+  doesn't simulate groups yet: a run that gathers ends as stuck, saying so.
+- Found in round 4 of the experiments, where every agent split a deadline into fixed shares and
+  missed the cheaper quote. `examples/gather.dasm` shows it.
+
 ## The simulated world answers on a timeline
 
 - A simulation can script how an effect is answered over time: a list of answers, each after its

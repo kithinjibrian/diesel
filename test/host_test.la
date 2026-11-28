@@ -63,14 +63,14 @@ fun answered(text: string, w: Waiting, seq: i64, v: Value): Step = host.answer(
 @test
 fun the_refund_runs_one_recorded_effect_at_a_time() {
     let first = waiting(host.start(refund_dasm(), "refund", 0));
-    assert_eq(first.intent.seq, 0);
-    assert_eq(first.intent.effect, "approve");
-    assert_eq(first.intent.key, "refund#0");
+    assert_eq(first.intents[0].seq, 0);
+    assert_eq(first.intents[0].effect, "approve");
+    assert_eq(first.intents[0].key, "refund#0");
     assert(!first.in_doubt);
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
-    assert_eq(second.intent.effect, "refund");
-    assert_eq(second.intent.args, [int(8812), int(400)]);
-    assert_eq(second.intent.key, "refund/8812");
+    assert_eq(second.intents[0].effect, "refund");
+    assert_eq(second.intents[0].args, [int(8812), int(400)]);
+    assert_eq(second.intents[0].key, "refund/8812");
     let last = ended(answered(refund_dasm(), second, 1, yes()));
     assert_eq(last, Outcome { output: ["true"], result: Ok(Value.Nil) });
 }
@@ -109,7 +109,7 @@ fun an_irreversible_effect_recorded_without_an_answer_is_in_doubt() {
     let first = waiting(host.start(text, "refund", 0));
     let second = waiting(answered(text, first, 0, yes()));
     let third = waiting(answered(text, second, 1, yes()));
-    assert_eq(third.intent.effect, "email");
+    assert_eq(third.intents[0].effect, "email");
     assert(!third.in_doubt);
     // A crash after the email was recorded and saved but before it was answered:
     // starting from those same files again, it is in doubt.
@@ -147,8 +147,8 @@ fun a_run_that_fits_a_changed_program_moves_to_it() {
     assert_eq(host.check(v2, second.journal), Check.Fits(1));
     let third = waiting(answered(v2, second, 1, yes()));
     assert_eq(third.printed, ["true"]);
-    assert_eq(third.intent.effect, "email");
-    assert_eq(third.intent.key, "refund#2");
+    assert_eq(third.intents[0].effect, "email");
+    assert_eq(third.intents[0].key, "refund#2");
     let last = ended(answered(v2, third, 2, yes()));
     assert_eq(last.result, Ok(Value.Nil));
 }
@@ -204,7 +204,7 @@ fun a_refused_answer_reaches_the_program() {
     let next = waiting(
         host.answer(refund_dasm(), first.run, first.journal, 0, Reply.NotDone("over budget"), 0),
     );
-    assert_eq(next.intent.effect, "refund");
+    assert_eq(next.intents[0].effect, "refund");
     assert_eq(
         host.answer(refund_dasm(), next.run, next.journal, 0, Reply.Done(yes()), 0),
         Step.Refused(Refusal.AlreadyAnswered(0, 1)),
@@ -215,10 +215,10 @@ fun a_refused_answer_reaches_the_program() {
 fun an_unknown_answer_leaves_a_keyed_effect_waiting_with_its_key() {
     let first = waiting(host.start(refund_dasm(), "refund", 0));
     let again = waiting(host.answer(refund_dasm(), first.run, first.journal, 0, Reply.Unknown, 0));
-    assert_eq(again.intent, first.intent);
+    assert_eq(again.intents[0], first.intents[0]);
     assert(!again.in_doubt);
     let second = waiting(answered(refund_dasm(), again, 0, yes()));
-    assert_eq(second.intent.effect, "refund");
+    assert_eq(second.intents[0].effect, "refund");
 }
 
 @test
@@ -229,7 +229,7 @@ fun an_unknown_answer_to_an_irreversible_effect_is_in_doubt() {
     let third = waiting(answered(text, second, 1, yes()));
     let doubt = waiting(host.answer(text, third.run, third.journal, 2, Reply.Unknown, 0));
     assert(doubt.in_doubt);
-    assert_eq(doubt.intent.effect, "email");
+    assert_eq(doubt.intents[0].effect, "email");
 }
 
 // Time.
@@ -260,9 +260,9 @@ fun tick_before_a_deadline_changes_nothing_and_after_it_times_out() {
     let second = waiting(
         host.answer(approval_dasm(), first.run, first.journal, 0, Reply.Done(yes()), T + 1),
     );
-    assert_eq(second.intent.effect, "decision");
+    assert_eq(second.intents[0].effect, "decision");
     let early = waiting(host.tick(approval_dasm(), second.run, second.journal, T + 86_400));
-    assert_eq(early.intent, second.intent);
+    assert_eq(early.intents[0], second.intents[0]);
     let late = ended(host.tick(approval_dasm(), second.run, second.journal, T + 4 * 86_400));
     assert_eq(late.output, ["refused: timed out"]);
 }
@@ -309,7 +309,7 @@ fun half(b: u8[]): u8[] {
 @test
 fun a_torn_saved_run_is_rebuilt_from_its_journal_and_says_so() {
     let w = waiting(damaged(half));
-    assert_eq(w.intent.effect, "email");
+    assert_eq(w.intents[0].effect, "email");
     assert_eq(w.printed, ["true"]);
     assert_eq(w.rebuilt, "the saved run ends too soon");
 }
@@ -317,14 +317,14 @@ fun a_torn_saved_run_is_rebuilt_from_its_journal_and_says_so() {
 @test
 fun an_empty_or_unknown_format_saved_run_is_rebuilt_too() {
     let empty = waiting(damaged(fun(_) = []));
-    assert_eq(empty.intent.effect, "email");
+    assert_eq(empty.intents[0].effect, "email");
     assert(empty.rebuilt != "");
     let other = waiting(damaged(fun(b) {
         let mut c = b;
         c[4] = 99;
         c
     }));
-    assert_eq(other.intent.effect, "email");
+    assert_eq(other.intents[0].effect, "email");
     assert(other.rebuilt.contains("99"));
 }
 

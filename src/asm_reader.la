@@ -53,8 +53,11 @@ enum Pending {
     Jump(Target),
     /** A `JMPF`: the register tested, and the target. */
     JumpIfFalse(u8, Target),
-    /** An `EFFECT`: the register, and the effect's name, which may be declared later, with its token. */
-    Effect(u8, string, Token),
+    /**
+     * An `EFFECT`, or a `GATHER` when the flag is set: the register, and the
+     * effect's name, which may be declared later, with its token.
+     */
+    Effect(u8, string, Token, bool),
 }
 
 /** The function a `CALL` names. */
@@ -355,11 +358,13 @@ fun read_instruction(
                 _ => Instr.HasF(a, b, c),
             })
         }
-        "EFFECT" => {
+        "EFFECT" | "GATHER" => {
             count(mnemonic, at, o, 2)?;
             let a = reg(o[0])?;
             match o[1].kind {
-                .Name(name) if is_name(name) => Ok(Pending.Effect(a, name, o[1])),
+                .Name(name) if is_name(name) => Ok(
+                    Pending.Effect(a, name, o[1], mnemonic == "GATHER"),
+                ),
                 _ => Err(fail(o[1], AsmProblem.Expected("an effect's name", "{o[1].kind}"))),
             }
         }

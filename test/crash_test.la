@@ -112,6 +112,7 @@ fun run_with_crash(mut world: World, at: i64, point: Point): Report {
                 return Report { finished: true, doubts: doubts };
             }
             .Ok(.Yield(r)) => r,
+            .Ok(.YieldGroup(_)) => panic("the run gathered"),
             .Err(e) => panic("the run failed: {e}"),
         };
         // Crash only once, at the chosen point of the chosen effect.

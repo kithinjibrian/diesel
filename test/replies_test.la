@@ -38,6 +38,7 @@ fun req(
     args: args,
     identity: identity,
     depends: [],
+    group: -1,
 };
 
 fun refund(seq: i64): Request = req(

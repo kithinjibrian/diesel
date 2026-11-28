@@ -93,7 +93,7 @@ fun a_command_on_a_held_run_is_busy() {
 fun a_run_kept_in_a_store_goes_start_to_finish() {
     let mut s = MemoryStore.new();
     match runs.start(mut s, refund_text(), "r", "A", T, LEASE) {
-        .Waiting(w) => assert_eq(w.intent.key, "refund/8812"),
+        .Waiting(w) => assert_eq(w.intents[0].key, "refund/8812"),
         other => panic("{other.debug()}"),
     }
     match runs.answer(

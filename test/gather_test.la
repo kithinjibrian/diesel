@@ -1,0 +1,326 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.journal { Journal, Begin, JournalError, Reply };
+import diesel.load { Loaded };
+import diesel.replay { Replayed };
+import diesel.runner;
+import diesel.snapshot;
+import diesel.stops { Stop, Fault, Request, RunError };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// GATHER: one effect asked several times at once, answered as one array.
+
+/** A program that gathers a quote from each supplier, then prints them all. */
+fun quotes(suppliers: string[]): string {
+    let mut lines = [
+        ".effect quote 1 read timeout 1 hours",
+        ".effect note 1 read",
+        ".function main 0 4",
+        "    NEWARR  r0",
+    ];
+    for s of suppliers {
+        lines.push("    LOADK   r1, \"{s}\"");
+        lines.push("    NEWARR  r2");
+        lines.push("    APPEND  r2, r1");
+        lines.push("    APPEND  r0, r2");
+    }
+    for l of ["    GATHER  r0, quote", "    PRINT   r0", "    EFFECT  r0, note", "    RETNIL"] {
+        lines.push(l);
+    }
+    lines.join("\n")
+}
+
+fun body(declared: string, lines: string[]): string {
+    let mut out = [declared, ".function main 0 4"];
+    for l of lines {
+        out.push("    " + l);
+    }
+    out.push("    RETNIL");
+    out.join("\n")
+}
+
+fun machine(text: string): Vm = Vm.new(runner.prepared(text).unwrap());
+
+fun group_of(s: Result<Stop, RunError>): Request[] = match s {
+    .Ok(.YieldGroup(rs)) => rs,
+    other => panic("expected a group, got {other.debug()}"),
+};
+
+fun fault_of(text: string): Fault {
+    let mut m = machine(text);
+    match m.run() {
+        .Err(e) => e.fault,
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+/** The group a program stops at first. */
+fun first_group(text: string): Request[] {
+    let mut m = machine(text);
+    group_of(m.run())
+}
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun str(s: string): Value = Value.Str(s);
+
+fun timed_out(): Value = Value.Refused("timed out");
+
+// The VM.
+
+@test
+fun three_asks_stop_once_at_consecutive_places() {
+    let mut m = machine(quotes(["acme", "bolt", "cord"]));
+    let rs = group_of(m.run());
+    assert_eq(rs.len, 3);
+    for i in 0..3 {
+        assert_eq(rs[i].seq, i);
+        assert_eq(rs[i].group, 0);
+        assert_eq(rs[i].name, "quote");
+        assert_eq(rs[i].timeout, 3_600);
+    }
+    assert_eq(rs[1].args, [str("bolt")]);
+    assert_eq(m.requests(), rs);
+    assert_eq(m.request(), Some(rs[0]));
+    // The answers land as one array, in the order asked.
+    match m.resume_all([int(900), timed_out(), int(850)]) {
+        .Ok(.Yield(r)) => {
+            assert_eq(r.seq, 3);
+            assert_eq(r.group, -1);
+            assert_eq(r.args, [Value.Arr([int(900), timed_out(), int(850)])]);
+            // The array rests on every ask.
+            assert_eq(r.depends, [0, 1, 2]);
+        }
+        other => panic("{other.debug()}"),
+    }
+    assert_eq(m.output(), ["[900, refused: timed out, 850]"]);
+}
+
+@test
+fun an_empty_gather_asks_nothing_and_does_not_stop() {
+    let mut m = machine(quotes([]));
+    match m.run() {
+        .Ok(.Yield(r)) => {
+            assert_eq(r.seq, 0);
+            assert_eq(r.name, "note");
+            assert_eq(r.args, [Value.Arr([])]);
+        }
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun an_effect_of_two_parameters_takes_pairs() {
+    let text = body(".effect price 2 read", [
+        "NEWARR r0",
+        "LOADK r1, 1",
+        "LOADK r2, 2",
+        "NEWARR r3",
+        "APPEND r3, r1",
+        "APPEND r3, r2",
+        "APPEND r0, r3",
+        "GATHER r0, price",
+    ]);
+    let rs = first_group(text);
+    assert_eq(rs.len, 1);
+    assert_eq(rs[0].args, [int(1), int(2)]);
+}
+
+@test
+fun gathering_from_what_is_not_an_array_faults() {
+    let text = body(".effect quote 1 read", ["LOADK r0, 5", "GATHER r0, quote"]);
+    assert_eq(fault_of(text), Fault.NotAnArray("GATHER", 0, int(5)));
+}
+
+@test
+fun an_ask_that_is_not_an_argument_list_faults() {
+    let text = body(".effect quote 1 read", [
+        "NEWARR r0",
+        "LOADK r1, 5",
+        "APPEND r0, r1",
+        "GATHER r0, quote",
+    ]);
+    assert_eq(fault_of(text), Fault.BadAsk("quote", 0, 1, "int 5"));
+}
+
+@test
+fun an_ask_of_the_wrong_length_faults() {
+    let text = body(".effect quote 1 read", [
+        "NEWARR r0",
+        "NEWARR r1",
+        "APPEND r0, r1",
+        "GATHER r0, quote",
+    ]);
+    assert_eq(fault_of(text), Fault.BadAsk("quote", 0, 1, "an array of 0"));
+}
+
+@test
+fun more_than_64_asks_fault() {
+    let text = body(".effect quote 1 read", [
+        "NEWARR r0",
+        "LOADK r1, 1",
+        "NEWARR r2",
+        "APPEND r2, r1",
+        "LOADK r3, 65",
+        "again:",
+        "APPEND r0, r2",
+        "LEN r1, r0",
+        "LT r1, r1, r3",
+        "JMPF r1, ask",
+        "JMP again",
+        "ask:",
+        "GATHER r0, quote",
+    ]);
+    assert_eq(fault_of(text), Fault.TooBig("GATHER", "over 64 asks"));
+}
+
+@test
+fun answering_a_group_and_a_single_wait_the_wrong_way_is_refused() {
+    let mut m = machine(quotes(["acme", "bolt"]));
+    let _ = group_of(m.run());
+    assert_eq(m.resume(int(1)).map_err(fun(e) = e.fault), Err(Fault.NotWaiting));
+    assert_eq(m.resume_all([int(1)]).map_err(fun(e) = e.fault), Err(Fault.WrongAnswers(2, 1)));
+    assert_eq(m.run().map_err(fun(e) = e.fault), Err(Fault.StillWaiting("quote")));
+    // Still waiting, unchanged.
+    assert_eq(m.requests().len, 2);
+    let _ = m.resume_all([int(1), int(2)]).unwrap();
+    // Now a single wait on `note`.
+    assert_eq(m.resume_all([int(1)]).map_err(fun(e) = e.fault), Err(Fault.NotWaiting));
+}
+
+@test
+fun gathering_an_effect_that_is_not_a_read_is_refused_when_loading() {
+    for kind of ["change", "irreversible", "set"] {
+        let text = body(".effect send 1 " + kind, ["NEWARR r0", "GATHER r0, send"]);
+        match runner.prepared(text) {
+            .Err(.Loading(e)) => assert("{e}".contains("GATHER")),
+            other => panic("{kind}: {other.debug()}"),
+        }
+    }
+}
+
+@test
+fun gathering_an_unknown_effect_does_not_assemble() {
+    let text = body(".effect quote 1 read", ["NEWARR r0", "GATHER r0, nope"]);
+    match runner.prepared(text) {
+        .Err(.Assembly(_)) => {}
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun gather_survives_disassembly() {
+    let text = quotes(["acme"]);
+    let p = assembler.assemble(text).unwrap();
+    let back = assembler.assemble(disassembler.disassemble(p).unwrap()).unwrap();
+    assert_eq(back, p);
+}
+
+// The journal.
+
+@test
+fun a_groups_asks_may_be_pending_together() {
+    let rs = first_group(quotes(["acme", "bolt"]));
+    let mut j = Journal.new("q");
+    for r of rs {
+        match j.begin(r, 10) {
+            .Ok(.Perform(i)) => assert_eq(i.seq, r.seq),
+            other => panic("{other.debug()}"),
+        }
+    }
+    assert_eq(j.entries[1].group, 0);
+    assert_eq(j.entries[0].sent_at, j.entries[1].sent_at);
+    assert_eq(journal.restore(j.save()), Ok(j));
+}
+
+@test
+fun a_pending_effect_outside_the_group_is_still_unanswered() {
+    let text = body(".effect quote 1 read", [
+        "LOADK r1, 1",
+        "EFFECT r1, quote",
+        "NEWARR r0",
+        "NEWARR r2",
+        "APPEND r2, r1",
+        "APPEND r0, r2",
+        "GATHER r0, quote",
+    ]);
+    let mut m = machine(text);
+    let first = match m.run() {
+        .Ok(.Yield(r)) => r,
+        other => panic("{other.debug()}"),
+    };
+    let rs = group_of(m.resume(int(1)));
+    let mut j = Journal.new("q");
+    let _ = j.begin(first, 10).unwrap();
+    assert_eq(j.begin(rs[0], 10), Err(JournalError.Unanswered(0)));
+}
+
+// Replay.
+
+/** A journal of the group asked by `text`, with the answers given; `None` leaves an ask pending. */
+fun answered(text: string, answers: Option<Value>[]): Journal {
+    let rs = first_group(text);
+    let mut j = Journal.new("q");
+    for r of rs {
+        let _ = j.begin(r, 10).unwrap();
+    }
+    for i in 0..answers.len {
+        match answers[i] {
+            .Some(v) => {
+                let _ = j.finish(i, Reply.Done(v), 20).unwrap();
+            }
+            .None => {}
+        }
+    }
+    j
+}
+
+@test
+fun replaying_an_answered_group_resumes_with_every_answer() {
+    let text = quotes(["acme", "bolt"]);
+    let j = answered(text, [Some(int(900)), Some(int(850))]);
+    match replay.replay(runner.prepared(text).unwrap(), j) {
+        .Moved(m) => {
+            assert_eq(m.request().map(fun(r) = r.name), Some("note"));
+            assert_eq(m.output(), ["[900, 850]"]);
+        }
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun replaying_a_partly_answered_group_waits_on_it() {
+    let text = quotes(["acme", "bolt"]);
+    let j = answered(text, [None, Some(int(850))]);
+    match replay.replay(runner.prepared(text).unwrap(), j) {
+        .Moved(m) => assert_eq(m.requests().len, 2),
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_changed_ask_diverges_at_its_place() {
+    let j = answered(quotes(["acme", "bolt"]), [Some(int(900)), Some(int(850))]);
+    match replay.replay(runner.prepared(quotes(["acme", "cord"])).unwrap(), j) {
+        .Diverged(d) => assert_eq(d.seq, 1),
+        other => panic("{other.debug()}"),
+    }
+}
+
+// Saved runs.
+
+@test
+fun a_run_waiting_on_a_group_saves_and_restores() {
+    let text = quotes(["acme", "bolt", "cord"]);
+    let mut m = machine(text);
+    let rs = group_of(m.run());
+    let saved = snapshot.save(m).unwrap();
+    let mut back = snapshot.restore(runner.prepared(text).unwrap(), saved).unwrap();
+    assert_eq(back.requests(), rs);
+    assert_eq(back.stopped(), Some(Stop.YieldGroup(rs)));
+    match back.resume_all([int(1), int(2), int(3)]) {
+        .Ok(.Yield(r)) => assert_eq(r.depends, [0, 1, 2]),
+        other => panic("{other.debug()}"),
+    }
+}

@@ -9,8 +9,9 @@
  * - `program` lays a program out as its sections;
  * - `load` checks a program before it runs, with `flow` finding where each
  *   branch's paths meet and what they could write;
- * - `vm` runs a loaded program, `stops` holds what running gives back, and
- *   `labels` tracks which effects each value depends on;
+ * - `vm` runs a loaded program, `stops` holds what running gives back,
+ *   `gather` builds the group of asks a `GATHER` makes, and `labels`
+ *   tracks which effects each value depends on;
  * - `snapshot` saves a run as bytes and restores it, checked, using the
  *   formats of `bytes` and the program's `fingerprint`;
  * - `journal` records a run's effects before and after they are performed,
@@ -18,7 +19,8 @@
  *   and `journal_checks` refuses effects resting on stale facts or
  *   untrusted text;
  * - `host` keeps a run and its journal together for a host: starting a
- *   program, and carrying a saved run on with an answer;
+ *   program, and carrying a saved run on with an answer; `host_group`
+ *   keeps a group's asks in the journal until every one is answered;
  * - `runs` keeps runs in a `store`, one host at a time, by leases and
  *   fenced writes;
  * - `replay` replays a run's journal against a changed program, moving the

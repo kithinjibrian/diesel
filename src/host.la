@@ -22,6 +22,7 @@ import journal {
     After,
 };
 import compensate;
+import host_group { Gathered };
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot;
@@ -29,10 +30,14 @@ import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
 
-/** An effect that waits to be performed, with the run and its journal saved. */
+/** Effects that wait to be performed, with the run and its journal saved. */
 public struct Waiting {
-    /** What to perform: the effect, its arguments and its key, as recorded. */
-    public intent: Intent,
+    /**
+     * What to perform: each effect, its arguments and its key, as
+     * recorded. One, or every ask of a `GATHER` group still without an
+     * answer, in place order; the run goes on once all are answered.
+     */
+    public intents: Intent[],
     /**
      * Whether the effect is irreversible and was recorded before a crash
      * without an answer: it may or may not have happened.
@@ -148,13 +153,33 @@ fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now
     let mut machine = machine_in;
     let mut log = log_in;
     let already = machine.output().len;
-    let mut stop: Result<Stop, RunError> = match machine.request() {
-        .Some(r) => Ok(Stop.Yield(r)),
+    let mut stop: Result<Stop, RunError> = match machine.stopped() {
+        .Some(s) => Ok(s),
         .None => machine.run(),
     };
     loop {
         let r = match stop {
             .Ok(.Yield(r)) => r,
+            .Ok(.YieldGroup(rs)) => match host_group.gathered(mut log, rs, now) {
+                .Err(e) => {
+                    return Step.Refused(Refusal.Journal(e));
+                }
+                // The journal holds every answer: catch up.
+                .Ok(.All(answers)) => {
+                    stop = machine.resume_all(answers);
+                    continue;
+                }
+                .Ok(.Pending(is)) => {
+                    if !is.iter().any(fun(i) = i.seq == seq) {
+                        return Step.Refused(not_waiting(log, seq, is[0].seq));
+                    }
+                    // The group goes on only once every ask is answered.
+                    return match log.finish(seq, given, now) {
+                        .Ok(_) => go(machine, log, already, Ok(Stop.YieldGroup(rs)), now),
+                        .Err(e) => Step.Refused(Refusal.Journal(e)),
+                    };
+                }
+            },
             // Catching up ended the run: there is nothing left to answer.
             _ => {
                 return go(machine, log, already, stop, now);
@@ -170,14 +195,7 @@ fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now
             }
             .Ok(_) => {
                 if r.seq != seq {
-                    let answered = seq >= 0 && seq < log.entries.len && log.entries[seq].state != EntryState.Pending;
-                    return Step.Refused(
-                        if answered {
-                            Refusal.AlreadyAnswered(seq, r.seq)
-                        } else {
-                            Refusal.NotWaiting(seq, r.seq)
-                        },
-                    );
+                    return Step.Refused(not_waiting(log, seq, r.seq));
                 }
                 return match log.finish(seq, given, now) {
                     .Ok(.Resume(v)) => {
@@ -185,12 +203,12 @@ fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now
                         go(machine, log, already, next, now)
                     }
                     // Unknown: the run stays where it is, and the effect waits again.
-                    .Ok(.SendAgain(i)) => waiting(machine, log, already, i, false),
+                    .Ok(.SendAgain(i)) => waiting(machine, log, already, [i], false),
                     .Ok(.InDoubt(e)) => waiting(
                         machine,
                         log,
                         already,
-                        journal.intent(seq, e),
+                        [journal.intent(seq, e)],
                         true,
                     ),
                     .Err(e) => Step.Refused(Refusal.Journal(e)),
@@ -198,6 +216,12 @@ fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now
             }
         }
     }
+}
+
+/** Why effect `seq` can't be answered now, when effect `next` waits. */
+fun not_waiting(log: Journal, seq: i64, next: i64): Refusal {
+    let answered = seq >= 0 && seq < log.entries.len && log.entries[seq].state != EntryState.Pending;
+    if answered { Refusal.AlreadyAnswered(seq, next) } else { Refusal.NotWaiting(seq, next) }
 }
 
 /**
@@ -283,9 +307,14 @@ fun tick_restored(machine_in: Vm, log_in: Journal, now: i64): Step {
     let mut machine = machine_in;
     let mut log = log_in;
     let already = machine.output().len;
-    let r = match machine.request() {
-        .Some(r) => r,
-        .None => {
+    let r = match machine.stopped() {
+        .Some(.Yield(r)) => r,
+        // Every ask of a group shares one deadline; the group goes on if none is left.
+        .Some(.YieldGroup(rs)) => {
+            host_group.expire_all(mut log, rs, now);
+            return go(machine, log, already, Ok(Stop.YieldGroup(rs)), now);
+        }
+        _ => {
             return Step.Refused(Refusal.NotWaiting(-1, -1));
         }
     };
@@ -334,22 +363,37 @@ fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>, no
                     s = m.resume(v);
                 }
                 .Ok(.Perform(i)) => {
-                    return waiting(m, j, already, i, false);
+                    return waiting(m, j, already, [i], false);
                 }
                 .Ok(.InDoubt(e)) => {
-                    return waiting(m, j, already, journal.intent(r.seq, e), true);
+                    return waiting(m, j, already, [journal.intent(r.seq, e)], true);
+                }
+            },
+            .Ok(.YieldGroup(rs)) => match host_group.gathered(mut j, rs, now) {
+                .Err(e) => {
+                    return Step.Refused(Refusal.Journal(e));
+                }
+                .Ok(.All(answers)) => {
+                    s = m.resume_all(answers);
+                }
+                .Ok(.Pending(is)) => {
+                    return waiting(m, j, already, is, false);
                 }
             },
         }
     }
 }
 
-/** A waiting effect, with the run and journal saved. */
-fun waiting(m: Vm, j: Journal, already: i64, i: Intent, in_doubt: bool): Step = match snapshot.save(
-    m,
-) {
+/** Waiting effects, with the run and journal saved. */
+fun waiting(
+    m: Vm,
+    j: Journal,
+    already: i64,
+    is: Intent[],
+    in_doubt: bool,
+): Step = match snapshot.save(m) {
     .Ok(run) => Step.Waiting(Waiting {
-        intent: i,
+        intents: is,
         in_doubt: in_doubt,
         run: run,
         journal: j.save(),

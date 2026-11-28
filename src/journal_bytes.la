@@ -11,7 +11,7 @@ import value { Value };
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -64,6 +64,7 @@ fun put_entry(mut out: u8[], e: Entry) {
         put_value(mut out, v);
     }
     put_text(mut out, e.key);
+    put_i64(mut out, e.group);
     match e.state {
         .Pending => out.push(0),
         .Done(v) => {
@@ -164,6 +165,7 @@ fun get_entry(mut r: Reader): Result<Entry, JournalRestoreError> {
         args.push(read(r.value())?);
     }
     let key = read(r.text())?;
+    let group = read(r.int())?;
     let state = match read(r.byte())? {
         0 => EntryState.Pending,
         1 => EntryState.Done(read(r.value())?),
@@ -189,6 +191,7 @@ fun get_entry(mut r: Reader): Result<Entry, JournalRestoreError> {
         taint_from: taint_from,
         args: args,
         key: key,
+        group: group,
         state: state,
     })
 }

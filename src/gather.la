@@ -1,0 +1,64 @@
+/**
+ * The work of `GATHER`: checking the asks in its array and building one
+ * request for each, at consecutive places, as one group.
+ *
+ * A group is one stop with several requests, never several things running:
+ * no instruction runs until every ask is answered, so the order the
+ * answers come in can't change what the program does.
+ */
+
+import program { Effect };
+import stops { Fault, Request };
+import value { Value };
+
+/** The most asks one `GATHER` may make. */
+const MAX_ASKS: i64 = 64;
+
+/**
+ * Returns the argument lists in `v`, the value of register `a`, each
+ * checked against `effect`'s parameters.
+ *
+ * Errors: `NotAnArray` when `v` isn't an array; `TooBig` past 64 asks;
+ * `BadAsk` for the first ask that isn't an array of the right length.
+ */
+fun asks(effect: Effect, a: u8, v: Value): Result<Value[][], Fault> {
+    let items = match v {
+        .Arr(items) => items,
+        other => {
+            return Err(Fault.NotAnArray("GATHER", a, other));
+        }
+    };
+    if items.len > MAX_ASKS {
+        return Err(Fault.TooBig("GATHER", "over {MAX_ASKS} asks"));
+    }
+    let n = effect.params as i64;
+    let mut out: Value[][] = [];
+    for i in 0..items.len {
+        match items[i] {
+            .Arr(args) if args.len == n => out.push(args),
+            .Arr(args) => {
+                return Err(Fault.BadAsk(effect.name, i, n, "an array of {args.len}"));
+            }
+            other => {
+                return Err(Fault.BadAsk(effect.name, i, n, "{other.kind()} {other}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/**
+ * Returns the group's requests of effect number `e`, declared as `effect`:
+ * one per argument list, the first at place `first`, each resting on
+ * `depends`.
+ */
+fun requests(effect: Effect, e: u16, first: i64, lists: Value[][], depends: i64[]): Request[] {
+    let mut out: Request[] = [];
+    for i in 0..lists.len {
+        out.push(Request {
+            group: first,
+            ..Request.for_effect(effect, e, first + i, lists[i], depends),
+        });
+    }
+    out
+}

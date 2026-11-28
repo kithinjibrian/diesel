@@ -203,6 +203,7 @@ fun the_approve_program_runs_and_yields() {
                 args: [Value.Int(500)],
                 identity: [],
                 depends: [],
+                group: -1,
             }),
         ),
     );
@@ -339,6 +340,7 @@ fun the_objective_program_yields_its_kind_and_identity() {
                 args: [Value.Int(8812), Value.Int(40)],
                 identity: [Value.Int(8812)],
                 depends: [],
+                group: -1,
             }),
         ),
     );

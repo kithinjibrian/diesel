@@ -63,6 +63,7 @@ fun asked(e: u16, name: string, args: Value[]): Result<Stop, RunError> = Ok(
         args: args,
         identity: [],
         depends: [],
+        group: -1,
     }),
 );
 
@@ -252,6 +253,7 @@ fun host(machine: Vm, answers: Map<string, Value>): (Result<Value, RunError>, st
                 asked.push(r.name);
                 stop = m.resume(answers[r.name]);
             }
+            .Ok(.YieldGroup(_)) => panic("the run gathered"),
             .Err(e) => {
                 return (Err(e), asked);
             }
@@ -360,6 +362,7 @@ fun a_request_carries_the_kind_and_the_identity_in_declared_order() {
                 args: [int(7), int(8), int(9)],
                 identity: [int(9), int(7)],
                 depends: [],
+                group: -1,
             }),
         ),
     );

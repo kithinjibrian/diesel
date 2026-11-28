@@ -7,8 +7,39 @@
  * instruction stops at.
  */
 
+import instr { Instr };
 import stops { Fault };
 import value { Value };
+
+/**
+ * Runs an arithmetic instruction on the registers in `stack` from `base`,
+ * writing its answer; does nothing for any other instruction.
+ */
+fun step(i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
+    let at = fun(r: u8): i64 = base + r as i64;
+    let (a, v) = match i {
+        .Add(a, b, c) => (
+            a,
+            arith("ADD", b, stack[at(b)], c, stack[at(c)], fun(x, y) = x.checked_add(y))?,
+        ),
+        .Sub(a, b, c) => (
+            a,
+            arith("SUB", b, stack[at(b)], c, stack[at(c)], fun(x, y) = x.checked_sub(y))?,
+        ),
+        .Mul(a, b, c) => (
+            a,
+            arith("MUL", b, stack[at(b)], c, stack[at(c)], fun(x, y) = x.checked_mul(y))?,
+        ),
+        .Div(a, b, c) => (a, div(b, stack[at(b)], c, stack[at(c)])?),
+        .Mod(a, b, c) => (a, modulo(b, stack[at(b)], c, stack[at(c)])?),
+        .Neg(a, b) => (a, neg(b, stack[at(b)])?),
+        _ => {
+            return Ok(());
+        }
+    };
+    stack[at(a)] = v;
+    Ok(())
+}
 
 /** The two ints in registers `b` and `c`, or `NotAnInt` for the first that isn't one. */
 fun ints(name: string, b: u8, x: Value, c: u8, y: Value): Result<(i64, i64), Fault> = match (x, y) {

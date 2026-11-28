@@ -296,17 +296,21 @@ fun split(b: u8[]): Option<Stored> {
     Some(Stored { bytes: rest, version: version })
 }
 
-/** Returns what waits, as `effect 0 waits: name(arg, arg), key K`, noting a doubt. */
+/**
+ * Returns what waits, as `effect 0 waits: name(arg, arg), key K`, one line
+ * per effect of a group, noting a doubt.
+ */
 fun waits(w: Waiting): string {
-    let i = w.intent;
-    let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
     let doubt = if w.in_doubt {
         " (in doubt: it may have happened; check before answering)"
     } else {
         ""
     };
     let what = if w.undoing { "compensation for effect" } else { "effect" };
-    "{what} {i.seq} waits: {call}, key {i.key}{doubt}"
+    w.intents.map(fun(i) {
+        let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
+        "{what} {i.seq} waits: {call}, key {i.key}{doubt}"
+    }).join("\n")
 }
 
 /**

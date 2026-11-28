@@ -30,6 +30,7 @@ fun wait_req(seq: i64): Request = Request {
     args: [int(8812)],
     identity: [],
     depends: [],
+    group: -1,
 };
 
 fun refund_req(seq: i64): Request = Request {
@@ -47,6 +48,7 @@ fun refund_req(seq: i64): Request = Request {
     args: [int(8812), int(400)],
     identity: [int(8812)],
     depends: [],
+    group: -1,
 };
 
 fun performed(b: Begin): Intent = match b {

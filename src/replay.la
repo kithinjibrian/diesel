@@ -64,8 +64,9 @@ public fun replay(program: Loaded, j: Journal): Replayed {
     let mut m = Vm.new(program);
     let mut s = m.run();
     loop {
-        let r = match s {
-            .Ok(.Yield(r)) => r,
+        let (rs, group) = match s {
+            .Ok(.Yield(r)) => ([r], false),
+            .Ok(.YieldGroup(rs)) => (rs, true),
             .Ok(.Done(v)) => {
                 // Ending is fine only when the run's whole past was replayed.
                 if m.asked() == j.entries.len {
@@ -77,27 +78,34 @@ public fun replay(program: Loaded, j: Journal): Replayed {
                 return diverged(m.asked(), j, None, Some(e));
             }
         };
-        if r.seq >= j.entries.len {
-            // Past the run's history: every earlier effect was answered, or
-            // replay would have stopped at it.
+        // Every ask of a group is checked before the run is said to wait on
+        // it, so the first that differs is where the run diverges.
+        let mut answers: Value[] = [];
+        let mut waits = false;
+        for r of rs {
+            if r.seq >= j.entries.len {
+                // Past the run's history: every earlier effect was answered, or
+                // replay would have stopped at it.
+                waits = true;
+                continue;
+            }
+            let e = j.entries[r.seq];
+            if e.effect != r.name || e.args != r.args {
+                return diverged(r.seq, j, Some(r), None);
+            }
+            match e.state {
+                .Done(v) => answers.push(v),
+                .Refused(why) => answers.push(Value.Refused(why)),
+                // The old run waited here: so does the moved one.
+                .Pending => {
+                    waits = true;
+                }
+            }
+        }
+        if waits {
             return Replayed.Moved(m);
         }
-        let e = j.entries[r.seq];
-        if e.effect != r.name || e.args != r.args {
-            return diverged(r.seq, j, Some(r), None);
-        }
-        match e.state {
-            .Done(v) => {
-                s = m.resume(v);
-            }
-            .Refused(why) => {
-                s = m.resume(Value.Refused(why));
-            }
-            // The old run waited here: so does the moved one.
-            .Pending => {
-                return Replayed.Moved(m);
-            }
-        }
+        s = if group { m.resume_all(answers) } else { m.resume(answers[0]) };
     }
 }
 

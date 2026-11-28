@@ -147,6 +147,7 @@ fun line(
     .Ret(a) => op("RET", [reg(a)]),
     .RetNil => op("RETNIL", []),
     .Effect(a, e) => op("EFFECT", [reg(a), effects[e]]),
+    .Gather(a, e) => op("GATHER", [reg(a), effects[e]]),
     .Concat(a, b, c) => op("CONCAT", [reg(a), reg(b), reg(c)]),
     .Len(a, b) => op("LEN", [reg(a), reg(b)]),
     .Str(a, b) => op("STR", [reg(a), reg(b)]),

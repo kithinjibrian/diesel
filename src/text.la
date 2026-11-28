@@ -1,18 +1,46 @@
 /**
- * The work of the string instructions: joining, measuring, turning a value
- * into text, and ordering two values. Each answer is the same on every
- * machine: lengths count characters, order is byte order, and no string
- * may pass 1 MiB.
+ * The work of the string and comparison instructions: joining, measuring,
+ * turning a value into text, ordering and comparing two values, and the
+ * tests that give a bool. Each answer is the same on every machine:
+ * lengths count characters, order is byte order, and no string may pass
+ * 1 MiB.
  *
  * Takes the registers' values and gives back a value or the `Fault` the
  * instruction stops at; the run loop names the instruction.
  */
 
+import instr { Instr };
 import stops { Fault };
 import value { Value };
 
 /** The longest a string may be, in bytes: 1 MiB. */
 public const MAX_BYTES: i64 = 1_048_576;
+
+/**
+ * Runs a string, comparison or test instruction on the registers in
+ * `stack` from `base`, writing its answer; does nothing for any other.
+ */
+fun step(i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
+    let at = fun(r: u8): i64 = base + r as i64;
+    let (a, v) = match i {
+        .Eq(a, b, c) => (a, Value.Bool(stack[at(b)] == stack[at(c)])),
+        .Lt(a, b, c) => (a, Value.Bool(before("LT", b, stack[at(b)], c, stack[at(c)], false)?)),
+        .Le(a, b, c) => (a, Value.Bool(before("LE", b, stack[at(b)], c, stack[at(c)], true)?)),
+        .Concat(a, b, c) => (a, concat("CONCAT", b, stack[at(b)], c, stack[at(c)])?),
+        .Len(a, b) => (a, length("LEN", b, stack[at(b)])?),
+        .Str(a, b) => (a, to_text("STR", stack[at(b)])?),
+        .Not(a, b) => (a, Value.Bool(stack[at(b)].is_false())),
+        .Refused(a, b) => (a, Value.Bool(match stack[at(b)] {
+            .Refused(_) => true,
+            _ => false,
+        })),
+        _ => {
+            return Ok(());
+        }
+    };
+    stack[at(a)] = v;
+    Ok(())
+}
 
 /** Returns two strings joined, for the instruction `name`. */
 fun concat(name: string, b: u8, x: Value, c: u8, y: Value): Result<Value, Fault> = match (x, y) {

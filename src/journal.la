@@ -80,6 +80,8 @@ public struct Entry {
     public args: Value[],
     /** The key it is sent with, made when it was recorded and never again. */
     public key: string,
+    /** The place of the first ask of its group, when asked by `GATHER`; -1 otherwise. */
+    public group: i64,
     /** Whether it has been answered. */
     public state: EntryState,
 } with Eq
@@ -212,9 +214,10 @@ impl Journal {
         }
         // A run only gets past an effect by being given its answer, which the
         // host records first: an earlier effect without one means this journal
-        // isn't this run's.
+        // isn't this run's, unless it was asked in the same group.
         for i in 0..len {
-            if self.entries[i].state == EntryState.Pending {
+            let sibling = r.group >= 0 && self.entries[i].group == r.group;
+            if self.entries[i].state == EntryState.Pending && !sibling {
                 return Err(JournalError.Unanswered(i));
             }
         }
@@ -401,6 +404,7 @@ fun entry_for(r: Request, key: string, now: i64): Entry = Entry {
     depends: r.depends,
     args: r.args,
     key: key,
+    group: r.group,
     state: EntryState.Pending,
 };
 

@@ -98,7 +98,7 @@ fun onwards(log: Journal, moved: Replayed, now: i64): Step {
         }
     };
     Step.Waiting(Waiting {
-        intent: i,
+        intents: [i],
         in_doubt: in_doubt,
         run: [],
         journal: j.save(),
@@ -110,8 +110,8 @@ fun onwards(log: Journal, moved: Replayed, now: i64): Step {
 
 /** The repaired run going on once its compensations are done. What replaying printed was printed before. */
 fun resumed(j: Journal, moved: Replayed, now: i64): Step = match moved {
-    .Moved(m) => match m.request() {
-        .Some(r) => host.go(m, j, m.output().len, Ok(Stop.Yield(r)), now),
+    .Moved(m) => match m.stopped() {
+        .Some(s) => host.go(m, j, m.output().len, Ok(s), now),
         .None => Step.Refused(Refusal.NotWaiting(-1, -1)),
     },
     .Ended(_, v) => Step.Ended(Outcome { output: [], result: Ok(v) }),

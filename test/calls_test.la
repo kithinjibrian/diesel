@@ -34,6 +34,7 @@ fun ran(constants: Value[], functions: Function[]): (Result<Value, RunError>, st
 fun finished(r: Result<Stop, RunError>): Result<Value, RunError> = match r {
     .Ok(.Done(v)) => Ok(v),
     .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
+    .Ok(.YieldGroup(_)) => panic("the program gathered, but no effect was expected"),
     .Err(e) => Err(e),
 };
 

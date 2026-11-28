@@ -54,6 +54,14 @@ public enum Fault {
     NoField(string, string),
     /** An array or record would pass a limit; holds the instruction's name and which. */
     TooBig(string, string),
+    /**
+     * An ask of a `GATHER` isn't an argument list of the right length;
+     * holds the effect's name, the ask's index, its parameters and what the
+     * ask holds.
+     */
+    BadAsk(string, i64, i64, string),
+    /** A group was given the wrong number of answers; holds how many it asked and how many came. */
+    WrongAnswers(i64, i64),
 } with Eq
 
 impl Display for Fault {
@@ -73,6 +81,8 @@ impl Display for Fault {
         .OutOfRange(name, i, n) => "{name}'s index {i} is outside an array of {n}",
         .NoField(name, field) => "{name} found no field {field.debug()}",
         .TooBig(name, why) => "{name} would make {why}",
+        .BadAsk(name, i, n, what) => "GATHER's ask {i} of {name} needs an array of {n}, but holds {what}",
+        .WrongAnswers(wanted, got) => "{got} answers given to a group of {wanted} asks",
     };
 }
 
@@ -86,6 +96,8 @@ public enum Stop {
     Done(Value),
     /** The program asked for an effect, and waits for `resume` with the answer. */
     Yield(Request),
+    /** The program asked one effect several times at once, and waits for `resume_all` with every answer. */
+    YieldGroup(Request[]),
 } with Eq
 
 /** An effect a program asked for. */
@@ -122,6 +134,8 @@ public struct Request {
      * Ascending.
      */
     public depends: i64[],
+    /** The place of the first ask of its group, when asked by `GATHER`; -1 otherwise. */
+    public group: i64,
 } with Eq
 
 /** One function running: which, where it is, and where its registers start. */
@@ -157,5 +171,6 @@ impl Request {
         // `load` checked that every identity position is an argument.
         identity: effect.identity.map(fun(p) = args[p as i64]),
         depends: depends,
+        group: -1,
     };
 }

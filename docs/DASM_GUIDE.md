@@ -79,6 +79,7 @@ target register; any other register holding the old value still holds the old on
 | `STR rA, rB` | `rB` as text, as `PRINT` writes it |
 | `REFUSED rA, rB` | `rA` = whether `rB` is a refusal |
 | `EFFECT rA, name` | ask for effect `name` with its arguments from `rA` onwards; the answer lands in `rA` |
+| `GATHER rA, name` | ask read `name` once per argument list in the array `rA`, all at once; when every ask is answered or timed out, `rA` = the answers as an array, in the order asked |
 | `NEWARR rA` | `rA` = an empty array |
 | `APPEND rA, rB` | `rA` = `rA` with `rB` added at the end |
 | `GETI rA, rB, rC` | `rA` = element `rC` (from 0) of array `rB` |
@@ -142,6 +143,31 @@ Choose the kind by what the effect does, not by what you hope. A refund is a `ch
 does. It is why `fresh` and `trusted` work even when the fact only steered a `JMPF`.
 
 ## Patterns
+
+**Ask several at once, and take what came by one deadline:**
+
+```
+.effect quote 1 read timeout 1 hours
+
+.function main 0 4
+    NEWARR  r0                    ; the asks: one argument list each
+    LOADK   r1, "acme"
+    NEWARR  r2
+    APPEND  r2, r1
+    APPEND  r0, r2                ; r0 = [["acme"]]
+    LOADK   r1, "bolt"
+    NEWARR  r2
+    APPEND  r2, r1
+    APPEND  r0, r2                ; r0 = [["acme"], ["bolt"]]
+    GATHER  r0, quote             ; both asked together, sharing the hour
+    PRINT   r0                    ; e.g. [900, refused: timed out]
+    RETNIL
+```
+
+The asks are sent together, so they share the effect's timeout: whatever hasn't come when it
+passes is `refused: timed out` in its place, and the answers that came are kept. Check each element
+with `GETI` and `REFUSED`. Only reads can be gathered, one effect per `GATHER`, at most 64 asks; an
+empty array gives an empty array at once.
 
 **Wait for a person, with a deadline, and handle the timeout:**
 
@@ -230,6 +256,7 @@ identity as the real world defines it; don't widen it to avoid that.
 - `untrusted` and `vouches` on the same effect.
 - A `compensate` that is undeclared, a read, the effect itself, or without one more argument.
 - A register past the function's count, or a call or effect whose arguments run past it.
+- A `GATHER` of an effect that isn't a read.
 - A function that can run past its last instruction.
 
 ## Mistakes that stop a running program
@@ -237,4 +264,5 @@ identity as the real world defines it; don't widen it to avoid that.
 Arithmetic overflow or division by zero; `LT` on values that aren't two integers or two
 strings; a string over 1 MiB; the wrong kind of value for an array or record instruction; an
 index outside an array; `GETF` on a missing field; an array over 65 536 elements, a record over
-1 024 fields, or values nested over 32 deep.
+1 024 fields, or values nested over 32 deep; a `GATHER` whose register isn't an array of argument
+lists of the effect's length, or holds over 64 of them.

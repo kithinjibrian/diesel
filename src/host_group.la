@@ -1,0 +1,45 @@
+/**
+ * A group of asks from `GATHER`, as a host keeps it in the journal: every
+ * ask recorded together, so they share a send time and so a deadline, and
+ * the run resumed once, when none is left without an answer.
+ */
+
+import journal { Journal, Begin, Intent, JournalError };
+import stops { Request };
+import value { Value };
+
+/** Where a group has got to. */
+enum Gathered {
+    /** Every ask has its answer or refusal: resume the run with them, in the order asked. */
+    All(Value[]),
+    /** These asks wait to be sent or answered, in place order. */
+    Pending(Intent[]),
+}
+
+/**
+ * Records in `log` every ask of group `rs` it doesn't hold yet, and says
+ * whether the group is complete.
+ *
+ * Errors: as `Journal.begin`'s, when the journal isn't this run's.
+ */
+fun gathered(mut log: Journal, rs: Request[], now: i64): Result<Gathered, JournalError> {
+    let mut answers: Value[] = [];
+    let mut pending: Intent[] = [];
+    for r of rs {
+        match log.begin(r, now)? {
+            .Answered(v) => answers.push(v),
+            .Perform(i) => pending.push(i),
+            // Only reads are gathered, and a read is never in doubt; were one,
+            // it would wait for a person like any other ask.
+            .InDoubt(e) => pending.push(journal.intent(r.seq, e)),
+        }
+    }
+    Ok(if pending.len == 0 { Gathered.All(answers) } else { Gathered.Pending(pending) })
+}
+
+/** Records every ask of group `rs` that has passed its deadline at `now` as timed out. */
+fun expire_all(mut log: Journal, rs: Request[], now: i64) {
+    for r of rs {
+        let _ = log.expire(r.seq, now);
+    }
+}

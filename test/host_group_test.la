@@ -1,0 +1,136 @@
+import diesel.host { Step, Waiting, Refusal };
+import diesel.journal { Reply };
+import diesel.simulate { Ending };
+import diesel.value { Value };
+
+// A host with a group of asks in flight: answers in any order, a shared
+// deadline, and the run resumed once, when the group is complete.
+
+const T: i64 = 1_000_000;
+const HOUR: i64 = 3_600;
+
+/** Gathers a quote from three suppliers within the hour, then notes them. */
+fun quotes(): string = [
+    ".effect quote 1 read timeout 1 hours",
+    ".effect note 1 read",
+    ".function main 0 4",
+    "    NEWARR  r0",
+    "    LOADK   r1, \"acme\"",
+    "    NEWARR  r2",
+    "    APPEND  r2, r1",
+    "    APPEND  r0, r2",
+    "    LOADK   r1, \"bolt\"",
+    "    NEWARR  r2",
+    "    APPEND  r2, r1",
+    "    APPEND  r0, r2",
+    "    LOADK   r1, \"cord\"",
+    "    NEWARR  r2",
+    "    APPEND  r2, r1",
+    "    APPEND  r0, r2",
+    "    GATHER  r0, quote",
+    "    EFFECT  r0, note",
+    "    RETNIL",
+].join("\n");
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+fun seqs(w: Waiting): i64[] = w.intents.map(fun(i) = i.seq);
+
+fun reply(w: Waiting, seq: i64, r: Reply, now: i64): Step = host.answer(
+    quotes(),
+    w.run,
+    w.journal,
+    seq,
+    r,
+    now,
+);
+
+fun done(w: Waiting, seq: i64, n: i64): Waiting = waiting(
+    reply(w, seq, Reply.Done(Value.Int(n)), T + 60),
+);
+
+fun int(n: i64): Value = Value.Int(n);
+
+/** The array the run noted, once the group was complete. */
+fun noted(w: Waiting): Value {
+    assert_eq(w.intents.len, 1);
+    assert_eq(w.intents[0].effect, "note");
+    w.intents[0].args[0]
+}
+
+@test
+fun a_group_waits_on_every_ask() {
+    let w = waiting(host.start(quotes(), "q", T));
+    assert_eq(seqs(w), [0, 1, 2]);
+    assert(w.intents.iter().all(fun(i) = i.effect == "quote"));
+    assert_eq(w.intents[2].args, [Value.Str("cord")]);
+    assert(!w.in_doubt);
+}
+
+@test
+fun answers_in_any_order_resume_once_in_the_order_asked() {
+    let w = waiting(host.start(quotes(), "q", T));
+    let a = done(w, 2, 850);
+    assert_eq(seqs(a), [0, 1]);
+    // The run doesn't move until the group is complete.
+    assert_eq(a.run, w.run);
+    let b = done(a, 0, 900);
+    assert_eq(seqs(b), [1]);
+    let c = done(b, 1, 870);
+    assert_eq(noted(c), Value.Arr([int(900), int(870), int(850)]));
+}
+
+@test
+fun a_crash_between_answers_loses_nothing() {
+    let w = waiting(host.start(quotes(), "q", T));
+    let a = done(w, 1, 870);
+    // The host kept the journal, then crashed before keeping the run: the old run file is still there.
+    let crashed = Waiting { run: w.run, ..a };
+    let b = done(crashed, 0, 900);
+    assert_eq(seqs(b), [2]);
+    let c = done(b, 2, 850);
+    assert_eq(noted(c), Value.Arr([int(900), int(870), int(850)]));
+}
+
+@test
+fun the_deadline_times_out_what_has_not_come_and_keeps_what_has() {
+    let w = waiting(host.start(quotes(), "q", T));
+    let a = done(w, 1, 870);
+    // Before the deadline, nothing changes.
+    let early = waiting(host.tick(quotes(), a.run, a.journal, T + HOUR));
+    assert_eq(seqs(early), [0, 2]);
+    let late = waiting(host.tick(quotes(), a.run, a.journal, T + HOUR + 1));
+    let out = Value.Refused("timed out");
+    assert_eq(noted(late), Value.Arr([out, int(870), out]));
+}
+
+@test
+fun a_refused_or_unknown_answer() {
+    let w = waiting(host.start(quotes(), "q", T));
+    // Unknown: a read is asked again; the group still waits on it.
+    let a = waiting(reply(w, 0, Reply.Unknown, T + 1));
+    assert_eq(seqs(a), [0, 1, 2]);
+    let b = waiting(reply(a, 0, Reply.NotDone("closed"), T + 2));
+    let c = done(done(b, 1, 870), 2, 850);
+    assert_eq(noted(c), Value.Arr([Value.Refused("closed"), int(870), int(850)]));
+}
+
+@test
+fun answering_outside_the_group_is_refused() {
+    let w = waiting(host.start(quotes(), "q", T));
+    assert_eq(reply(w, 5, Reply.Done(int(1)), T + 1), Step.Refused(Refusal.NotWaiting(5, 0)));
+    let a = done(w, 0, 900);
+    assert_eq(reply(a, 0, Reply.Done(int(1)), T + 1), Step.Refused(Refusal.AlreadyAnswered(0, 1)));
+}
+
+@test
+fun the_simulator_says_it_cannot_simulate_a_group_yet() {
+    let r = simulate.run(quotes(), 1, simulate.no_faults(simulate.every_fault()));
+    match r.ending {
+        .Stuck(why) => assert(why.contains("GATHER")),
+        other => panic("{other.debug()}"),
+    }
+}

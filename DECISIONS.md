@@ -20,16 +20,6 @@ Open questions have no number; a question gets the next decision number when it 
   outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
 
-### Waiting for several effects at once, under one deadline
-
-Found in round 4 of the experiments: a program waits for one effect at a time, and each wait has
-its own timeout, so asking three suppliers for quotes and taking the best within one hour can only
-be approximated by splitting the hour into fixed shares in advance. Every agent did that, and
-missed a cheaper quote every time. Options: an effect that asks several at once and answers with
-all that came by a deadline; a way to wait for the first of several; deadlines that several waits
-share (an absolute time rather than a length); or a clock read, letting a program work out what is
-left. Each touches the journal (several effects pending at once), replay and the simulator.
-
 ---
 
 ## DEFERRED
@@ -51,6 +41,25 @@ text to programs and people, since no agent in six rounds let untrusted text ste
 fact steer an effect, so nothing yet shows that clearing taint, or provenance itself, is worth
 more work. The machinery stays as it is, failing safe; this comes back when a task shows agents
 slipping.
+
+### Threads of control in one run
+
+`GATHER` runs several asks at once but one piece of code: nothing runs until the group is
+complete. A task where each branch needs its own follow-ups while the others are still out (chase
+one supplier while two quotes are pending) needs several threads of control. They would be
+stackful fibers, each with its own frames, since a run already suspends with its whole stack and
+diesel has no compiler to turn functions into state machines. The cost is determinism: the order
+answers arrive in becomes an input, so the journal would record which fiber resumed on which
+answer, and replay and repair would follow that schedule.
+
+**Deferred, not open:** no task has needed it; it comes back when one does.
+
+### Waiting for the first of several
+
+`GATHER` waits for every ask or the deadline. Taking the first answer and dropping the rest (a
+race) could be a flag on `GATHER`, with no threads of control, once a task needs it.
+
+**Deferred, not open:** no task has needed it.
 
 
 ---
@@ -1116,3 +1125,26 @@ through the journal keeps one rule for which came first, an answer or a deadline
 
 **Rules out, for now:** scripts keyed by an effect's arguments, and any concurrency in the VM.
 
+### 40. Several asks of one read go out at once, as a group under one deadline
+
+**Decision:** `GATHER rA, effect` asks a `read` once per argument list in the array `rA`. The VM
+stops once with all the requests, at consecutive places, and resumes once with every answer as an
+array in `rA`, in the order asked. The host records the group's asks together, so they share a send
+time and so the effect's deadline; answers are recorded as they come, in any order, and an ask still
+waiting at the deadline is timed out. Each ask is an ordinary journal entry, marked with its group,
+and a group's asks may be pending together. Only reads gather, one effect per group, at most 64
+asks; an empty array gives an empty array without stopping. A saved run waiting at a `GATHER`
+rebuilds its group from the register, which holds the asks until they are answered.
+
+**Why:** Round 4 of the experiments found the one task diesel couldn't express: asking several
+suppliers and taking the best within an hour. One stop with several requests keeps the VM running
+one thing at a time: no code runs while asks are pending, so the order answers arrive in can't
+change what the program does, and replay stays deterministic. The journal already tracked each
+effect on its own, so keys, freshness and taint needed no change. One effect per group lets the
+shared deadline come from the effect's own timeout. Only reads, because what needs to run side by
+side is waiting; sends and changes are quick and stay one at a time, so doubt about a send is
+never spread across a group.
+
+**Rules out, for now:** threads of control in a run, waiting for the first of several, mixing
+effects or giving absolute deadlines in one group (all deferred or left to later tasks), and
+groups in the simulator until it learns them.
