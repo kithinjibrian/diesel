@@ -1,6 +1,5 @@
 import diesel.host { Step, Waiting, Refusal };
 import diesel.journal { Reply };
-import diesel.simulate { Ending };
 import diesel.value { Value };
 
 // A host with a group of asks in flight: answers in any order, a shared
@@ -124,13 +123,4 @@ fun answering_outside_the_group_is_refused() {
     assert_eq(reply(w, 5, Reply.Done(int(1)), T + 1), Step.Refused(Refusal.NotWaiting(5, 0)));
     let a = done(w, 0, 900);
     assert_eq(reply(a, 0, Reply.Done(int(1)), T + 1), Step.Refused(Refusal.AlreadyAnswered(0, 1)));
-}
-
-@test
-fun the_simulator_says_it_cannot_simulate_a_group_yet() {
-    let r = simulate.run(quotes(), 1, simulate.no_faults(simulate.every_fault()));
-    match r.ending {
-        .Stuck(why) => assert(why.contains("GATHER")),
-        other => panic("{other.debug()}"),
-    }
 }

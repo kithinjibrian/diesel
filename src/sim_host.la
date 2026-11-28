@@ -15,6 +15,7 @@ import stops { Stop, RunError };
 import value { Value };
 import vm { Vm };
 import sim_world { World, Dice, respond, really_do, checked, shown_reply };
+import sim_group { Round };
 
 /** What the host keeps on disk. */
 struct Disk {
@@ -53,7 +54,7 @@ fun drive(
     let mut paused = false;
     let mut stuck = "";
     loop {
-        let r = match stop {
+        let (rs, group) = match stop {
             .Ok(.Done(v)) => {
                 report.ending = Ending.Returned(v);
                 break;
@@ -62,17 +63,20 @@ fun drive(
                 report.ending = Ending.Faulted(e);
                 break;
             }
-            .Ok(.Yield(r)) => r,
-            .Ok(.YieldGroup(_)) => {
-                report.ending = Ending.Stuck("GATHER isn't simulated yet");
-                break;
-            }
+            .Ok(.Yield(r)) => ([r], false),
+            .Ok(.YieldGroup(rs)) => (rs, true),
         };
-        if r.seq == until {
+        let r = rs[0];
+        if rs.iter().any(fun(q) = q.seq == until) {
             paused = true;
             break;
         }
-        let at = "effect {r.seq} {r.name}";
+        let at = if group {
+            "effects {r.seq} to {rs[rs.len - 1].seq} {r.name}"
+        } else {
+            "effect {r.seq} {r.name}"
+        };
+        let mut answers: Value[] = [];
         let mut crashed_at: Option<string> = None;
         let mut answer = Value.Nil;
         if dice.roll(config.crash) {
@@ -98,7 +102,28 @@ fun drive(
                 crashed_at = Some("before recording it");
             }
         }
-        if crashed_at.is_none() {
+        if crashed_at.is_none() && group {
+            match sim_group.round(
+                mut world,
+                mut disk.journal,
+                mut log,
+                mut report,
+                at,
+                rs,
+                config,
+                mut dice,
+            ) {
+                .Answers(a) => {
+                    answers = a;
+                }
+                .Crashed(why) => {
+                    crashed_at = Some(why);
+                }
+                .Stuck(why) => {
+                    stuck = why;
+                }
+            }
+        } else if crashed_at.is_none() {
             world.now += 1;
             let begun = match log.begin(r, world.now) {
                 .Ok(b) => b,
@@ -198,7 +223,7 @@ fun drive(
         }
         match crashed_at {
             .None => {
-                stop = machine.resume(answer);
+                stop = if group { machine.resume_all(answers) } else { machine.resume(answer) };
             }
             .Some(why) => {
                 if why != "its reply was lost" {

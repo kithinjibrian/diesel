@@ -2,6 +2,17 @@
 
 What each finished piece of work changed, newest first.
 
+## The simulator runs programs that gather
+
+- A run that gathers is simulated instead of ending as stuck: the asks are recorded together and
+  sent at one moment, each answered on its own timeline, scripted answers after their own delay,
+  and the replies delivered in the order they arrive. Two quotes scripted at 20 and 50 minutes both
+  come within an hour, as they would in the world.
+- Faults fall per ask once the group has gone out: a crash before any reply is recorded, a lost or
+  unknown reply, an outage while the group waits. After a crash, the answers already recorded come
+  from the journal and the rest are sent again, keeping their place in the script and their send
+  time, so a fault never moves an arrival or the deadline.
+
 ## Asking several at once, under one deadline
 
 - `GATHER rA, effect` asks a read once for each argument list in the array `rA`, all at once. The

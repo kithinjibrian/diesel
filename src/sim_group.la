@@ -1,0 +1,169 @@
+/**
+ * One round of a `GATHER` group in the simulator's host: every ask
+ * recorded together and sent at one moment, each reply worked out from
+ * that moment on its own timeline, and the replies delivered in the order
+ * they arrive, with a fault possible before each is recorded.
+ *
+ * Used only by `sim_host`.
+ */
+
+import host_group { Gathered };
+import journal { Journal, Intent, Reply, After };
+import simulate { Config, Report };
+import sim_world { World, Dice, respond, shown_reply };
+import stops { Request };
+import value { Value };
+
+/** How a group's round ended. */
+enum Round {
+    /** Every ask has its answer or refusal: resume the run with them, in place order. */
+    Answers(Value[]),
+    /** The host crashed; holds where. */
+    Crashed(string),
+    /** The run can't go on; holds why. */
+    Stuck(string),
+}
+
+/** A reply on its way: when it arrives, the ask it answers, and the reply. */
+struct Arriving {
+    at: i64,
+    intent: Intent,
+    reply: Reply,
+}
+
+/**
+ * Records group `rs` in `log`, saving it to `saved`, sends every ask still
+ * without an answer at once, and delivers the replies by arrival, the
+ * world's clock moving to each.
+ */
+fun round(
+    mut world: World,
+    mut saved: Option<u8[]>,
+    mut log: Journal,
+    mut report: Report,
+    at: string,
+    rs: Request[],
+    config: Config,
+    mut dice: Dice,
+): Round {
+    world.now += 1;
+    let pending = match host_group.gathered(mut log, rs, world.now) {
+        .Err(e) => {
+            return Round.Stuck("{e}");
+        }
+        .Ok(.All(answers)) => {
+            saved = Some(log.save());
+            report.trace.push("{at}: answered from the journal");
+            return Round.Answers(answers);
+        }
+        .Ok(.Pending(is)) => is,
+    };
+    saved = Some(log.save());
+    for i of pending {
+        if !world.decided.has(i.seq) {
+            world.decided[i.seq] = world.now;
+        }
+    }
+    if dice.roll(config.crash) {
+        return Round.Crashed("before sending them");
+    }
+    // Every ask leaves now, and each reply is worked out from this moment:
+    // the asks overlap in time instead of waiting for one another.
+    let sent = world.now;
+    let mut arriving: Arriving[] = [];
+    for i of pending {
+        match sent_at(mut world, i, sent, config, mut dice) {
+            .Ok(a) => arriving.push(a),
+            .Err(why) => {
+                return Round.Stuck(why);
+            }
+        }
+    }
+    while arriving.len > 0 {
+        let a = taken_first(mut arriving);
+        world.now = a.at;
+        report.trace.push(
+            "{at}: effect {a.intent.seq} sent with key {a.intent.key}: {shown_reply(a.reply)}",
+        );
+        if dice.roll(config.lost_reply) {
+            report.lost_replies += 1;
+            return Round.Crashed("its reply was lost");
+        }
+        if dice.roll(config.crash) {
+            return Round.Crashed("before recording the reply");
+        }
+        match log.finish(a.intent.seq, a.reply, world.now) {
+            .Ok(.Resume(_)) => {
+                world.answered[a.intent.seq] = world.now;
+                saved = Some(log.save());
+            }
+            .Ok(.SendAgain(again)) => {
+                report.trace.push(
+                    "{at}: effect {again.seq} unknown, so sent again with the same key",
+                );
+                match sent_at(mut world, again, a.at, config, mut dice) {
+                    .Ok(next) => arriving.push(next),
+                    .Err(why) => {
+                        return Round.Stuck(why);
+                    }
+                }
+            }
+            // Only reads are gathered, and a read is never in doubt.
+            .Ok(.InDoubt(e)) => {
+                return Round.Stuck("a gathered read was in doubt: {e.effect} ({e.key})");
+            }
+            .Err(e) => {
+                return Round.Stuck("{e}");
+            }
+        }
+    }
+    if dice.roll(config.crash) {
+        return Round.Crashed("before resuming");
+    }
+    match host_group.gathered(mut log, rs, world.now) {
+        .Ok(.All(answers)) => Round.Answers(answers),
+        other => Round.Stuck("the group wasn't complete once every reply came: {other.debug()}"),
+    }
+}
+
+/**
+ * Sends ask `i` at `when`: the world replies, and the reply arrives when
+ * the world's clock says, which is put back to `when` for the other asks.
+ * Errors: why the run can't go on, when no answer will ever come.
+ */
+fun sent_at(
+    mut world: World,
+    i: Intent,
+    when: i64,
+    config: Config,
+    mut dice: Dice,
+): Result<Arriving, string> {
+    world.now = when;
+    let reply = respond(mut world, i, config, mut dice);
+    if world.forever != "" {
+        return Err("{world.forever} waits for ever: no answer, and no deadline");
+    }
+    let a = Arriving { at: world.now, intent: i, reply: reply };
+    world.now = when;
+    Ok(a)
+}
+
+/** Takes the reply that arrives first out of `arriving`; of two at once, the earlier ask's. */
+fun taken_first(mut arriving: Arriving[]): Arriving {
+    let mut k = 0;
+    for j in 1..arriving.len {
+        let (a, b) = (arriving[j], arriving[k]);
+        if a.at < b.at || a.at == b.at && a.intent.seq < b.intent.seq {
+            k = j;
+        }
+    }
+    let first = arriving[k];
+    let mut rest: Arriving[] = [];
+    for j in 0..arriving.len {
+        if j != k {
+            rest.push(arriving[j]);
+        }
+    }
+    arriving = rest;
+    first
+}

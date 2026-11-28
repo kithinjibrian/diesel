@@ -1145,6 +1145,11 @@ shared deadline come from the effect's own timeout. Only reads, because what nee
 side is waiting; sends and changes are quick and stay one at a time, so doubt about a send is
 never spread across a group.
 
-**Rules out, for now:** threads of control in a run, waiting for the first of several, mixing
-effects or giving absolute deadlines in one group (all deferred or left to later tasks), and
-groups in the simulator until it learns them.
+**Rules out, for now:** threads of control in a run, waiting for the first of several, and mixing
+effects or giving absolute deadlines in one group (all deferred or left to later tasks).
+
+**In the simulator:** a group is recorded as the real host records it, and every ask still waiting
+is sent at one moment. Each reply is worked out from that moment, scripted answers after their own
+delay, then delivered in the order they arrive, a fault possible before each is recorded, so the
+asks overlap in time as they would in the world. No fault falls in the middle of the send. The
+simulator's rules are unchanged: a group's asks are effects like any other.
