@@ -1,10 +1,13 @@
 """Grades a Python program an agent wrote for a round 2 task, under the harness's faults.
 
-    python3 -I experiments/control/grade.py TASK program.py
+    python3 -I experiments/control/grade.py [--durable] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
 (round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), or `address` or `which_order` (round 6). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
+
+With `--durable`, the program is a `workflow(ctx)` for the durable-execution platform of
+`durable.py` (round 8), judged by the same checks over the same world.
 """
 
 import importlib.util
@@ -17,11 +20,11 @@ import harness  # noqa: E402
 SEEDS = 300
 
 
-def load(path):
+def load(path, entry="main"):
     spec = importlib.util.spec_from_file_location("program", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.main
+    return getattr(module, entry)
 
 
 def times(world, call):
@@ -353,11 +356,21 @@ TASKS = {
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in TASKS:
+    args = sys.argv[1:]
+    entry = "main"
+    if args[:1] == ["--durable"]:
+        import durable
+
+        # Every check runs programs through `harness.run`; on the durable platform the same checks,
+        # over the same world, run them through `durable.run` instead.
+        harness.run = durable.run
+        entry = "workflow"
+        args = args[1:]
+    if len(args) != 2 or args[0] not in TASKS:
         print(__doc__.strip().splitlines()[2].strip(), file=sys.stderr)
         return 2
     try:
-        program = load(sys.argv[2])
+        program = load(args[1], entry)
     except Exception as e:
         print(f"FAIL loads: {type(e).__name__}: {e}")
         return 1
@@ -374,7 +387,7 @@ def main():
         "withdraw": withdraw,
         "address": address,
         "which_order": which_order,
-    }[sys.argv[1]](program)
+    }[args[0]](program)
     failed = 0
     for name, why in checks:
         if why:

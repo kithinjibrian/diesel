@@ -444,10 +444,91 @@ task doesn't say, so this is the agents filling a gap in the task, not a mistake
 - **Caveats:** one task, three agents, one model; the guide's pattern is close in shape to the
   task even with another domain; the control was not rerun.
 
+## Round 8: diesel against a durable-execution platform
+
+**Question:** is diesel's advantage its own design, or only durable execution in general? Every
+earlier control was plain Python with a store the program writes itself, which a platform in the
+style of Temporal, DBOS or Restate already improves on. The plan, with predictions and the reading
+of each outcome fixed before any agent ran, is `experiments/plan8.md`.
+
+**Setup:**
+- A new control platform, `experiments/control/durable.py`, over the same simulated world as the
+  plain harness:
+  - it journals each call's result, sleep, clock reading and report, and replays the workflow from
+    the top after a crash, refusing a replay that asks for other steps;
+  - a call runs at least once: the platform retries it, with the same key, until it answers;
+  - `attempts=n` caps the tries, after which the call raises `ActivityFailed`.
+  Its reference, `experiments/control/REFERENCE_DURABLE.md`, says all of this plainly: that a call
+  may run more than once unless the service takes a key or the attempts are limited.
+- Round 5's tasks (`batch`, `amount`, `kinds`) and round 2's graders, run on the new platform by
+  `grade.py --durable`. Five agents per task, each given only the task and the reference, as in
+  round 5. Programs in `experiments/runs8/`.
+- The diesel arm is round 5's nine programs and the plain-Python arm round 5's nine, both regraded
+  first: 9 of 9 and 3 of 9, as before.
+- Checked before any agent ran: reference solutions pass every check, and programs that keep the
+  default retries fail by doing something twice.
+
+**Results:**
+
+| Task | diesel (round 5) | durable Python | plain Python (round 5) |
+| --- | --- | --- | --- |
+| batch | 3 of 3 | 1 of 5 | 0 of 3 |
+| amount | 3 of 3 | 0 of 5 | 0 of 3 |
+| kinds | 3 of 3 | 5 of 5 | 3 of 3 |
+| **all** | **9 of 9** | **6 of 15** | **3 of 9** |
+
+By the plan's rule (11 or fewer of 15, the failures being effects done twice), **diesel's design
+helps.**
+
+**Every one of the nine failures is the same mistake:** the customer's email or reply sent twice
+under faults. Each failing program passed an idempotency key to `email` or `reply` and left the
+platform to retry. Neither task says the email service takes keys, and it doesn't, so a retry after
+a lost reply sent the email again. Every refund was right, and nothing else failed: no
+nondeterminism, no stale fraud check, no refund of the email's 4000.
+
+**The agents saw the risk and went ahead.** Two `amount` programs say so in their opening comment:
+"if a service ignores them, a retried call after a lost reply could be done twice… Nothing in the
+platform lets us rule that out." The platform did: `attempts=1`, in the reference's table. The one
+`batch` program that passed used it, with a comment: "the email service isn't said to honour keys."
+
+**Where the task said a service takes no keys, every agent got it right.** `kinds` says outright that
+the ticket system "has no request ids: every call adds another note". All five programs capped the
+attempts on the note and on the Slack post, and all passed. Told the fact, agents act on it. Not
+told, they pass a key and hope.
+
+**Why diesel's agents didn't make the mistake:** a diesel program can't call an effect without
+declaring its kind, and the reference defines `irreversible` as what can't be recognised as a
+repeat, such as an email. All six round 5 diesel programs declared `email` or `reply`
+`irreversible`, so the VM never sent one twice. The same agents, with no declaration to make,
+reached for a key.
+
+**What it shows:**
+- **A durable-execution platform barely helped:** 6 of 15 passed, against 3 of 9 on plain Python.
+  Journaling and replay take away mistakes in ordering writes around a crash, but round 5's
+  unguided Python failures weren't those: they were effects done twice, as here. Durable execution
+  leaves that choice, whether a call is safe to repeat, to the programmer.
+- **Declaring each effect's kind is the part of diesel's design that earned its place here.** It
+  turns "is this safe to repeat?" from something an agent must remember to ask into a question it
+  can't skip. The durable platform offered the same protection (`attempts=1`) as an option. Of the ten
+  agents whose task didn't say the email took no keys, nine didn't use it.
+- **For a front end:** effect kinds should stay in the syntax, declared and impossible to leave
+  out, rather than become an option with a default.
+
+**Caveats:**
+- **The durable platform is our simulation,** simpler than Temporal; its reference states the retry
+  behaviour plainly, which if anything favours it.
+- **The world decides that email takes no keys.** A real email provider might, and then these
+  programs would pass. But the tasks never said so, and the agents who passed a key wrote that they
+  didn't know.
+- **The diesel arm wasn't rerun:** three programs a task from round 5, against five here.
+- **One model,** the same that built both platforms and the graders.
+
 ## Next
 
 Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
-for several effects at once is done (round 7). Next: a front end, a language that compiles to
-diesel, and a round where agents write in it.
+for several effects at once is done (round 7). Round 8 found the part of diesel's design that helps
+agents beyond durable execution: declaring each effect's kind. Next: a front end, a language that
+compiles to diesel and keeps that declaration impossible to leave out, and a round where agents
+write in it.
 
 
