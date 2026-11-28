@@ -27,6 +27,16 @@ the simulator. Should the VM fault after too many instructions without a stop, a
 and should a host be able to set it? It would change the VM for real hosts, where a long
 computation between effects may be legitimate.
 
+### Showing what an effect rests on
+
+`fresh N UNIT` checks everything an effect rests on, so an agent needn't list the facts. But to
+exempt the ones that may be older, such as an approval, the agent must know every fact the effect
+rests on, which is what the blanket form was meant to spare them. In the experiments, two agents
+missed that their refund rested on the reply to their approval request, and the refund was refused
+for ever. The VM already knows what each effect rests on. Should diesel show it, for instance a
+command listing each effect with the facts it rests on, or the simulator's report naming them when
+an effect is refused as stale? Building it would need a round showing agents use it.
+
 ---
 
 ## DEFERRED

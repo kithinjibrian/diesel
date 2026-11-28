@@ -741,19 +741,21 @@ support for freshness at all, put its clock reads in the right place this time.
 **Every diesel agent used the blanket form,** `fresh 30 minutes`, with `fresh decision 3 days` to
 exempt the manager's answer: the most careful reading of the task.
 
-**The two diesel failures are the VM being more precise than the agents could undo:**
-- **The setup:** each program read the facts once, and a branch on them decided whether to ask the
-  manager at all. After the wait, it read every fact again and computed the refund from the new
-  reads.
-- **What the VM saw:** the refund still rested on the first reads, hours old. They had decided, by
-  that branch, the path the refund was on, and the paths never met before it.
-- **The outcome:** the refund was refused as stale, and both programs, as designed, made no refund.
-  Safe, but the task wasn't done.
-- **The other four diesel programs** went back to the top after the approval, so the paths met and
-  the old reads no longer counted.
-- **Both failing agents saw it coming,** in their opening comments: "If the VM counts that
-  first-pass branch as something the later refund still rests on, a refund after a long wait would
-  come back `stale:` … Nothing in the language lets the program drop that."
+**The two diesel failures: the VM found a fact the agents hadn't noticed.**
+- **The fact:** the reply to the request to the manager (`ask_manager`). Each failing program
+  checked that reply with `REFUSED` before waiting for the decision, so by that branch the refund
+  rested on it.
+- **Why it was refused:** the reply was hours old at the refund, and the blanket `fresh 30
+  minutes` covered it. The agents had exempted the decision, but not the request.
+- **Verified:** the same two programs with `fresh ask_manager 3 days` added pass 10 of 10. The one
+  diesel agent who exempted the request too (program 2) passed. The other three passing programs
+  didn't branch on the request's reply where the refund could see it.
+- **Not the replaced reads:** each program read the four facts again after the wait. diesel
+  measures a fact's age from its newest answer, so the first reads didn't count. Both failing agents
+  guessed in comments that the first reads would be the problem ("Nothing in the language lets the
+  program drop that"). They were wrong, and so was this write-up at first, before it was checked.
+- **The outcome:** the refund was refused as stale, and both programs, as designed, made no refund
+  and said why. Safe and loud, but the task wasn't done.
 
 **Two fixes to the Python platform and grader after the first grading** (in `plan11.md`):
 - the platform now settles a change in doubt with a person, as diesel's simulator does;
@@ -762,18 +764,18 @@ Both were gaps in our tools, not in the agents' programs. Before them every Pyth
 for these reasons alone.
 
 **What it shows:**
-- **diesel's tracking didn't help here, and it hurt twice.** Agents found every fact without it.
-  What it added was a dependency nobody needed: a decision about the path, made on reads since
-  replaced.
-- **This is round 6's finding again, for freshness.** There, taint couldn't be told that untrusted
-  text had been checked. Here, a stale read can't be told it has been replaced. Both come from the
-  same design: a value rests on everything that steered a branch, until the paths meet. That is
-  sound, but coarser than how a program reasons, and the language has no way to say "this fact
-  has been replaced" or "this was checked".
+- **diesel's tracking did what it is for, and here it cost the task.** It found a fact two agents
+  didn't notice their refund rested on. But it was a fact the task meant to exempt (part of asking
+  for approval), so the blanket clause made a correct refund impossible.
+- **With a library, the same blind spot is silent:** a fact not named is never checked. Here that
+  happened to be harmless, so the library arm passed.
+- **The language could express the fix:** one agent wrote `fresh ask_manager 3 days`. The others
+  didn't see that they needed to. So the cost of the blanket form is that it asks the agent to know
+  every fact the effect rests on in order to exempt the right ones, the very thing it was meant to
+  spare them.
 - **Across rounds 8 to 11:** each of diesel's rules that helps agents (kinds, a safe key default,
-  freshness when the facts are named) a library carries too. The one thing a library can't do,
-  tracking what an effect rests on, has not yet helped an agent, and has twice stopped a correct
-  program.
+  freshness when the facts are named) a library carries too. Tracking what an effect rests on has
+  now found a fact agents missed. In this task the fact was harmless, so finding it hurt.
 
 **Caveats:** one task, one model, six agents a cell. The task's facts, though not listed, were
 easy to find: "information" in a four-service task is not hard to enumerate. A task with a fact
@@ -785,10 +787,10 @@ Rounds 8 to 11 asked what diesel gives agents beyond a library on a durable plat
 - **declaring each effect's kind:** yes, and a library carries most of it (rounds 8, 9);
 - **an unknown key lifetime as the safe default:** caught what agents left out (decision 42);
 - **freshness:** needed, and a library carries it (round 10);
-- **tracking what an effect rests on:** hasn't helped yet, and stopped two correct programs, as
-  taint did in round 6 (round 11).
+- **tracking what an effect rests on:** found a fact two agents missed, which in this task was one
+  the task exempted, so the refund was refused (round 11).
 
-What tracking would need to help is a way to say a fact has been replaced or checked, so that what
-rests on it can be let go. That is a design question for the language, open. Still unmeasured:
+What tracking would need to help is a task where the unnoticed fact matters; and the blanket form
+may need a way to see what an effect rests on, so an agent can tell which facts to exempt. Still unmeasured:
 repair, state as a value, and the simulator in agents' hands. The simulator's cost per effect grows
 with the length of a run.
