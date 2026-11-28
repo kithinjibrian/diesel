@@ -590,10 +590,47 @@ the kind, the library did almost as well as diesel: one wrong choice in 15 progr
 **Caveats:** one model; diesel's arm from round 5 and not rerun; five agents a cell; one stale-check
 failure is a single case.
 
+## Correction: the same world for every arm
+
+**Why:** round 9 found that diesel's simulator remembered a key for as long as the program declared,
+while the Python world forgets refund keys after a day. The simulator now takes a key's lifetime
+from the scenario when it gives one (decision 41), and `experiments/grade.la` gives the refund
+Stripe's 24 hours in `batch`, `kinds` and `amount`, as the Python world does. Every arm now faces
+one world.
+
+**What changed:** only `amount`. Every diesel `amount` program, in round 2 and round 5, now refunds
+twice after an outage: round 5's declared `keys 7 days` and `keys 30 days`, and round 2's declared
+no lifetime. Round 2's diesel `amount` already failed for another reason, so its count stays 0 of 3.
+Every `batch` and `kinds` program grades as before. Run on the Python worlds, three of round 8's
+`amount` programs and three of round 9's also refund twice. Round 8's were already failing on the
+reply, and round 9's were the three set aside.
+
+**The comparison, corrected:**
+
+| | diesel (round 5) | Python with kinds (round 9) | durable Python (round 8) | plain Python (round 5) |
+| --- | --- | --- | --- | --- |
+| all three tasks | 6 of 9 | 10 of 15 | 6 of 15 | 3 of 9 |
+| `batch` and `kinds` only | 6 of 6 | 9 of 10 | 6 of 10 | 3 of 6 |
+
+**What it shows:**
+- **`amount` measures a gap in the task, not the arms.** It never says how long the provider keeps
+  a key, and nearly every agent on every platform guessed too long or left it unset. diesel's
+  agents invented a figure (7 and 30 days); round 9's agents said they didn't know and left it out.
+  Both were caught once the world held its own figure. Only the guided Python agents of round 2,
+  taught to track a key's age by hand, avoided it.
+- **Round 5's "diesel 9 of 9" was 6 of 9 in this world.** Rounds 8 and 9 compared against it. The
+  readings hold on the tasks that state the lifetime: diesel 6 of 6, Python with kinds 9 of 10,
+  durable Python 6 of 10. Declaring kinds is still what helps, and a library still carries most of
+  it.
+- **A declaration is only as good as the fact behind it.** Declaring `keys 30 days` made diesel
+  retry confidently. Saying "this fact is unknown" should be expressible, and should mean "in doubt
+  past the shortest safe time". It isn't today.
+
 ## Next
 
 Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
 for several effects at once is done (round 7). Rounds 8 and 9 found that declaring each effect's
 kind is what helps agents, beyond durable execution, and that a library can carry most of it. What
 diesel offers beyond such a library (state as a value, repair, freshness, the simulator) is still
-unmeasured, and the simulator should stop taking a key's lifetime from the program it is judging.
+unmeasured. The simulator now takes a key's lifetime from the scenario, and the corrected results
+show that a key's lifetime is a fact agents guess at when no one gives it.

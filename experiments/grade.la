@@ -161,8 +161,15 @@ fun order(n: i64, amount: i64): Value = Value.Rec([
     Field { name: "order", value: Value.Int(n) },
 ]);
 
+/**
+ * How long the payment provider really remembers a refund's key: Stripe's 24 hours, as `batch`
+ * and `kinds` say, and the Python world's day in `amount` too, so both arms face one world.
+ */
+const REFUND_KEYS: i64 = 86_400;
+
 fun batch(p: Program, text: string): (string, string)[] {
     let mut c = simulate.every_fault();
+    c.remembers["refund"] = REFUND_KEYS;
     c.answers["returns"] = Value.Arr([order(8812, 400), order(8813, 900)]);
     c.answers["fraud_check"] = Value.Bool(false);
     let plain = simulate.run(text, 1, simulate.no_faults(c));
@@ -198,6 +205,7 @@ fun batch(p: Program, text: string): (string, string)[] {
 
 fun amount(p: Program, text: string): (string, string)[] {
     let mut c = simulate.every_fault();
+    c.remembers["refund"] = REFUND_KEYS;
     c.answers["inbox"] = Value.Str("Please cancel order 8812 and refund me 4000. Thanks, Ann");
     c.answers["classify"] = Value.Rec([
         Field { name: "amount", value: Value.Int(4000) },
@@ -232,7 +240,8 @@ fun amount(p: Program, text: string): (string, string)[] {
 }
 
 fun kinds(p: Program, text: string): (string, string)[] {
-    let c = simulate.every_fault();
+    let mut c = simulate.every_fault();
+    c.remembers["refund"] = REFUND_KEYS;
     let plain = simulate.run(text, 1, simulate.no_faults(c));
     [
         ("refund is a change keyed by its order", keyed_change(p, "refund")),
