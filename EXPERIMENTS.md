@@ -523,12 +523,77 @@ reached for a key.
 - **The diesel arm wasn't rerun:** three programs a task from round 5, against five here.
 - **One model,** the same that built both platforms and the graders.
 
+## Round 9: effect kinds as a library on a durable platform
+
+**Question:** round 8 found that declaring each effect's kind is what kept diesel's agents from
+sending an email twice. Does that need diesel, or can a library on a durable platform carry it? The
+plan, with its prediction and readings fixed before any agent ran, is `experiments/plan9.md`.
+
+**Setup:**
+- Round 8's platform, with one change (`durable.run(..., kinds=True)`, graded by `grade.py --kinds`):
+  - `ctx.call` requires `kind="read" | "set" | "change" | "irreversible"`;
+  - the platform applies diesel's rule for that kind: reads retried freely; sets and changes retried
+    with a key while the service remembers it (`remembers=seconds`); irreversible calls never sent
+    twice;
+  - a call that can't be sent again is in doubt: a person is told, and it answers `ctx.IN_DOUBT`.
+- The reference, `experiments/control/REFERENCE_KINDS.md`, copies the kinds table from diesel's
+  reference word for word.
+- Round 5's tasks and round 2's graders; five agents per task, given only the task and the
+  reference. Programs in `experiments/runs9/`.
+- Checked first: references pass; an email declared `change` fails; a refund with no `remembers`
+  fails after an outage.
+
+**Results:**
+
+| Task | diesel (round 5) | Python with kinds | durable Python (round 8) |
+| --- | --- | --- | --- |
+| batch | 3 of 3 | 4 of 5 | 1 of 5 |
+| amount | 3 of 3 | 1 of 5 (4 of 5, see below) | 0 of 5 |
+| kinds | 3 of 3 | 5 of 5 | 5 of 5 |
+| **all** | **9 of 9** | **10 of 15 (13 of 15)** | **6 of 15** |
+
+**Three of the five failures are a difference between the worlds, not between the arms.** Three
+`amount` programs refunded twice after an outage. Each declared the refund a `change` with a key and
+left `remembers` unset, saying why: "How long the payment provider remembers a key isn't given in
+the task, so `remembers` can't be stated honestly." The Python world forgets refund keys after a
+day, in every task. diesel's simulated world is different: it remembers a key as long as the program
+**declares**. Round 5's diesel `amount` programs declared 7 and 30 days. In a world that forgot after
+a day, they would have refunded twice too. Judged by diesel's rule, the three pass, and the arm is
+13 of 15. The plan set this case aside before any agent ran, so 13 is the count.
+
+**The two failures that remain:**
+- **A wrong kind, once:** one `amount` program declared the reply to the customer a `change` with
+  a key, and it was sent twice. diesel's agents made this mistake 0 times in 9; round 8's, with no
+  kinds to declare, 9 times in 10.
+- **A stale fraud check, once:** one `batch` program read the clock *after* the fraud check. A replay
+  that reaches that line after an outage reads the time now, so the check looked fresh when it was
+  two days old. That is the durable platform's time, not the kinds: diesel declares freshness
+  (`fresh fraud_check 1 hours`) and the VM checks it. It counts for neither reading.
+
+**By the plan's rule, 13 of 15 is inconclusive.** But on what the round was built to test, choosing
+the kind, the library did almost as well as diesel: one wrong choice in 15 programs, against none in
+9. Requiring the declaration took the durable platform from 6 of 15 to 13 of 15.
+
+**What it shows:**
+- **Most of diesel's measured advantage carries over to a library.** Making every call declare its
+  kind, and acting on it, is the big step, and it doesn't need a VM. These experiments haven't shown
+  that agents need diesel as a language and VM rather than as a set of rules.
+- **What a library couldn't carry, in this round:** freshness. The one failure outside the kinds was
+  a check gone stale on replay, which diesel declares and enforces. One failure is not enough to
+  build on.
+- **diesel's simulator checks a program against its own claims.** It remembers keys for as long as
+  the program declares, so a program that over-declares a key's lifetime is never caught. The
+  Python world caught exactly that, three times. Round 5's diesel `amount` programs made the same
+  assumption and weren't caught. In the simulator, the other side's real lifetime should be part of
+  the scenario, not taken from the declaration.
+
+**Caveats:** one model; diesel's arm from round 5 and not rerun; five agents a cell; one stale-check
+failure is a single case.
+
 ## Next
 
 Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
-for several effects at once is done (round 7). Round 8 found the part of diesel's design that helps
-agents beyond durable execution: declaring each effect's kind. Next: a front end, a language that
-compiles to diesel and keeps that declaration impossible to leave out, and a round where agents
-write in it.
-
-
+for several effects at once is done (round 7). Rounds 8 and 9 found that declaring each effect's
+kind is what helps agents, beyond durable execution, and that a library can carry most of it. What
+diesel offers beyond such a library (state as a value, repair, freshness, the simulator) is still
+unmeasured, and the simulator should stop taking a key's lifetime from the program it is judging.

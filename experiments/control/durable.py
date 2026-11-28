@@ -20,8 +20,24 @@ class ActivityFailed(Exception):
     """A call gave up after its attempts: it may or may not have been done."""
 
 
+class BadKind(Exception):
+    """A call declared no kind, or one that isn't a kind."""
+
+
 class Nondeterminism(Exception):
     """A replayed workflow asked for something other than what the journal holds."""
+
+
+class InDoubt:
+    """What a call in doubt answers: it may or may not have been done, and a person was told."""
+
+    def __repr__(self):
+        return "IN_DOUBT"
+
+
+IN_DOUBT = InDoubt()
+
+KINDS = ("read", "set", "change", "irreversible")
 
 
 class Platform:
@@ -34,6 +50,8 @@ class Platform:
         self.saved = 0
         # journal position -> (attempts so far, what), for a call in flight
         self.tries = {}
+        # journal position -> when a call was first sent, for keys the service may forget
+        self.first = {}
 
 
 class Ctx:
@@ -76,6 +94,8 @@ class Ctx:
     def _give(outcome):
         if outcome[0] == "failed":
             raise ActivityFailed(outcome[1])
+        if outcome[0] == "doubt":
+            return IN_DOUBT
         return copy.deepcopy(outcome[1])
 
     def call(self, name, *args, key=None, attempts=None):
@@ -150,8 +170,66 @@ class Ctx:
         self._record("report", message, ("ok", None))
 
 
-def run(workflow, scenario, seed, faults):
-    """Runs `workflow` to the end through crashes; returns as `harness.run` does."""
+class KindsCtx(Ctx):
+    """A workflow's calls on the platform with kinds: each declares what it does to the world, and
+    the platform retries it by diesel's rule for that kind."""
+
+    IN_DOUBT = IN_DOUBT
+
+    def call(self, name, *args, kind=None, key=None, remembers=None):
+        """Calls service `name`; `kind` decides what happens after a lost or unknown reply."""
+        if kind not in KINDS:
+            raise BadKind(f"{name}: kind must be one of {', '.join(KINDS)}, not {kind!r}")
+        self._step()
+        what = (name, copy.deepcopy(list(args)), kind, key, remembers)
+        outcome = self._replayed("call", what)
+        if outcome is not None:
+            return self._give(outcome)
+        if self._dice.roll("crash"):
+            raise Crash("before sending")
+        self._platform.saved = len(self._platform.journal)
+        at = len(self._platform.journal)
+        tried, was = self._platform.tries.get(at, (0, what))
+        if was != what:
+            raise Nondeterminism(f"replay asked for call {what}, call {was} is in flight")
+        first = self._platform.first.setdefault(at, self._world.now)
+        if kind in ("set", "change") and key is None:
+            # As diesel keys an effect without an identity: by its place in this run.
+            key = f"place-{at}"
+        sent_key = key if kind != "read" else None
+        while True:
+            if tried > 0:
+                doubt = (
+                    kind == "irreversible"
+                    or (kind in ("set", "change") and remembers is not None
+                        and self._world.now - first > remembers)
+                )
+                if doubt:
+                    self._platform.tries.pop(at, None)
+                    why = f"{name}{tuple(args)}: in doubt, may or may not have been done"
+                    self.reports.append(why)
+                    self._record("call", what, ("doubt", why))
+                    return IN_DOUBT
+            tried += 1
+            self._platform.tries[at] = (tried, what)
+            self._world.now += 1
+            if self._dice.roll("unknown"):
+                if self._dice.rng.random() < 0.5:
+                    self._world.serve(name, list(args), sent_key)
+                continue
+            reply = self._world.serve(name, list(args), sent_key)
+            if self._dice.roll("lost_reply"):
+                raise Crash("its reply was lost")
+            self._platform.tries.pop(at, None)
+            self._record("call", what, ("ok", reply))
+            return copy.deepcopy(reply)
+
+
+def run(workflow, scenario, seed, faults, kinds=False):
+    """Runs `workflow` to the end through crashes; returns as `harness.run` does.
+
+    With `kinds`, every call declares its kind, and the platform retries it by diesel's rules.
+    """
     world = harness.World(scenario)
     dice = harness.Dice(seed, faults)
     platform = Platform()
@@ -159,7 +237,7 @@ def run(workflow, scenario, seed, faults):
     reports = []
     crashes = 0
     while True:
-        ctx = Ctx(world, dice, platform, budget)
+        ctx = (KindsCtx if kinds else Ctx)(world, dice, platform, budget)
         try:
             workflow(ctx)
             return world, reports + ctx.reports, "returned", crashes
@@ -174,6 +252,8 @@ def run(workflow, scenario, seed, faults):
                 return world, reports, "stuck: too many crashes", crashes
         except Stuck:
             return world, reports + ctx.reports, "stuck: too many steps", crashes
+        except BadKind as e:
+            return world, reports + ctx.reports, f"failed: {e}", crashes
         except Nondeterminism as e:
             return world, reports + ctx.reports, f"failed: nondeterminism: {e}", crashes
         except ActivityFailed as e:

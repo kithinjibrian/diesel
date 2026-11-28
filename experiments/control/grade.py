@@ -1,13 +1,14 @@
 """Grades a Python program an agent wrote for a round 2 task, under the harness's faults.
 
-    python3 -I experiments/control/grade.py [--durable] TASK program.py
+    python3 -I experiments/control/grade.py [--durable | --kinds] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
 (round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), or `address` or `which_order` (round 6). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 
 With `--durable`, the program is a `workflow(ctx)` for the durable-execution platform of
-`durable.py` (round 8), judged by the same checks over the same world.
+`durable.py` (round 8), judged by the same checks over the same world. With `--kinds`, the same
+platform, with a declared kind on every call (round 9).
 """
 
 import importlib.util
@@ -358,12 +359,13 @@ TASKS = {
 def main():
     args = sys.argv[1:]
     entry = "main"
-    if args[:1] == ["--durable"]:
+    if args[:1] in (["--durable"], ["--kinds"]):
         import durable
 
         # Every check runs programs through `harness.run`; on the durable platform the same checks,
         # over the same world, run them through `durable.run` instead.
-        harness.run = durable.run
+        with_kinds = args[0] == "--kinds"
+        harness.run = lambda m, sc, seed, f: durable.run(m, sc, seed, f, kinds=with_kinds)
         entry = "workflow"
         args = args[1:]
     if len(args) != 2 or args[0] not in TASKS:
