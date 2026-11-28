@@ -50,6 +50,13 @@ public struct Config {
      * later).
      */
     public scripts: Map<string, Scripted[]>,
+    /**
+     * How long the other side really remembers a key, in seconds, by
+     * effect name: past it, a key is new and the effect is done again,
+     * whatever the effect declares. An effect not named here is
+     * remembered for its declared `keys`, or for ever without one.
+     */
+    public remembers: Map<string, i64>,
 }
 
 /** One answer of a scripted effect. */
@@ -72,6 +79,7 @@ public fun every_fault(): Config = Config {
     outage: 0.05,
     max_faults: 8,
     scripts: Map {},
+    remembers: Map {},
 };
 
 /** `c` with no faults: the run as it goes in the same world when nothing fails. */
@@ -86,6 +94,7 @@ public fun no_faults(c: Config): Config = Config {
     outage: 0.0,
     max_faults: 0,
     scripts: c.scripts,
+    remembers: c.remembers,
 };
 
 /** How a simulated run ended. */

@@ -161,10 +161,12 @@ fun reply(mut w: World, i: Intent, c: Config, mut dice: Dice): Reply {
             }
         }
     }
-    // A key is remembered for its effect's lifetime, as the other side would; after
-    // that it is new, and the effect would be done again.
+    // A key is remembered as long as the other side really keeps it, which the
+    // scenario says when it knows; the effect's own claim is only a fallback, so a
+    // wrong claim can be caught. After that the key is new, and the effect is done again.
+    let life = c.remembers.get(i.effect).unwrap_or(i.keys);
     let remembered = match w.first_seen.get(i.key) {
-        .Some(t) => i.keys == 0 || w.now <= t + i.keys,
+        .Some(t) => life == 0 || w.now <= t + life,
         .None => false,
     };
     // A read is asked afresh every time; a keyed write the other side remembers.

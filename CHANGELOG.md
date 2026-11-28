@@ -2,6 +2,14 @@
 
 What each finished piece of work changed, newest first.
 
+## The simulator's world forgets keys on its own schedule
+
+- A simulation can say how long a service really remembers a key (`Config.remembers`, or
+  `keys.NAME=SECONDS` to the example), and the world forgets it then, whatever the program
+  declares. A program claiming `keys 30 days` for a provider that keeps keys a day is caught
+  refunding twice after an outage; one declaring `keys 24 hours` puts the retry in doubt instead.
+- An effect the simulation doesn't name is remembered as before, for its declared lifetime.
+
 ## The simulator runs programs that gather
 
 - A run that gathers is simulated instead of ending as stuck: the asks are recorded together and

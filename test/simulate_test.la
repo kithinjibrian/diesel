@@ -34,6 +34,7 @@ fun only(crash: f64, lost_reply: f64, torn_run: f64, lost_run: f64, max: i64): C
     outage: 0.0,
     max_faults: max,
     scripts: Map {},
+    remembers: Map {},
 };
 
 @test
@@ -257,4 +258,76 @@ fun untrusted_text_never_steers_a_trusted_effect_under_failure() {
         .None => {}
         .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
     }
+}
+
+const DAY: i64 = 86_400;
+
+/** A refund declaring `keys` (or none, when empty), then a note. */
+fun keyed_refund(keys: string): string = [
+    ".effect refund 2 change identity 0" + keys,
+    ".function main 0 2",
+    "    LOADK   r0, 8812",
+    "    LOADK   r1, 400",
+    "    EFFECT  r0, refund",
+    "    RETNIL",
+].join("\n");
+
+/** Every fault, in a world whose payment provider remembers keys for a day. */
+fun forgets_after_a_day(): Config {
+    let mut c = Config { outage: 0.5, ..simulate.every_fault() };
+    c.remembers["refund"] = DAY;
+    c
+}
+
+/** The first seed of 300 that broke a rule, with what it broke. */
+fun first_broken(program: string, c: Config): Option<Report> = simulate.explore(
+    program,
+    300,
+    c,
+).first_broken;
+
+@test
+fun a_key_lifetime_claimed_longer_than_the_world_keeps_is_caught() {
+    match first_broken(keyed_refund(" keys 30 days"), forgets_after_a_day()) {
+        .Some(r) => assert(
+            r.broken.iter().any(fun(b) = b.contains("refund") && b.contains("2 times")),
+        ),
+        .None => panic("a refund retried after the provider forgot its key went unnoticed"),
+    }
+}
+
+@test
+fun a_key_lifetime_declared_right_breaks_no_rule() {
+    match first_broken(keyed_refund(" keys 24 hours"), forgets_after_a_day()) {
+        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
+        .None => {}
+    }
+}
+
+@test
+fun a_key_lifetime_left_undeclared_is_caught() {
+    match first_broken(keyed_refund(""), forgets_after_a_day()) {
+        .Some(r) => assert(
+            r.broken.iter().any(fun(b) = b.contains("refund") && b.contains("2 times")),
+        ),
+        .None => panic("a refund retried after the provider forgot its key went unnoticed"),
+    }
+}
+
+@test
+fun an_effect_the_scenario_does_not_name_is_remembered_as_declared() {
+    let plain = Config { outage: 0.5, ..simulate.every_fault() };
+    let mut other = plain;
+    other.remembers["email"] = DAY;
+    for seed in 0..50 {
+        let a = simulate.run(keyed_refund(" keys 30 days"), seed.truncate<u64>(), plain);
+        let b = simulate.run(keyed_refund(" keys 30 days"), seed.truncate<u64>(), other);
+        assert_eq(a.trace, b.trace);
+        assert_eq(a.performed, b.performed);
+    }
+}
+
+@test
+fun no_faults_keeps_what_the_world_remembers() {
+    assert_eq(simulate.no_faults(forgets_after_a_day()).remembers, Map { "refund": DAY });
 }

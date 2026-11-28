@@ -2,14 +2,16 @@
  * Runs a diesel program through many simulated histories of failure:
  * crashes, lost replies, torn and lost run files, each chosen by a seed.
  *
- *     lughac run examples/simulate.la -- PROGRAM [SEEDS] [NAME=INT …]
- *     lughac run examples/simulate.la -- repair OLD FIXED AT [SEEDS] [NAME=INT …]
+ *     lughac run examples/simulate.la -- PROGRAM [SEEDS] [NAME=INT …] [keys.NAME=SECONDS …]
+ *     lughac run examples/simulate.la -- repair OLD FIXED AT [SEEDS] [NAME=INT …] [keys.NAME=SECONDS …]
  *
  * Tries seeds 0 to SEEDS - 1 (1000 unless given) and checks after each
  * that no keyed effect was repeated, no irreversible one repeated or lost
  * without being reported, and the run ended as one with no faults does.
  * `NAME=INT` makes the world answer effect NAME with that integer instead
- * of `true`.
+ * of `true`. `keys.NAME=SECONDS` makes the world remember effect NAME's
+ * keys that long, whatever the program declares, so a program that claims
+ * a longer lifetime than the service keeps is caught doing it twice.
  *
  * `repair` runs OLD until it asks effect AT, deploys FIXED there, repairs
  * the run to it and runs it on, faults throughout, and checks besides that
@@ -24,7 +26,7 @@
 import diesel.simulate { Summary, Report, Config };
 import diesel.value { Value };
 
-const USAGE: string = "usage: simulate.la PROGRAM [SEEDS] [NAME=INT …] | simulate.la repair OLD FIXED AT [SEEDS] [NAME=INT …]";
+const USAGE: string = "usage: simulate.la PROGRAM [SEEDS] [NAME=INT …] [keys.NAME=SECONDS …] | simulate.la repair OLD FIXED AT [SEEDS] [NAME=INT …] [keys.NAME=SECONDS …]";
 
 fun main(args: string[], console: Console, fs: Fs): i32 {
     // args[0] is the program's own name; answers may follow the rest.
@@ -32,7 +34,18 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
     let mut words: string[] = [];
     for i in 1..args.len {
         let kv = args[i].split("=");
-        if kv.len == 2 {
+        if kv.len == 2 && kv[0].starts_with("keys.") {
+            let name = kv[0].slice(5, kv[0].len);
+            match parse_i64(kv[1]) {
+                .Some(n) if n > 0 && name.len > 0 => {
+                    config.remembers[name] = n;
+                }
+                _ => {
+                    console.eprintln(USAGE);
+                    return 2;
+                }
+            }
+        } else if kv.len == 2 {
             match parse_i64(kv[1]) {
                 .Some(n) => {
                     config.answers[kv[0]] = Value.Int(n);

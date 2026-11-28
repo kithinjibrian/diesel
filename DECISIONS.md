@@ -1153,3 +1153,19 @@ is sent at one moment. Each reply is worked out from that moment, scripted answe
 delay, then delivered in the order they arrive, a fault possible before each is recorded, so the
 asks overlap in time as they would in the world. No fault falls in the middle of the send. The
 simulator's rules are unchanged: a group's asks are effects like any other.
+
+### 41. The simulator's world forgets keys when the scenario says, not when the program says
+
+**Decision:** A simulation's config may say, by effect name, how long the other side really
+remembers a key (`Config.remembers`, in seconds). The simulated world then treats a key past that
+as new, and does the effect again, whatever the effect declares in `keys N UNIT`, or if it declares
+nothing. An effect the config doesn't name is remembered as before: for its declared lifetime, or
+for ever. The host and the journal are unchanged: the program's `keys` still decides what the host
+retries.
+
+**Why:** The world remembered keys for as long as the program declared, so the simulator judged a
+program against its own claim, and a wrong claim could never fail. The experiments found it: agents
+declared 7 and 30 days for a payment provider that remembers keys for one, and passed. How long a
+provider keeps a key is a fact about the provider; the program's declaration is its belief, and the
+simulator exists to catch a wrong belief. No default lifetime for unnamed effects, so every
+existing scenario keeps its meaning; no new rule, since an effect done twice already breaks one.
