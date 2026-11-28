@@ -626,6 +626,24 @@ reply, and round 9's were the three set aside.
   retry confidently. Saying "this fact is unknown" should be expressible, and should mean "in doubt
   past the shortest safe time". It isn't today.
 
+## After unknown key lifetimes (decision 42)
+
+A `set` or `change` without a `keys` clause now has an unknown lifetime: a resend is in doubt,
+never sent. Every diesel program from every round was regraded at the commits before and after.
+Only `amount` moved:
+- **Round 2's three diesel `amount` programs now pass 12 of 12.** They gave no lifetime, so the
+  refund after an outage is in doubt for a person instead of being sent twice.
+- **Round 5's three still refund twice.** They stated 7 and 30 days, a fact that was wrong, and no
+  default can catch a wrong fact. Only the simulator can, when the scenario knows better.
+
+Every other program grades as before. Round 4's `withdraw-dasm-1` stays at 5 of 6, as recorded
+there.
+
+**What it shows:** the safe default caught what agents left out, and didn't catch what they made
+up. Round 5's agents were given the clause and guessed a figure, and round 9's Python agents left
+it out and said why. Of the two, leaving it out was the better instinct, and diesel now rewards
+it.
+
 ## Next
 
 Provenance is set aside until a task shows agents slipping (deferred in DECISIONS.md), and waiting
