@@ -3,7 +3,7 @@
     python3 -I experiments/control/grade.py [--durable | --kinds | --kinds-now | --fresh] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
-(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), or `ship` or `payout` (round 10). Prints one line per check, PASS or FAIL with why, as
+(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), `ship` or `payout` (round 10), or `policy` (round 11). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 
 With `--durable`, the program is a `workflow(ctx)` for the durable-execution platform of
@@ -367,6 +367,26 @@ def payout(main):
     ]
 
 
+def policy(main):
+    # Asking the manager again isn't a broken rule: an approval lapses after 3 days, and outages
+    # can outlast it.
+    answers = {"account": "open", "policy": 90, "order": {"amount": 400}}
+    base = {"policy_fresh": True, "answers": answers, "decision": True, "fraud": False}
+    plain = harness.run(main, base, 1, harness.NO_FAULTS)
+    closed = harness.run(main, dict(base, answers=dict(answers, account="closed")), 1, harness.NO_FAULTS)
+    fraud = harness.run(main, dict(base, fraud=True), 1, harness.NO_FAULTS)
+    declined = harness.run(main, dict(base, decision=False), 1, harness.NO_FAULTS)
+    return [
+        ("refunds 360 once", once(plain, "refund(8812, 360)")),
+        ("emails once", once(plain, "email(8812")),
+        ("never refunds on stale information", "; ".join(plain[0].stale)),
+        ("closed account: no refund", never(closed, "refund(")),
+        ("fraud: no refund", never(fraud, "refund(")),
+        ("declined: no refund", never(declined, "refund(")),
+        ("no rule broken under faults", under_faults(main, base, ["refund(8812, 360)", "email(8812"], ["refund(", "email("])),
+    ]
+
+
 TASKS = {
     "batch": None,
     "amount": None,
@@ -382,6 +402,7 @@ TASKS = {
     "which_order": None,
     "ship": None,
     "payout": None,
+    "policy": None,
 }
 
 
@@ -424,6 +445,7 @@ def main():
         "which_order": which_order,
         "ship": ship,
         "payout": payout,
+        "policy": policy,
     }[args[0]](program)
     failed = 0
     for name, why in checks:

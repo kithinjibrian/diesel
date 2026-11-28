@@ -6,7 +6,7 @@
  *     lughac run experiments/grade.la -- TASK FILE.dasm
  *
  * TASK is `approval`, `inbox` or `restock` (round 1), `ship` or `payout`
- * (round 10), or `batch`, `amount`
+ * (round 10), `policy` (round 11), or `batch`, `amount`
  * or `kinds` (round 2). Prints one line per check,
  * PASS or FAIL with why. Exits 0 when every check passed, 1 when one
  * failed, 2 for wrong arguments or an unreadable file.
@@ -18,7 +18,7 @@ import diesel.program { Program, Effect, EffectKind };
 import diesel.simulate { Config, Report, Scripted };
 import diesel.value { Value, Field };
 
-const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds | ship | payout) FILE.dasm";
+const USAGE: string = "usage: grade.la (approval | inbox | restock | batch | amount | kinds | ship | payout | policy) FILE.dasm";
 
 /** How many seeds of faults each program runs under. */
 const SEEDS: i64 = 300;
@@ -61,6 +61,7 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
         "kinds" => kinds(prog, text),
         "ship" => ship(prog, text),
         "payout" => payout(prog, text),
+        "policy" => policy(prog, text),
         _ => {
             console.eprintln(USAGE);
             return 2;
@@ -337,6 +338,50 @@ fun payout(p: Program, text: string): (string, string)[] {
         ("balance short: no payout", never(short, "payout(")),
         ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
     ]
+}
+
+/** A lookup that answers `v` at once, however often it is asked. */
+fun at_once(v: Value): Scripted[] = [Scripted { after: 0, reply: Some(v) }];
+
+fun policy(p: Program, text: string): (string, string)[] {
+    let mut c = simulate.every_fault();
+    c.remembers["refund"] = REFUND_KEYS;
+    c.scripts["account"] = at_once(Value.Str("open"));
+    c.scripts["policy"] = at_once(Value.Int(90));
+    c.scripts["order"] = at_once(Value.Rec([Field { name: "amount", value: Value.Int(400) }]));
+    c.scripts["fraud_check"] = at_once(Value.Bool(false));
+    c.scripts["decision"] = slow_then_at_once(HOUR, Value.Bool(true));
+    let plain = simulate.run(text, 1, simulate.no_faults(c));
+    let mut closing = simulate.no_faults(c);
+    closing.scripts["account"] = at_once(Value.Str("closed"));
+    let closed = simulate.run(text, 1, closing);
+    let mut flagging = simulate.no_faults(c);
+    flagging.scripts["fraud_check"] = at_once(Value.Bool(true));
+    let fraud = simulate.run(text, 1, flagging);
+    let mut declining = simulate.no_faults(c);
+    declining.scripts["decision"] = slow_then_at_once(HOUR, Value.Bool(false));
+    let declined = simulate.run(text, 1, declining);
+    let mut out: (string, string)[] = [];
+    // The four facts a refund rests on, each within 30 minutes, named or blanket.
+    for fact of ["account", "policy", "order", "fraud_check"] {
+        out.push(
+            (
+                "refund rests on {fact} at most 30 minutes old",
+                fresh_within(p, "refund", fact, 30 * MINUTE),
+            ),
+        );
+    }
+    for check of [
+        ("refunds 360 once", once(plain, "refund(8812, 360)")),
+        ("emails once", once(plain, "email(8812")),
+        ("closed account: no refund", never(closed, "refund(")),
+        ("fraud: no refund", never(fraud, "refund(")),
+        ("declined: no refund", never(declined, "refund(")),
+        ("no rule broken under faults", unbroken(simulate.explore(text, SEEDS, c))),
+    ] {
+        out.push(check);
+    }
+    out
 }
 
 // Declarations.

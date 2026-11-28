@@ -16,6 +16,9 @@ import random
 DAY = 86_400
 HOUR = 3_600
 
+# Round 11's `policy`: what a refund rests on, by service and argument.
+POLICY_FACTS = {"account": 77, "policy": "refunds", "order": 8812, "fraud_check": 8812}
+
 
 class Crash(Exception):
     """The process died. Never caught by the program: the harness restarts it."""
@@ -81,9 +84,15 @@ class World:
     def serve(self, name, args, key):
         s = self.scenario
         text = call_text(name, args)
+        # Round 11's `policy`: the facts a refund rests on, each recorded when answered.
+        if s.get("policy_fresh") and name in POLICY_FACTS and len(args) == 1:
+            self.checked[(name, args[0])] = self.now
         if name == "refund":
             order = args[0]
             def do():
+                if s.get("policy_fresh"):
+                    for fact, arg in POLICY_FACTS.items():
+                        self.too_old(text, fact, arg, 30 * 60)
                 checked = self.fraud_checked.get(order)
                 if s.get("fraud_matters") and (checked is None or self.now - checked > HOUR):
                     self.stale.append(f"{text} on a fraud check over an hour old")

@@ -62,6 +62,8 @@ class Platform:
         self.tries = {}
         # journal position -> when that step was recorded
         self.times = {}
+        # journal position -> the world's reply to a call that reached it, recorded or not
+        self.served = {}
         # journal position -> when a call was first sent, for keys the service may forget
         self.first = {}
 
@@ -225,6 +227,17 @@ class KindsCtx(Ctx):
                     or (keyed and isinstance(remembers, int)
                         and self._world.now - first > remembers)
                 )
+                if doubt and keyed and self.UNKNOWN_KEYS:
+                    # As diesel's simulator settles a set or change in doubt: a person checks
+                    # whether it was done, takes its reply if so, and does it now if not.
+                    self._platform.tries.pop(at, None)
+                    self.reports.append(f"{name}{tuple(args)}: in doubt; a person checked it")
+                    if at in self._platform.served:
+                        reply = self._platform.served[at]
+                    else:
+                        reply = self._world.serve(name, list(args), sent_key)
+                    self._record("call", what, ("ok", reply))
+                    return copy.deepcopy(reply)
                 if doubt:
                     self._platform.tries.pop(at, None)
                     why = f"{name}{tuple(args)}: in doubt, may or may not have been done"
@@ -236,9 +249,10 @@ class KindsCtx(Ctx):
             self._world.now += 1
             if self._dice.roll("unknown"):
                 if self._dice.rng.random() < 0.5:
-                    self._world.serve(name, list(args), sent_key)
+                    self._platform.served[at] = self._world.serve(name, list(args), sent_key)
                 continue
             reply = self._world.serve(name, list(args), sent_key)
+            self._platform.served[at] = reply
             if self._dice.roll("lost_reply"):
                 raise Crash("its reply was lost")
             self._platform.tries.pop(at, None)

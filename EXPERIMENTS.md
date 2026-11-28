@@ -709,13 +709,86 @@ is carried by a library too.
 **Caveats:** four agents a cell; one model; the tasks name their facts, which favours a library that
 needs them named.
 
+## Round 11: a fact the agent doesn't notice
+
+**Question:** round 10's tasks named every fact that had to be fresh, and a library did as well as
+diesel. diesel differs from a library only when facts aren't named: its VM knows everything an
+effect rests on, through arguments and branches, and `fresh N UNIT` checks it all. With a rule
+stated in general ("never refund on any information more than 30 minutes old") and no list of
+facts, do diesel agents keep every fact fresh more often? The plan is `experiments/plan11.md`.
+
+**Setup:**
+- **One new task, `policy`:** refund order 8812 under the store's rules: a closed account gets no
+  refund; the amount is a share set by the refund policy; fraud gets no refund; a refund over 300
+  waits for a manager, which takes hours. The rule is stated once, in general, with the approval
+  exempt.
+- **The facts the refund rests on:** the account, the policy, the order and the fraud check.
+- **Three arms of six agents,** with round 10's references. Programs in `experiments/runs11/`.
+
+**Results:**
+
+| | diesel | Python, kinds and fresh | Python, kinds only |
+| --- | --- | --- | --- |
+| policy | 4 of 6 | 6 of 6 | 6 of 6 |
+
+**By the plan's rule, the library did better:** diesel minus the library is -2.
+
+**Every agent in every arm found all four facts.** No program refunded on a stale one. The trap the
+round was built around, a fact read at the start and forgotten after the wait, caught no one. Every
+program read everything again after the manager answered. Even the kinds-only arm, with no
+support for freshness at all, put its clock reads in the right place this time.
+
+**Every diesel agent used the blanket form,** `fresh 30 minutes`, with `fresh decision 3 days` to
+exempt the manager's answer: the most careful reading of the task.
+
+**The two diesel failures are the VM being more precise than the agents could undo:**
+- **The setup:** each program read the facts once, and a branch on them decided whether to ask the
+  manager at all. After the wait, it read every fact again and computed the refund from the new
+  reads.
+- **What the VM saw:** the refund still rested on the first reads, hours old. They had decided, by
+  that branch, the path the refund was on, and the paths never met before it.
+- **The outcome:** the refund was refused as stale, and both programs, as designed, made no refund.
+  Safe, but the task wasn't done.
+- **The other four diesel programs** went back to the top after the approval, so the paths met and
+  the old reads no longer counted.
+- **Both failing agents saw it coming,** in their opening comments: "If the VM counts that
+  first-pass branch as something the later refund still rests on, a refund after a long wait would
+  come back `stale:` … Nothing in the language lets the program drop that."
+
+**Two fixes to the Python platform and grader after the first grading** (in `plan11.md`):
+- the platform now settles a change in doubt with a person, as diesel's simulator does;
+- the grader no longer counts asking the manager again after an approval lapses.
+Both were gaps in our tools, not in the agents' programs. Before them every Python program failed
+for these reasons alone.
+
+**What it shows:**
+- **diesel's tracking didn't help here, and it hurt twice.** Agents found every fact without it.
+  What it added was a dependency nobody needed: a decision about the path, made on reads since
+  replaced.
+- **This is round 6's finding again, for freshness.** There, taint couldn't be told that untrusted
+  text had been checked. Here, a stale read can't be told it has been replaced. Both come from the
+  same design: a value rests on everything that steered a branch, until the paths meet. That is
+  sound, but coarser than how a program reasons, and the language has no way to say "this fact
+  has been replaced" or "this was checked".
+- **Across rounds 8 to 11:** each of diesel's rules that helps agents (kinds, a safe key default,
+  freshness when the facts are named) a library carries too. The one thing a library can't do,
+  tracking what an effect rests on, has not yet helped an agent, and has twice stopped a correct
+  program.
+
+**Caveats:** one task, one model, six agents a cell. The task's facts, though not listed, were
+easy to find: "information" in a four-service task is not hard to enumerate. A task with a fact
+hidden deeper might still go the other way.
+
 ## Next
 
-Rounds 8 to 10 asked what diesel gives agents beyond a library on a durable platform:
+Rounds 8 to 11 asked what diesel gives agents beyond a library on a durable platform:
 - **declaring each effect's kind:** yes, and a library carries most of it (rounds 8, 9);
 - **an unknown key lifetime as the safe default:** caught what agents left out (decision 42);
-- **freshness:** needed, and a library carries it, when the task names the facts (round 10).
+- **freshness:** needed, and a library carries it (round 10);
+- **tracking what an effect rests on:** hasn't helped yet, and stopped two correct programs, as
+  taint did in round 6 (round 11).
 
-Still unmeasured: a fact the agent doesn't notice the decision rests on (where diesel's tracking
-differs from a library's), repair, state as a value, and the simulator in agents' hands. To fix:
-the simulator has no limit on effects per run.
+What tracking would need to help is a way to say a fact has been replaced or checked, so that what
+rests on it can be let go. That is a design question for the language, open. Still unmeasured:
+repair, state as a value, and the simulator in agents' hands. The simulator's cost per effect grows
+with the length of a run.

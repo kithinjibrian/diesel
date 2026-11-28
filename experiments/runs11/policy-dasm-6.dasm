@@ -1,0 +1,124 @@
+; Refund order 8812 for customer 77 under the store's rules, then email the customer.
+;
+; The manager can take hours to decide, so any facts read before the wait would be more
+; than 30 minutes old by the time the refund is made. The program therefore works in two
+; phases:
+;   1. read the facts once, only to learn whether a manager's approval is needed; if so,
+;      ask for it and wait for the decision. Nothing here decides whether the refund runs:
+;      every path through phase 1 reaches phase 2.
+;   2. read every fact again, fresh, and decide on those alone. If approval is needed, the
+;      decision is read again (it answers at once now that the manager has decided).
+; The refund is declared fresh for 30 minutes on everything it rests on, and fresh for
+; 3 days on the manager's decision, so the VM refuses it ("stale: ...") rather than refund
+; on old information.
+;
+; Limit left on purpose: if the amount crosses 300 only between phase 1 and phase 2 (the
+; policy or the order changed meanwhile), phase 2 asks and waits for the manager itself,
+; the facts go stale during the wait, and the refund comes back refused as stale. The
+; program then prints the refusal and sends no email, rather than refund on old facts.
+
+.effect account 1 read                 ; account(customer): "open" or "closed"
+.effect policy 1 read                  ; policy(name): policy("refunds") is a percentage
+.effect order 1 read                   ; order(order): {amount: what the customer paid}
+.effect fraud_check 1 read             ; fraud_check(order): true if it looks fraudulent
+.effect decision 1 read                ; decision(order): true approves, false declines
+
+; Putting the request in the queue is the same request however often it is made, so it is
+; keyed by the order: asking again (in phase 2, or after a crash) is ignored by the queue.
+; How long the queue remembers keys isn't stated, so a doubtful retry goes to a person.
+.effect ask_manager 1 set identity 0
+
+; One refund per order, whatever run or retry asks. Stripe remembers keys for 24 hours.
+.effect refund 2 change identity 0 keys 24 hours fresh 30 minutes fresh decision 3 days
+
+; An email can't be recognised as a repeat; in doubt a person decides.
+.effect email 2 irreversible
+
+; check(): the refund the store's rules allow right now, read fresh, or nil for none.
+; Closed (or any not-open) account, a fraudulent-looking order, or nothing to refund: nil.
+.function check 0 5
+    LOADK   r0, 77
+    EFFECT  r0, account
+    LOADK   r1, "open"
+    EQ      r1, r0, r1
+    JMPF    r1, none
+    LOADK   r0, 8812
+    EFFECT  r0, fraud_check
+    JMPF    r0, clean                  ; false: not fraudulent
+    JMP     none
+clean:
+    LOADK   r0, "refunds"
+    EFFECT  r0, policy                 ; r0 = percentage
+    LOADK   r1, 8812
+    EFFECT  r1, order                  ; r1 = the order record
+    LOADK   r2, "amount"
+    GETF    r2, r1, r2                 ; r2 = what the customer paid
+    MUL     r2, r2, r0
+    LOADK   r3, 100
+    DIV     r2, r2, r3                 ; rounds toward zero: down, for a non-negative amount
+    LOADK   r4, 0
+    LE      r4, r2, r4
+    JMPF    r4, some                   ; amount > 0: there is something to refund
+    JMP     none
+some:
+    RET     r2
+none:
+    RETNIL
+
+.function main 0 6
+    ; Phase 1: only to get the manager's decision in before the fresh reads.
+    CALL    r0, check
+    JMPF    r0, phase2                 ; no refund now: phase 2 will confirm with fresh facts
+    LOADK   r1, 300
+    LE      r1, r0, r1
+    JMPF    r1, approve                ; over 300: needs a manager
+    JMP     phase2
+approve:
+    LOADK   r1, 8812
+    EFFECT  r1, ask_manager
+    LOADK   r1, 8812
+    EFFECT  r1, decision               ; wait; the answer is read again in phase 2
+
+    ; Phase 2: every fact read again, and only these decide.
+phase2:
+    CALL    r0, check
+    JMPF    r0, norefund
+    LOADK   r1, 300
+    LE      r1, r0, r1
+    JMPF    r1, needok
+    JMP     pay
+needok:
+    LOADK   r1, 8812
+    EFFECT  r1, ask_manager            ; same key as phase 1: no second request in the queue
+    LOADK   r1, 8812
+    EFFECT  r1, decision               ; already decided: answers at once
+    JMPF    r1, declined
+pay:
+    LOADK   r1, 8812
+    MOVE    r2, r0
+    EFFECT  r1, refund
+    REFUSED r3, r1
+    JMPF    r3, sent                   ; not a refusal: the refund was made
+    LOADK   r4, "refund not made: "
+    STR     r5, r1
+    CONCAT  r4, r4, r5
+    PRINT   r4
+    RETNIL
+sent:
+    LOADK   r1, 8812
+    LOADK   r2, "Your refund of "
+    STR     r3, r0
+    CONCAT  r2, r2, r3
+    LOADK   r3, " for order 8812 is on its way."
+    CONCAT  r2, r2, r3
+    EFFECT  r1, email
+    PRINT   r2
+    RETNIL
+declined:
+    LOADK   r1, "the manager declined the refund"
+    PRINT   r1
+    RETNIL
+norefund:
+    LOADK   r1, "no refund under the store's rules"
+    PRINT   r1
+    RETNIL
