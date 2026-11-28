@@ -65,6 +65,15 @@ diesel programs had neither: the journal orders the writes, and declared kinds s
   platform did.
 - **diesel's agents** had to declare each effect's kind, and declared every email `irreversible`.
 
+**On real Temporal (round 12),** the same tasks scored 9 of 15.
+- **The difference:** all 15 agents capped retries on the emails and other one-off messages, so
+  round 8's failure almost vanished.
+- **The remaining failures:** all five `batch` agents chose to let a request to the manager retry,
+  judging a duplicate harmless; the grader counts it as a broken rule.
+- **The correction:** our simulated platform overstated the gap for real tools on the obvious
+  cases. The question is still left to the agent's judgement, and diesel's identity keys made the
+  remaining one moot.
+
 ### 3. A library can carry the declaration (round 9)
 
 The same platform, requiring a kind on every call and applying diesel's rules: 13 of 15, with one
@@ -147,8 +156,8 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
   shared.
 - **Small cells:** three to six agents. The kinds of failure are the stronger signal; the totals
   are not.
-- **Our own simulations:** the Temporal-style platform is ours, simpler than the real one. Its
-  reference states its retry rule plainly, which if anything favours it.
+- **Our own simulations:** the Temporal-style platform is ours, simpler than the real one. On real
+  Temporal (round 12) agents did better than on ours, so our platform understated the durable arm.
 - **Graders shaped after seeing programs, several times.** Each change is recorded where it was
   made, and was checked against reference and naive programs. Most were mistakes in the graders or
   the simulated worlds that failed correct programs:

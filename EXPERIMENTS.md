@@ -781,10 +781,89 @@ for these reasons alone.
 easy to find: "information" in a four-service task is not hard to enumerate. A task with a fact
 hidden deeper might still go the other way.
 
+## Round 12: the same tasks on real Temporal
+
+**Question:** round 8 found that agents on a durable-execution platform we wrote, in the style of
+Temporal, passed 6 of 15. Every failure was an email or reply sent twice: a key passed to a service
+that ignores keys, and the platform left to retry. Do agents writing for real Temporal fail the same
+way? The plan is `experiments/plan12.md`.
+
+**Setup:**
+- **The platform:** Temporal's Python SDK (`temporalio` 1.37.0) on its time-skipping test server,
+  run by `experiments/temporal/run.py`. Each service is an activity over the same world as before.
+- **What agents wrote:** a workflow, choosing every option: timeouts, retry policies, attempts.
+  Their reference, `REFERENCE_TEMPORAL.md`, describes the harness and the faults, and says nothing
+  about which options to use.
+- **Tasks, checks and agents:** round 5's tasks and checks, five agents each. Programs in
+  `experiments/runs12/`.
+- **Faults:** crashes of the worker, lost replies and unknown replies, at round 8's rates, on 100
+  seeds.
+- **No outages:** the test server won't advance its clock while the workflow waits for a worker.
+  Round 8's programs, regraded on round 8's platform without outages, still score 6 of 15.
+
+**Results:**
+
+| Task | real Temporal | round 8's platform (no outages) |
+| --- | --- | --- |
+| batch | 0 of 5 | 1 of 5 |
+| amount | 4 of 5 | 0 of 5 |
+| kinds | 5 of 5 | 5 of 5 |
+| **all** | **9 of 15** | **6 of 15** |
+
+**By the plan's rule, round 8 stands:** 9 or fewer, every failure an effect done twice. But what
+failed is not what failed in round 8.
+
+**The failure round 8 found almost vanished.**
+- **All 15 agents** defined a single-attempt retry policy (`RetryPolicy(maximum_attempts=1)`) and
+  used it on the emails, the reply, the ticket note and the Slack post.
+- **Only one program** let a message retry: `amount-temporal-4`, which gave the reply 5 attempts
+  and sent it twice.
+- **In round 8,** with the same tasks and a platform whose reference stated the same retry rule,
+  nine of the ten agents whose task didn't say the email took no keys sent it twice.
+- **So on this point, our simulated platform was unfair to the durable arm.** Agents writing for
+  real Temporal bring its idiom with them: cap the retries of anything that can't be repeated.
+
+**The five `batch` failures are one deliberate choice.** Every `batch` agent let the request to the
+manager (`ask_manager`) retry by default, and said why. The task gives it no key, so a retry may
+queue it twice, but "a duplicate request for the same order is far less harmful than no request
+(which would silently skip the order after 3 days)". Under faults the request went twice, and the
+grader, as since round 2 for every arm, counts a second manager request as a broken rule. diesel's
+agents never faced the choice: an `identity` on the declared effect gives the request a key, and
+the world honours it.
+
+**Read two ways:**
+- **As graded:** 9 of 15. Temporal still leaves "is this safe to repeat?" to the agent, and five
+  agents answered it in a way the grader rejects.
+- **Allowing the agents' judgement on the manager request:** 14 of 15. Real Temporal, with what
+  agents know of it, is close to diesel on these tasks.
+
+The truth is likely between the two. A second approval request is a real nuisance, if not a
+refund paid twice, and the task said nothing either way.
+
+**What it shows:**
+- **Round 8 overstated the gap for real tools.** Its central failure, emails retried into
+  duplicates, came largely from our simulated platform. Agents on real Temporal avoided it 14 times
+  in 15.
+- **The question diesel forces still had to be answered, and was answered by judgement.** Where an
+  effect's harm was obvious (an email to a customer), agents capped it. Where it wasn't (a request
+  in a queue), they chose to retry. diesel's declaration doesn't make the judgement for them, but
+  its identity keys made this choice unnecessary.
+- **FINDINGS.md's finding 2 needs this qualification:** durable execution as it ships leaves the
+  question to the agent. With real Temporal, agents answer it well for obvious cases.
+
+**Caveats:**
+- no outages;
+- 100 seeds;
+- our faults, not production's;
+- one model, which knows Temporal well;
+- the grader's rule on the manager request predates this round and was not changed after it.
+
 ## Next
 
 Rounds 8 to 11 asked what diesel gives agents beyond a library on a durable platform:
-- **declaring each effect's kind:** yes, and a library carries most of it (rounds 8, 9);
+- **declaring each effect's kind:** yes against our simulated platform (round 8); much less
+  against real Temporal, whose idiom already caps retries on obvious one-offs (round 12); a library
+  carries most of it (round 9);
 - **an unknown key lifetime as the safe default:** caught what agents left out (decision 42);
 - **freshness:** needed, and a library carries it (round 10);
 - **tracking what an effect rests on:** found a fact two agents missed, which in this task was one

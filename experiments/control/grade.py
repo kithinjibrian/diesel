@@ -1,6 +1,6 @@
 """Grades a Python program an agent wrote for a round 2 task, under the harness's faults.
 
-    python3 -I experiments/control/grade.py [--durable | --kinds | --kinds-now | --fresh] TASK program.py
+    python3 -I experiments/control/grade.py [--no-outage] [--durable | --kinds | --kinds-now | --fresh | --temporal] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
 (round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), `ship` or `payout` (round 10), or `policy` (round 11). Prints one line per check, PASS or FAIL with why, as
@@ -10,7 +10,9 @@ With `--durable`, the program is a `workflow(ctx)` for the durable-execution pla
 `durable.py` (round 8), judged by the same checks over the same world. With `--kinds`, the same
 platform, with a declared kind on every call (round 9). With `--kinds-now`, kinds under
 diesel's current rule, where no `remembers` is an unknown key lifetime; with `--fresh`, that and
-freshness (both round 10).
+freshness (both round 10). With `--temporal`, the program is a Temporal workflow, run on Temporal's
+test server (round 12; run with `experiments/temporal/.venv/bin/python`). `--no-outage` drops
+outages from the faults, as round 12 must.
 """
 
 import importlib.util
@@ -20,10 +22,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness  # noqa: E402
 
-SEEDS = 300
+SEEDS = int(os.environ.get("GRADE_SEEDS", "300"))
 
 
 def load(path, entry="main"):
+    if entry is None:
+        return path
     spec = importlib.util.spec_from_file_location("program", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -409,6 +413,17 @@ TASKS = {
 def main():
     args = sys.argv[1:]
     entry = "main"
+    if args[:1] == ["--no-outage"]:
+        harness.EVERY_FAULT["outage"] = 0.0
+        args = args[1:]
+    if args[:1] == ["--temporal"]:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "temporal"))
+        import run as temporal
+
+        # The program is a file holding a workflow, not a function: `load` passes its path.
+        harness.run = temporal.run
+        entry = None
+        args = args[1:]
     if args[:1] in (["--durable"], ["--kinds"], ["--kinds-now"], ["--fresh"]):
         import durable
 
