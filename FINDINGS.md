@@ -85,7 +85,7 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
 
 | | Temporal with the library | plain Temporal |
 | --- | --- | --- |
-| round 13 | 17 of 20 so far; 20 if three unfinished programs finish clean | 14 of 20 |
+| round 13 | 17 of 20 confirmed; 20 had three unfinished programs finished clean | 14 of 20 |
 
 - **The lead is round 12's one failure, fixed every time.** All five library agents declared the
   manager request a `change` keyed by the order, with an unknown key lifetime: sent once, and in
@@ -94,8 +94,9 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
   takes no keys once, 5 of 5, against a prediction of 1 or 2.
 - **So:** the library's help on real Temporal is real but narrow. It closes one gap the platform's
   idiom leaves open, and found no other.
-- **Provisional:** three `batch` programs were cut off by the harness's time limit while correctly
-  waiting days for a person, and are being regraded.
+- **Unfinished:** three `batch` programs were cut off by the harness's time limit while correctly
+  waiting days for a person. Their regrade was stopped when the experiments ended, with no rule
+  broken in any seed they reached.
 
 ### 4. Agents guess facts they aren't given (round 9, the correction, decision 42)
 
@@ -215,3 +216,20 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
 - **The simulator's cost per effect grows with the length of a run:** about 10 seconds a seed at
   500 effects, minutes past a thousand.
 - **The front end:** a language compiling to diesel, with the rules above as required syntax.
+
+## How it ended
+
+The experiments, and the project, stopped after round 13.
+
+- **What holds:** the rules in `RULES.md`. Agents measurably write more correct durable programs
+  when a platform makes them declare each effect's kind, keys effects by identity, treats an
+  unknown key lifetime as unsafe, and measures freshness from recorded times.
+- **Where they live:** a library carries them nearly as well as diesel's VM. `diesel_temporal`
+  carries rules 1 to 4 as far as raising doubt; settling doubt by a person, freshness and showing
+  decisions were never built into it.
+- **Why no language:** a language would mostly add enforcement, which a lint check nearly gives,
+  and agents would lose what they already know of Python and Temporal. The one thing only a VM or
+  language can do, tracking what an effect rests on, cost a correct program and never caught a
+  mistake. Repair and state as a value were never tested.
+- **What is left as it is:** diesel's VM and simulator, the library, the graders and every round's
+  programs. The open threads above stay open.

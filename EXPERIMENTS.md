@@ -881,27 +881,28 @@ lifetime, and decides the retries from them. The plan is `experiments/plan13.md`
 
 | Task | Temporal with the library | plain Temporal |
 | --- | --- | --- |
-| batch | 2 of 5, and 3 still grading with no rule broken | 0 of 5 |
+| batch | 2 of 5, and 3 unfinished with no rule broken | 0 of 5 |
 | amount | 5 of 5 | 4 of 5 |
 | kinds | 5 of 5 | 5 of 5 |
 | upgrade | 5 of 5 | 5 of 5 |
-| **all** | **17 so far; 20 if the three finish clean** | **14 of 20** |
+| **all** | **17 confirmed; 20 had the three finished clean** | **14 of 20** |
 
-**By the plan's rule, the library helps,** if the three unfinished `batch` programs finish as they
-have run: 19 or 20 against 14 is a lead of 5 or 6, past the 4 needed. Counting them as failed would
+**By the plan's rule, the library helps,** had the three unfinished `batch` programs finished as
+they ran: 19 or 20 against 14 is a lead of 5 or 6, past the 4 needed. Counting them as failed would
 give 17 or 18, a lead of 3 or 4, at the line between inconclusive and helps. That reading would
 fail them for a limit of the harness (below), not for anything they did.
 
 **The three unfinished programs:**
 - **No rule broken in any seed run:** `batch-lib-2` through seed 22, `batch-lib-4` through seed 2,
-  `batch-lib-5` still in its first pass. `batch-lib-1` and `batch-lib-3` passed all 100.
+  `batch-lib-5` stopped before it reported. `batch-lib-1` and `batch-lib-3` passed all 100.
 - **Each was stopped by the harness's time limit on a correct run.** In `batch-lib-2` seed 23 and
   `batch-lib-4` seed 3, the request to the manager was lost before it reached the queue, so no
   decision could come. Each program told a person and polled for the three days the task gives,
   every 5 and every 10 minutes. With no workflow cache, every poll replays the whole history:
   after 10 minutes of wall time, a poll took about 3 s, and the runs were 41% and 78% through the
   three days. The limit per run, 900 s, failed them.
-- **They are being regraded in full at 5400 s a run.** The total here is updated when they finish.
+- **A full regrade at 5400 s a run was started and then stopped,** when the experiments ended. The
+  total stays at 17 confirmed.
 
 **The lead comes from one failure, the one the library was built for.**
 - **In round 12,** all five plain `batch` agents let the request to the manager retry, judging a
@@ -935,7 +936,7 @@ called a service except through the library.
   tests slow, and a harness with a time limit can mistake it for a hang.
 
 **Caveats:**
-- three `batch` programs still grading; the total is provisional;
+- three `batch` programs never finished grading; 17 is what was confirmed;
 - no outages; 100 seeds; one model, which knows Temporal well;
 - the plain arm's first three tasks come from round 12, a day earlier;
 - `upgrade` targets the library's case; it is not an average task;
@@ -961,3 +962,9 @@ with the length of a run.
 For the library (round 13): settling doubt by a person through a signal, freshness, and showing
 its decisions, each carried from diesel. The Temporal harness needs a faster way to run long waits,
 or tests of programs that wait correctly will keep timing out.
+
+## The end of the experiments
+
+The experiments ended after round 13, and none of the above was done. The rules help agents, and a
+library carries them; on real Temporal the help is real but narrow; and nothing only a VM or a
+language can do has been shown to help. FINDINGS.md says what that leaves.
