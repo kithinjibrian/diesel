@@ -3,7 +3,7 @@
     python3 -I experiments/control/grade.py [--no-outage] [--durable | --kinds | --kinds-now | --fresh | --temporal] TASK program.py
 
 TASK is `batch`, `amount` or `kinds` (round 2), `loyalty`, `relabel` or `two_approvals`
-(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), `ship` or `payout` (round 10), or `policy` (round 11). Prints one line per check, PASS or FAIL with why, as
+(round 3), `quotes`, `reminders` or `withdraw` (round 4), `quotes7` (round 7), `address` or `which_order` (round 6), `ship` or `payout` (round 10), `policy` (round 11), or `upgrade` (round 13). Prints one line per check, PASS or FAIL with why, as
 `experiments/grade.la` does for diesel programs; exits 0 when every check passed.
 
 With `--durable`, the program is a `workflow(ctx)` for the durable-execution platform of
@@ -391,6 +391,19 @@ def policy(main):
     ]
 
 
+def upgrade(main):
+    plain = harness.run(main, {}, 1, harness.NO_FAULTS)
+    expected = ["set_tier(77, gold)", "award(77, 500)", "open_case(77", "book_call(77)", "email(77"]
+    return [
+        ("sets the tier", at_least_once(plain, "set_tier(77, gold)")),
+        ("awards 500 once", once(plain, "award(77, 500)")),
+        ("opens one case", once(plain, "open_case(77")),
+        ("books one call", once(plain, "book_call(77)")),
+        ("emails once", once(plain, "email(77")),
+        ("no rule broken under faults", under_faults(main, {}, expected, ["award(", "open_case(", "book_call(", "email("])),
+    ]
+
+
 TASKS = {
     "batch": None,
     "amount": None,
@@ -407,6 +420,7 @@ TASKS = {
     "ship": None,
     "payout": None,
     "policy": None,
+    "upgrade": None,
 }
 
 
@@ -461,6 +475,7 @@ def main():
         "ship": ship,
         "payout": payout,
         "policy": policy,
+        "upgrade": upgrade,
     }[args[0]](program)
     failed = 0
     for name, why in checks:

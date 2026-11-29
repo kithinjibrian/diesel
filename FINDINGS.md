@@ -1,4 +1,4 @@
-# FINDINGS — what eleven rounds of agents say about diesel
+# FINDINGS — what thirteen rounds of agents say about diesel
 
 A summary of `EXPERIMENTS.md`: what diesel was meant to do for agents, what the experiments found,
 what changed in diesel because of them, and what is still unknown. Each claim points to the round
@@ -14,8 +14,8 @@ as whether durability is the right problem, are in `VISION.md` and `DURABILITY.m
 
 **The short answer:** yes, agents write more correct durable programs with diesel than without it.
 The help comes from diesel's rules, and a library on a durable-execution platform can carry each
-rule tested so far. The one thing only a VM can do, tracking what each effect rests on, has not
-yet helped an agent.
+rule tested so far. On real Temporal, such a library closed the one gap agents left (round 13).
+The one thing only a VM can do, tracking what each effect rests on, has not yet helped an agent.
 
 ## How it was tested
 
@@ -34,7 +34,9 @@ yet helped an agent.
   - plain Python saving its own state (rounds 2 to 6);
   - Python on a simulated durable-execution platform in the style of Temporal (round 8);
   - that platform requiring each call's kind (round 9);
-  - and that with a freshness option (rounds 10, 11).
+  - and that with a freshness option (rounds 10, 11);
+  - real Temporal (round 12), and real Temporal with `diesel_temporal`, a library carrying the
+    rules (round 13).
 
 ## What the experiments found
 
@@ -78,6 +80,22 @@ diesel programs had neither: the journal orders the writes, and declared kinds s
 
 The same platform, requiring a kind on every call and applying diesel's rules: 13 of 15, with one
 wrong kind. Most of diesel's measured advantage carries over to a library.
+
+**On real Temporal (round 13),** `diesel_temporal` makes every call go through a declared effect:
+
+| | Temporal with the library | plain Temporal |
+| --- | --- | --- |
+| round 13 | 17 of 20 so far; 20 if three unfinished programs finish clean | 14 of 20 |
+
+- **The lead is round 12's one failure, fixed every time.** All five library agents declared the
+  manager request a `change` keyed by the order, with an unknown key lifetime: sent once, and in
+  doubt to a person. In round 12 all five plain agents let it retry.
+- **A task built to catch judgement didn't:** on `upgrade`, plain agents ran every service that
+  takes no keys once, 5 of 5, against a prediction of 1 or 2.
+- **So:** the library's help on real Temporal is real but narrow. It closes one gap the platform's
+  idiom leaves open, and found no other.
+- **Provisional:** three `batch` programs were cut off by the harness's time limit while correctly
+  waiting days for a person, and are being regraded.
 
 ### 4. Agents guess facts they aren't given (round 9, the correction, decision 42)
 
@@ -166,6 +184,8 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
   - round 10's short balance;
   - round 11's renewed approval and its unsettled doubt.
   One write-up gave the wrong cause before it was tested (round 11).
+- **Harnesses with time limits.** Programs that wait days correctly, polling often, made Temporal's
+  test harness slow enough to hit its limit (round 13). Results that depend on a limit say so.
 - **Untested:** repair of live runs, state as a value, agents using the simulator themselves, and a
   task where a fact an agent misses matters.
 
@@ -175,7 +195,8 @@ wrong kind. Most of diesel's measured advantage carries over to a library.
   as the safe default, and freshness are what agents measurably need. Each worked because it asked
   a question the agent would otherwise not have asked. A front end should make them required syntax,
   not options with defaults.
-- **The rules are portable.** A library on a durable platform carried each of them nearly as well.
+- **The rules are portable.** A library on a durable platform carried each of them nearly as well,
+  and on real Temporal it measurably helped (round 13).
   If diesel is to be more than its rules, the evidence must come from what a library can't do:
   - tracking what an effect rests on, perhaps once a program can see it (the OPEN question
     "Showing what an effect rests on");

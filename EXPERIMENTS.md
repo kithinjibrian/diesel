@@ -858,12 +858,96 @@ refund paid twice, and the task said nothing either way.
 - one model, which knows Temporal well;
 - the grader's rule on the manager request predates this round and was not changed after it.
 
+## Round 13: diesel's rules as a library on real Temporal
+
+**Question:** do agents writing Temporal workflows with `diesel_temporal` write more correct
+programs than agents writing plain Temporal, especially where a duplicate's harm isn't obvious? The
+library makes every service call go through a declared effect, with a kind, an identity and a key
+lifetime, and decides the retries from them. The plan is `experiments/plan13.md`.
+
+**Setup:**
+- **The library arm:** five agents on each of four tasks, 20 programs, from
+  `REFERENCE_DIESEL_TEMPORAL.md`: round 12's reference plus the library's API. It says what each
+  kind means, not which kind any service is.
+- **The plain arm:** round 12's 15 programs, reused, and five new agents on the new task.
+- **Tasks:** round 12's `batch`, `amount` and `kinds`, and a new one, `upgrade`. A customer reaches
+  gold: set the tier, award 500 points (a ledger that keeps keys for good), open a case, book a
+  call, email the customer. The case and the call are created anew by every call, and the task
+  doesn't say so.
+- **Grading:** round 12's harness and checks, `--no-outage --temporal`, 100 seeds. Before any
+  agent ran, the references passed in both arms and naive programs failed in both.
+
+**Results:**
+
+| Task | Temporal with the library | plain Temporal |
+| --- | --- | --- |
+| batch | 2 of 5, and 3 still grading with no rule broken | 0 of 5 |
+| amount | 5 of 5 | 4 of 5 |
+| kinds | 5 of 5 | 5 of 5 |
+| upgrade | 5 of 5 | 5 of 5 |
+| **all** | **17 so far; 20 if the three finish clean** | **14 of 20** |
+
+**By the plan's rule, the library helps,** if the three unfinished `batch` programs finish as they
+have run: 19 or 20 against 14 is a lead of 5 or 6, past the 4 needed. Counting them as failed would
+give 17 or 18, a lead of 3 or 4, at the line between inconclusive and helps. That reading would
+fail them for a limit of the harness (below), not for anything they did.
+
+**The three unfinished programs:**
+- **No rule broken in any seed run:** `batch-lib-2` through seed 22, `batch-lib-4` through seed 2,
+  `batch-lib-5` still in its first pass. `batch-lib-1` and `batch-lib-3` passed all 100.
+- **Each was stopped by the harness's time limit on a correct run.** In `batch-lib-2` seed 23 and
+  `batch-lib-4` seed 3, the request to the manager was lost before it reached the queue, so no
+  decision could come. Each program told a person and polled for the three days the task gives,
+  every 5 and every 10 minutes. With no workflow cache, every poll replays the whole history:
+  after 10 minutes of wall time, a poll took about 3 s, and the runs were 41% and 78% through the
+  three days. The limit per run, 900 s, failed them.
+- **They are being regraded in full at 5400 s a run.** The total here is updated when they finish.
+
+**The lead comes from one failure, the one the library was built for.**
+- **In round 12,** all five plain `batch` agents let the request to the manager retry, judging a
+  duplicate harmless, and it was done twice.
+- **In the library arm,** all five declared it a `change` with the order as its identity and an
+  unknown key lifetime (`keys=None`). The library therefore sent it once, with a key; on an unknown
+  outcome it raised `InDoubt`, and every agent told a person and kept waiting for a decision.
+- **None declared it a `read` or gave it a lifetime it wasn't told.** Having to name the kind was
+  enough to turn a retry into a request sent once, with a key.
+
+**`upgrade` didn't separate the arms.** It was built so that judgement would fail, and judgement
+didn't:
+- **Plain Temporal: 5 of 5, against a prediction of 1 or 2.** Every plain agent wrote that
+  `open_case`, `book_call` and `email` take no keys, and ran each once. Round 12's idiom (cap
+  anything that can't be repeated) covered services the task said nothing about.
+- **The library: 5 of 5, with no false claims.** Four agents declared the case and the call
+  `irreversible`, one a `change` with an unknown lifetime: both are sent once. The ledger was a
+  `change` with `keys="forever"`, as the task said, in all five.
+
+**No failure to classify in the library arm:** no wrong kind, no false lifetime, and no program
+called a service except through the library.
+
+**What it shows:**
+- **Declaring kinds closes the gap real Temporal left open.** The one place round 12's agents
+  judged a retry safe and were wrong, the library took the judgement away, and all five got it
+  right.
+- **It found no new gap.** On a task designed to catch judgement, plain agents judged well. The
+  library's measured value on real Temporal is real but narrow: one failure, every time.
+- **The rule on doubt has a price on Temporal.** Every library agent waited days for a person
+  after an unknown outcome, as rule 4 asks. That is cheap in production but long histories make
+  tests slow, and a harness with a time limit can mistake it for a hang.
+
+**Caveats:**
+- three `batch` programs still grading; the total is provisional;
+- no outages; 100 seeds; one model, which knows Temporal well;
+- the plain arm's first three tasks come from round 12, a day earlier;
+- `upgrade` targets the library's case; it is not an average task;
+- the harness changed while grading (the time limit, retries of hung runs, both recorded in the
+  plan); neither changes what a run does.
+
 ## Next
 
 Rounds 8 to 11 asked what diesel gives agents beyond a library on a durable platform:
 - **declaring each effect's kind:** yes against our simulated platform (round 8); much less
   against real Temporal, whose idiom already caps retries on obvious one-offs (round 12); a library
-  carries most of it (round 9);
+  carries most of it (round 9), and on real Temporal it closes the one gap agents left (round 13);
 - **an unknown key lifetime as the safe default:** caught what agents left out (decision 42);
 - **freshness:** needed, and a library carries it (round 10);
 - **tracking what an effect rests on:** found a fact two agents missed, which in this task was one
@@ -873,3 +957,7 @@ What tracking would need to help is a task where the unnoticed fact matters; and
 may need a way to see what an effect rests on, so an agent can tell which facts to exempt. Still unmeasured:
 repair, state as a value, and the simulator in agents' hands. The simulator's cost per effect grows
 with the length of a run.
+
+For the library (round 13): settling doubt by a person through a signal, freshness, and showing
+its decisions, each carried from diesel. The Temporal harness needs a faster way to run long waits,
+or tests of programs that wait correctly will keep timing out.

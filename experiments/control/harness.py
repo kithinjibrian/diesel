@@ -162,6 +162,19 @@ class World:
                 self.did(text)
                 return True
             return self.keyed("ship", key, None, do)
+        # Round 13's `upgrade`: a tier is a value; the ledger keeps keys for good; a case and a
+        # booking are new every time they're asked for.
+        if name == "set_tier":
+            self.did(text)
+            return True
+        if name == "award":
+            def do():
+                self.did(text)
+                return True
+            return self.keyed("award", key, None, do)
+        if name in ("open_case", "book_call"):
+            self.did(text)
+            return True
         if name == "slot":
             first = self.reviews.setdefault(("slot", args[0]), self.now)
             if self.now < first + s.get("slot_after", 6 * HOUR):

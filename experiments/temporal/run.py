@@ -46,8 +46,12 @@ SERVICES = {
     "returns": 1, "fraud_check": 1, "ask_manager": 1, "decision": 1, "refund": 2, "email": 2,
     "inbox": 1, "classify": 1, "review": 1, "order": 1, "reply": 2,
     "crm_status": 2, "ticket_note": 2, "slack_post": 2,
+    "set_tier": 2, "award": 2, "open_case": 2, "book_call": 1,
 }
-RUN_SECONDS = 60  # wall-clock limit on one run, so a program that never ends is stopped
+# Wall-clock limit on one run, so a program that never ends is stopped. Generous: a correct program
+# may poll a person every few minutes for days of test-server time, hundreds of activity calls.
+RUN_SECONDS = int(os.environ.get("GRADE_RUN_SECONDS", "900"))  # wall-clock limit per run
+ATTEMPTS = 3  # a run that hangs is tried this many times, the same seed each time
 LONGEST = timedelta(days=30)  # workflow time: a run still going after this is stuck
 
 
@@ -117,6 +121,9 @@ async def one(cls, world, seed, faults):
         queue = "q-" + uuid.uuid4().hex[:8]
         handle = None
         while True:
+            # No workflow cache: with one, runs hang after a simulated crash on the test server,
+            # even with a short sticky wait. So every step replays the whole history, and a run
+            # that polls for days is slow.
             worker = Worker(env.client, task_queue=queue, workflows=[cls], activities=acts,
                             max_cached_workflows=0)
             async with worker:
@@ -144,8 +151,13 @@ async def one(cls, world, seed, faults):
 def run(path, scenario, seed, faults):
     """Runs the workflow at `path` once; returns as `harness.run` does."""
     cls = workflow_class(path)
-    world = harness.World(scenario)
-    try:
-        return asyncio.run(asyncio.wait_for(one(cls, world, seed, faults), RUN_SECONDS))
-    except asyncio.TimeoutError:
-        return world, [], "stuck: ran too long", 0
+    # The harness itself now and then hangs at a simulated crash, a race in stopping a worker on
+    # the test server. A program's run under a seed is fixed, so a run that hangs is tried again
+    # with the same seed: a program that never ends hangs every time, a harness hang doesn't.
+    for _ in range(ATTEMPTS):
+        world = harness.World(scenario)
+        try:
+            return asyncio.run(asyncio.wait_for(one(cls, world, seed, faults), RUN_SECONDS))
+        except asyncio.TimeoutError:
+            pass
+    return world, [], "stuck: ran too long", 0

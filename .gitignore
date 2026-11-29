@@ -20,3 +20,4 @@ experiments/temporal/.venv/
 
 # The rules library's Python environment
 python/.venv/
+python/*.egg-info/
