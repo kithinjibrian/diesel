@@ -1,5 +1,9 @@
 # Design — diesel
 
+diesel is a small scripting VM for Lugha programs, as Lua is for C ones. A Lugha host loads a
+script, binds the functions the script may call, runs it, and may save a stopped run and carry it
+on later, in another process or under a changed script.
+
 The principles every design choice in diesel follows. A decision that doesn't fit them is either
 wrong or a reason to change a principle here first, on purpose.
 
@@ -31,6 +35,15 @@ everywhere.
 The limit: this holds for primitives, such as a kind of value or a basic operation. It does not
 hold for whole models, such as classes or exceptions, which other languages would have to fight
 against. For those, ask whether a smaller primitive lets a language build the model itself.
+
+### The host decides what touches the world
+
+The VM computes; everything outside it is a host function, and the host decides what each one
+does and when it answers. That keeps the VM deterministic and testable, and lets one script run
+under very different hosts.
+
+> **The VM holds mechanisms, never policies about the world.** Calling the host, saving a run,
+> replaying a log: yes. Retries, keys, deadlines, what an answer means: the host's.
 
 ---
 
@@ -72,5 +85,7 @@ VM
 - `CALL` pushes a frame whose `base` is past the caller's registers; `RET` pops it, and the caller
   carries on at its saved `ip` with its registers untouched.
 - The bytecode can't name `ip`, `base` or the frames: only jumps, calls and returns change them.
+- `CALLH` calls a host function: an inline one answers within the instruction; a yielding one
+  stops the VM, which is then a value the host can save, and carries on when it is answered.
 - A program the VM can't run (a bad register, a jump outside the code, an operand of the wrong
   type) stops with an error saying what and where, never a crash.

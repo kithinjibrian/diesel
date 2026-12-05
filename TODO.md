@@ -2,12 +2,13 @@
 
 What's next, in order. Each becomes a PRP when it's started.
 
-The thin slice that proves diesel's purpose (decision 15) is done, and so is the core: replies,
-time, provenance, freshness, untrusted text, one host per run, and repairs with compensations,
-each tested in the simulator.
+diesel is a Lua for Lugha: a register VM, host functions bound inline or yielding, runs saved as
+values, a call log that rebuilds a run and moves it to changed code, and deadlines kept by the
+host.
 
-1. **A front end** for a language that targets diesel.
-2. **The experiment** the research asked for: does it help agents write correct durable code?
-
-Smaller, when needed: races in the simulator; a store backed by a real database (a new `Store`,
-nothing else).
+1. **Concurrency:** how a script waits on several host calls at once (an open decision).
+2. **A limit on instructions between stops,** so a host can give a script a budget (an open
+   decision).
+3. **Functions as values:** calling a function chosen while running, and closures.
+4. **Calls from the host into the script.**
+5. **A front end** for a language that targets diesel, when one needs it.

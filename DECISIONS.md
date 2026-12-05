@@ -16,16 +16,16 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **Effects:** declarations beyond kind and identity, how a host says an effect failed or its
-  outcome is unknown, and whether `PRINT` becomes an effect.
 - **Functions as values:** calling a function chosen while running, closures, and tail calls.
+- **Calls from the host into the script:** a host calling a script's function, while the VM is
+  stopped or from inside an inline host function.
 
 ### A limit on instructions between stops
 
-A program that loops without asking anything (`again: JMP again`) runs for ever, in the VM and in
-the simulator. Should the VM fault after too many instructions without a stop, and if so, how many,
-and should a host be able to set it? It would change the VM for real hosts, where a long
-computation between effects may be legitimate.
+A program that loops without calling the host (`again: JMP again`) runs for ever. Should the VM
+fault after too many instructions without a stop, and if so, how many, and should a host be able
+to set it? An embedded script's host usually wants a budget, but a long computation may be
+legitimate.
 
 ### Concurrency
 
@@ -34,15 +34,12 @@ wait on several host calls at once: coroutines in the VM, several calls waiting 
 something the host does on the script's behalf? Nothing that depends on it is built until it is
 settled.
 
-### Showing what an effect rests on
-
-`fresh N UNIT` checks everything an effect rests on, so an agent needn't list the facts. But to
-exempt the ones that may be older, such as an approval, the agent must know every fact the effect
-rests on, which is what the blanket form was meant to spare them. In the experiments, two agents
-missed that their refund rested on the reply to their approval request, and the refund was refused
-for ever. The VM already knows what each effect rests on. Should diesel show it, for instance a
-command listing each effect with the facts it rests on, or the simulator's report naming them when
-an effect is refused as stale? Building it would need a round showing agents use it.
+What earlier work found: several threads of control in one run would be stackful fibers, each with
+its own frames, since a run already suspends with its whole stack and diesel has no compiler to
+turn functions into state machines. Their cost is determinism: the order answers arrive in becomes
+an input, so the log would record which fiber resumed on which answer, and replay would follow
+that schedule. Waiting for the first of several answers (a race) is a smaller case of the same
+question.
 
 ---
 
@@ -51,40 +48,7 @@ an effect is refused as stale? Building it would need a round showing agents use
 Questions set aside on purpose, each with why and what would bring it back. Nothing is built on
 them until they are reopened.
 
-### Whether taint can be cleared by checking against trusted data
-
-Found in round 6 of the experiments: a program that checks an order number from an untrusted email
-against the order system's record of who placed it has validated the number, but the number stays
-tainted, and so does the check's branch, so a `trusted` refund can never go through. Agents
-dropped `trusted` and checked by hand. Options: an instruction or effect that clears taint when a
-value is compared with, or found in, an answer that isn't tainted; effects that vouch for one
-argument rather than their answer; or narrowing provenance to freshness and leaving untrusted
-text to programs and people, since no agent in six rounds let untrusted text steer an effect.
-
-**Deferred, not open:** six rounds of experiments found no agent letting untrusted text or a stale
-fact steer an effect, so nothing yet shows that clearing taint, or provenance itself, is worth
-more work. The machinery stays as it is, failing safe; this comes back when a task shows agents
-slipping.
-
-### Threads of control in one run
-
-`GATHER` runs several asks at once but one piece of code: nothing runs until the group is
-complete. A task where each branch needs its own follow-ups while the others are still out (chase
-one supplier while two quotes are pending) needs several threads of control. They would be
-stackful fibers, each with its own frames, since a run already suspends with its whole stack and
-diesel has no compiler to turn functions into state machines. The cost is determinism: the order
-answers arrive in becomes an input, so the journal would record which fiber resumed on which
-answer, and replay and repair would follow that schedule.
-
-**Deferred, not open:** no task has needed it; it comes back when one does.
-
-### Waiting for the first of several
-
-`GATHER` waits for every ask or the deadline. Taking the first answer and dropping the rest (a
-race) could be a flag on `GATHER`, with no threads of control, once a task needs it.
-
-**Deferred, not open:** no task has needed it.
-
+None at present.
 
 ---
 
@@ -544,6 +508,8 @@ every round trip and could clash with real names.
 
 ### 15. diesel is a VM for durable programs
 
+*Retired by decision 47.*
+
 **Decision:** diesel exists to run durable programs: programs that survive crashes, long waits and
 deploys, written mostly by agents. Three rules follow, and every later decision is checked against
 them:
@@ -570,6 +536,8 @@ that the other side of an effect can't back.
 
 ### 16. The VM computes and yields; a host library does everything else
 
+*Amended by decision 45: inline host functions run within an instruction, and the VM no longer knows what a call does.*
+
 **Decision:** The work is split three ways.
 
 - **The VM** runs instructions deterministically, and holds all of a run's state in one value that
@@ -592,6 +560,8 @@ same run be driven live, from a journal, or by a simulator, by changing only the
 **Rules out:** I/O instructions in the VM, and the VM calling back into host code while it runs.
 
 ### 17. `EFFECT` asks for an effect, and the VM yields until it gets the answer
+
+*Replaced by decision 45.*
 
 **Decision:** A program has an effects section: each effect has a name, required and unique, and a
 parameter count; its number is its position. One instruction asks for one:
@@ -620,6 +590,8 @@ kind of the answer; and limits on how often a program yields.
 
 ### 18. Assembly text declares effects with `.effect` and names them in `EFFECT`
 
+*Replaced by decision 45.*
+
 **Decision:** `.effect NAME PARAMS` declares an effect; effects are numbered in the order their
 lines come, from 0. The line may come anywhere in the text, and doesn't end the function being
 read. `EFFECT rA, NAME` names the effect it asks for, which may be declared on a later line. An
@@ -635,6 +607,8 @@ printing them together makes the text read the same way every time. Every effect
 **Rules out:** effect names the text can't write; decision 19 makes `load` refuse them.
 
 ### 19. Every effect declares its kind, and may declare its identity
+
+*Replaced by decision 45.*
 
 **Decision:** An effect has one of four kinds:
 
@@ -696,6 +670,8 @@ is detected later by the journal's hash chain), and saving a run in any other st
 
 ### 21. A journal records each effect before and after it is performed
 
+*Replaced by decision 45.*
+
 **Decision:** A host keeps a journal per run: one entry per effect the run asks, in order, its
 position the run's count of effects before it (`Request.seq`, which saved runs keep). An entry
 holds the effect, its kind, its arguments, its key and whether it is answered. The key is made
@@ -724,6 +700,8 @@ unknown; a doubt policy declared per effect; and checking requests against new c
 
 ### 22. A host keeps the journal first, and an answer names the effect it answers
 
+*Replaced by decision 45.*
+
 **Decision:** A host records each effect in the run's journal before it shows or performs it, and
 saves the journal before the run, so the journal is never behind the run. Answering a saved run:
 1. while the journal holds the answer to the effect the run waits on, the run resumes with it;
@@ -744,6 +722,8 @@ rule caught a journal from another run paired with a run file, which the earlier
 journal naming the program or run it belongs to.
 
 ### 23. A run moves to changed code by replaying its journal
+
+*Amended by decision 45: the call log takes the journal's place; replay answers every call from it.*
 
 **Decision:** `replay.replay(program, journal)` runs the program from its start and, at each
 effect it asks, compares it with the journal's entry at that place. The same effect with the same
@@ -768,6 +748,8 @@ wouldn't: that is exactly the run a person must look at.
 maps, state migration by hand, and compensation for what a diverged run already did.
 
 ### 24. A deterministic simulator checks runs under failure, by seed
+
+*Retired by decision 47.*
 
 **Decision:** `simulate.run(text, seed, config)` runs a program with a simulated host, following
 decisions 21–22, and a simulated world: one service per effect, which for `read`, `set` and
@@ -823,6 +805,8 @@ Unicode escapes in literals.
 
 ### 26. A reply is done, not done or unknown, and unknown never reaches the program
 
+*Replaced by decision 45.*
+
 **Decision:** A host records what the world replied to an effect: `Done(value)`, `NotDone(reason)`
 or `Unknown`. The journal records the first two as final and says what to do:
 - done: resume with the value;
@@ -852,6 +836,8 @@ and key lifetimes (they need a clock), and compensation as a doubt policy.
 
 ### 27. The host's clock is recorded in the journal; waits time out and keys expire
 
+*Replaced by decision 45.*
+
 **Decision:** The host passes its time, in whole seconds since 1970 (UTC), to every journal call
 that records something, and each entry keeps when it was first sent. Nothing in the VM reads a
 clock; a program that needs the time asks for it as a `read` effect.
@@ -878,6 +864,8 @@ lifetimes, and doesn't against this one.
 clock skew between hosts, calendars and time zones.
 
 ### 28. Every value carries the set of effects it depends on, through branches until they meet
+
+*Retired by decision 47.*
 
 **Decision:** The VM keeps a label beside every register: the set of effects, by their place in
 the run (`Request.seq`), whose answers its value depends on. An answer is labelled with its own
@@ -909,6 +897,8 @@ its old label, though its value still depended on the branch's condition.
 
 ### 29. An effect declares how old the facts it rests on may be; the journal checks when it decides
 
+*Retired by decision 47.*
+
 **Decision:** An effect may declare `fresh NAME N UNIT`, once per named effect, and `fresh N
 UNIT`, once, for anything else. When the journal records a new effect, it takes the effects its
 request depends on (decision 28), and for each named effect the newest answer among them; if
@@ -934,6 +924,8 @@ stated at decision time.
 
 ### 30. Untrusted text taints what rests on it, and a trusted effect may not rest on it
 
+*Retired by decision 47.*
+
 **Decision:** An effect may declare `untrusted` (its answers are text from outside), `vouches`
 (its answers are its own, whatever it was given) and `trusted` (it may not rest on untrusted
 text); `untrusted` with `vouches` is refused by `load`. The journal records for each entry
@@ -956,6 +948,8 @@ programs keep their review before the decision.
 branches that didn't run came with decision 36.)
 
 ### 31. Runs live in a store behind an interface, held by leases, every write fenced
+
+*Retired by decision 47.*
 
 **Decision:** A `Store` offers two operations: `get(key)`, a record with its version, and
 `put_if(key, bytes, expected)`, which writes only when the version is still `expected` (0 for
@@ -984,6 +978,8 @@ simulator, and clearing a lock folder left by a host that died while writing.
 
 ### 32. A run that diverges is repaired by setting aside its reads from the divergence on
 
+*Retired by decision 47.*
+
 **Decision:** When a run's past no longer fits a fixed program, `repair.plan` finds where they
 first disagree. If every entry from there on is a read, answered or not, the plan is to set them
 aside: they move from the journal's entries to its history, with the reason and the time, and the
@@ -1008,6 +1004,8 @@ everything it asked, for audit and so keys stay unique.
 automatic repairs, and declaring what old runs lacked instead of setting entries aside.
 
 ### 33. What a diverging run did is compensated first, by an effect the fixed program declares
+
+*Retired by decision 47.*
 
 **Decision:** A `set`, `change` or `irreversible` effect may declare `compensate NAME`: another
 effect that changes something, given the effect's arguments and then its answer. When a repair
@@ -1037,6 +1035,8 @@ doubtful entry automatically, and partial repairs.
 
 ### 34. A repaired run is judged by what the world holds, against the fixed program run from the start
 
+*Retired by decision 47.*
+
 **Decision:** The simulator repairs a run at an effect the caller names: the old program runs under
 faults until it asks that effect, the host restarts from its disk and repairs the run to the fixed
 program (crashing, maybe, before or after applying it), sends the compensations under the same
@@ -1056,6 +1056,8 @@ an effect pending.
 
 ### 35. A saved run that can't be read is rebuilt from its journal, and the host says so
 
+*Amended by decision 45: the run is rebuilt from its call log.*
+
 **Decision:** When a host can't restore a saved run for any reason (torn, damaged, empty, or in a
 format this VM doesn't read), it replays the run's journal against the program, as it does when
 the program has changed. A run that waits after a rebuild carries why its file couldn't be read
@@ -1070,6 +1072,8 @@ format the VM has since moved past. Saying so lets a person notice a disk that d
 a rebuild on a run that ends at once (it is over, and its output says what it did).
 
 ### 36. A branch's label reaches every register it could have written, where its paths meet
+
+*Retired by decision 47.*
 
 **Decision:** When a program loads, each function gets, for every point where branches' paths meet
 again, the registers any branch meeting there could write before it: instructions' destinations,
@@ -1116,6 +1120,8 @@ declared on effects.
 
 ### 38. Whether an answer was refused counts for freshness, never for taint
 
+*Retired by decision 47.*
+
 **Decision:** A label holds, besides effect numbers ("rests on what effect `s` said"), refusal
 marks: `-(s + 1)` for "rests only on whether effect `s` was refused". `REFUSED` turns its
 operand's effect numbers into marks. Marks move through writes, branches, calls and meeting points
@@ -1135,6 +1141,8 @@ fail, can choose which way a refusal check goes, though not what any value says.
 
 ### 39. The simulator's world can answer on a timeline
 
+*Retired by decision 47.*
+
 **Decision:** A simulation's config may script an effect, by name: a list of answers, each after a
 delay counted from the ask's first send, or no answer at all. The nth distinct ask of the effect
 in a run gets the nth entry, the last repeating; retries of one ask get the same entry. An answer
@@ -1150,6 +1158,8 @@ through the journal keeps one rule for which came first, an answer or a deadline
 **Rules out, for now:** scripts keyed by an effect's arguments, and any concurrency in the VM.
 
 ### 40. Several asks of one read go out at once, as a group under one deadline
+
+*Replaced by decision 45.*
 
 **Decision:** `GATHER rA, effect` asks a `read` once per argument list in the array `rA`. The VM
 stops once with all the requests, at consecutive places, and resumes once with every answer as an
@@ -1180,6 +1190,8 @@ simulator's rules are unchanged: a group's asks are effects like any other.
 
 ### 41. The simulator's world forgets keys when the scenario says, not when the program says
 
+*Retired by decision 47.*
+
 **Decision:** A simulation's config may say, by effect name, how long the other side really
 remembers a key (`Config.remembers`, in seconds). The simulated world then treats a key past that
 as new, and does the effect again, whatever the effect declares in `keys N UNIT`, or if it declares
@@ -1195,6 +1207,8 @@ simulator exists to catch a wrong belief. No default lifetime for unnamed effect
 existing scenario keeps its meaning; no new rule, since an effect done twice already breaks one.
 
 ### 42. A key whose lifetime isn't stated is never trusted for a resend
+
+*Retired by decision 47.*
 
 **Decision:** A `set` or `change` without a `keys` clause has an unknown key lifetime: after a
 crash or an unknown reply it is in doubt, not sent again, and a person checks it by its key. `keys
@@ -1218,6 +1232,8 @@ a separate `keys unknown` keyword.
 
 ### 43. The simulator stops a run that asks too many effects
 
+*Retired by decision 47.*
+
 **Decision:** A simulation's config sets the most effects a run may ask, counted by place
 (`max_effects`, 500 by default). A run that reaches it ends `Stuck("asked N effects without
 ending")`, nothing more is sent, and it breaks a rule, even when the same program without faults
@@ -1236,6 +1252,8 @@ separately.
 in a real host.
 
 ### 44. diesel is a tool for agents: its rules go where agents work, and diesel is where they are tried
+
+*Retired by decision 47.*
 
 **Decision:** diesel's goal is a tool that helps agents write correct durable programs, not a VM
 built to learn from. Its rules, stated in `RULES.md`, are delivered first as a library over a
@@ -1301,3 +1319,23 @@ decides whether an answer beat it.
 
 **Rules out, for now:** deadlines in the program text or fingerprint, timers for inline calls,
 times for answered calls, calendars, time zones and clock skew.
+
+### 47. diesel is a Lua for Lugha
+
+**Decision:** diesel is a small embeddable scripting VM for Lugha programs, as Lua is for C ones: a
+register VM a Lugha host runs scripts on, with host functions bound inline or yielding, runs that
+save and restore as values, a call log that rebuilds a run and moves it to changed code, and
+deadlines kept by the host. It replaces decisions 15 and 44. The durability policies built on top
+of effects (effect kinds, keys and doubt, provenance, freshness and taint, leases, repair and
+compensations, the simulator, groups, and the rules library for Temporal) are retired, with the
+decisions that made them: 24, 28 to 34, 36, 38, 39 and 41 to 43. Decisions 16, 20, 23, 25, 35 and
+37 stand, amended where noted; 45 and 46 follow from this one.
+
+**Why:** The durability work ended after thirteen rounds of experiments: the rules that helped
+agents were portable, and a library on Temporal carried them nearly as well, so they no longer need
+a VM of their own. What remains useful for any language is the general machinery: calling the host,
+saving a run as a value, replaying a log, and changing a program under a paused run. Policies about
+what a call does to the world belong to hosts, not to the VM.
+
+**Rules out, for now:** durability rules in the VM or its host library, and a front end until a
+language needs one. The retired work is kept in git, tagged `durable-lab`.
