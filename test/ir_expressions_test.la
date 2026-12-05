@@ -1,0 +1,222 @@
+import diesel {
+    Bindings,
+    Expr,
+    Fn,
+    LowerError,
+    Module,
+    PrimOp,
+    Program,
+    RunError,
+    Stop,
+    Value,
+    Vm,
+};
+import diesel.asm.disassembler;
+import diesel.ir.lower;
+import diesel.program.load;
+
+// The IR's expressions: values, Let, primitives, calls and If, lowered to
+// a program that runs.
+
+fun var(name: string): Expr = Expr.Var(name);
+
+fun prim(op: PrimOp, args: Expr[]): Expr = Expr.Prim(op, args);
+
+fun print(e: Expr): Expr = Expr.Prim(PrimOp.Print, [e]);
+
+fun main_of(body: Expr): Fn = Fn { name: "main", params: [], body: body };
+
+fun lowered(functions: Fn[]): Program = match lower.lower(Module { functions: functions }) {
+    .Ok(p) => p,
+    .Err(e) => panic("expected it lowered, got {e}"),
+};
+
+/** Lowers, loads and runs the functions, giving how it stopped and what it printed. */
+fun ran(functions: Fn[]): (Result<Stop, RunError>, string[]) {
+    let mut m = Vm.new(load.load(lowered(functions)).unwrap(), Bindings.new()).unwrap();
+    let r = m.run();
+    (r, m.output())
+}
+
+fun printed(functions: Fn[]): string[] = match ran(functions) {
+    (.Ok(_), output) => output,
+    (.Err(e), _) => panic("expected it ran, got {e}"),
+};
+
+fun error_of(functions: Fn[]): LowerError = match lower.lower(Module { functions: functions }) {
+    .Err(e) => e,
+    .Ok(_) => panic("expected it refused"),
+};
+
+@test
+fun values_print_as_themselves() {
+    let body = Expr.Seq([
+        print(Expr.Int(7)),
+        print(Expr.Bool(true)),
+        print(Expr.Str("hi")),
+        print(Expr.Nil),
+        print(Expr.Int(7)),
+    ]);
+    assert_eq(printed([main_of(body)]), ["7", "true", "hi", "nil", "7"]);
+}
+
+@test
+fun main_returns_its_bodys_value() {
+    assert_eq(ran([main_of(Expr.Int(3))]), (Ok(Stop.Done(Value.Int(3))), []));
+}
+
+@test
+fun let_binds_in_its_body_and_an_inner_let_hides_an_outer() {
+    let body = Expr.Let("x", Expr.Int(1), Expr.Seq([
+        Expr.Let("x", Expr.Int(2), print(var("x"))),
+        print(var("x")),
+    ]));
+    assert_eq(printed([main_of(body)]), ["2", "1"]);
+}
+
+@test
+fun each_primitive_computes() {
+    let two = fun(op: PrimOp, a: i64, b: i64): Expr = print(prim(op, [Expr.Int(a), Expr.Int(b)]));
+    let body = Expr.Seq([
+        two(PrimOp.Add, 7, 2),
+        two(PrimOp.Sub, 7, 2),
+        two(PrimOp.Mul, 7, 2),
+        two(PrimOp.Div, 7, 2),
+        two(PrimOp.Mod, 7, 2),
+        print(prim(PrimOp.Neg, [Expr.Int(7)])),
+        two(PrimOp.Eq, 7, 7),
+        two(PrimOp.Ne, 7, 7),
+        two(PrimOp.Lt, 7, 2),
+        two(PrimOp.Le, 2, 2),
+        two(PrimOp.Gt, 7, 2),
+        two(PrimOp.Ge, 2, 7),
+        print(prim(PrimOp.Not, [Expr.Nil])),
+        print(prim(PrimOp.Concat, [Expr.Str("a"), Expr.Str("b")])),
+        print(print(Expr.Int(1))),
+    ]);
+    assert_eq(printed([main_of(body)]), [
+        "9",
+        "5",
+        "14",
+        "3",
+        "1",
+        "-7",
+        "true",
+        "false",
+        "false",
+        "true",
+        "true",
+        "false",
+        "true",
+        "ab",
+        "1",
+        "nil",
+    ]);
+}
+
+/** say(x) prints x and gives it back. */
+fun say(): Fn = Fn { name: "say", params: ["x"], body: Expr.Seq([print(var("x")), var("x")]) };
+
+@test
+fun arguments_are_evaluated_left_to_right_and_calls_nest() {
+    let call = fun(n: i64): Expr = Expr.Call("say", [Expr.Int(n)]);
+    let body = print(prim(PrimOp.Sub, [call(5), prim(PrimOp.Add, [call(1), call(2)])]));
+    assert_eq(printed([main_of(body), say()]), ["5", "1", "2", "2"]);
+}
+
+@test
+fun if_is_a_value_and_takes_only_its_branch() {
+    let pick = fun(c: Expr): Expr = print(
+        Expr.If(c, Expr.Call("say", [Expr.Str("yes")]), Expr.Str("no")),
+    );
+    let body = Expr.Seq([pick(Expr.Bool(true)), pick(Expr.Nil), pick(Expr.Int(0))]);
+    assert_eq(printed([main_of(body), say()]), ["yes", "yes", "no", "yes", "yes"]);
+}
+
+/** The objective's recursive sum. */
+fun recursive(): Fn = Fn {
+    name: "sum",
+    params: ["n", "acc"],
+    body: Expr.If(
+        prim(PrimOp.Eq, [var("n"), Expr.Int(0)]),
+        var("acc"),
+        Expr.Call("sum", [
+            prim(PrimOp.Sub, [var("n"), Expr.Int(1)]),
+            prim(PrimOp.Add, [var("acc"), var("n")]),
+        ]),
+    ),
+};
+
+@test
+fun a_call_in_tail_position_recurses_past_the_frame_limit() {
+    let body = print(Expr.Call("sum", [Expr.Int(100_000), Expr.Int(0)]));
+    assert_eq(printed([main_of(body), recursive()]), ["5000050000"]);
+}
+
+@test
+fun lowering_puts_arguments_in_a_row_and_tail_calls_where_they_belong() {
+    let text = disassembler.disassemble(lowered([main_of(Expr.Nil), recursive()])).unwrap();
+    assert_eq(text, """
+        .function main 0 0
+            RETNIL
+
+        .function sum 2 4
+            LOADK    r3, 0
+            EQ       r2, r0, r3
+            JMPF     r2, L4
+            RET      r1
+        L4:
+            LOADK    r3, 1
+            SUB      r2, r0, r3
+            ADD      r3, r1, r0
+            TCALL    r2, sum
+        """);
+}
+
+@test
+fun a_module_lowering_cant_take_is_refused() {
+    let one = fun(name: string, params: string[], body: Expr): Fn = Fn {
+        name: name,
+        params: params,
+        body: body,
+    };
+    assert_eq(error_of([one("start", [], Expr.Nil)]), LowerError.NoMain);
+    assert_eq(error_of([one("main", ["x"], Expr.Nil)]), LowerError.MainTakesParams);
+    assert_eq(error_of([main_of(Expr.Nil), main_of(Expr.Nil)]), LowerError.TwoFunctions("main"));
+    assert_eq(
+        error_of([main_of(Expr.Nil), one("f", ["a", "a"], Expr.Nil)]),
+        LowerError.TwoParams("f", "a"),
+    );
+    assert_eq(error_of([main_of(var("y"))]), LowerError.UnknownVariable("main", "y"));
+    assert_eq(error_of([main_of(Expr.Call("g", []))]), LowerError.UnknownFunction("main", "g"));
+    assert_eq(
+        error_of([main_of(Expr.Call("say", [])), say()]),
+        LowerError.Arity("main", "say", 1, 0),
+    );
+    assert_eq(
+        error_of([main_of(prim(PrimOp.Add, [Expr.Int(1)]))]),
+        LowerError.PrimArity("main", PrimOp.Add, 1),
+    );
+}
+
+@test
+fun more_than_256_live_values_are_refused() {
+    // Each Let keeps its value live through its body.
+    let mut body = Expr.Nil;
+    for k in 0..300 {
+        body = Expr.Let("v{k}", Expr.Int(k), body);
+    }
+    assert_eq(error_of([main_of(body)]), LowerError.TooManyRegisters("main"));
+}
+
+@test
+fun lower_errors_read_as_sentences() {
+    assert_eq("{LowerError.NoMain}", "the module has no function named main");
+    assert_eq(
+        "{LowerError.UnknownVariable("f", "y")}",
+        "f uses y, which isn't a parameter or a let in scope",
+    );
+    assert_eq("{LowerError.Arity("f", "g", 2, 1)}", "f calls g with 1 arguments, but g takes 2");
+    assert_eq("{LowerError.OutsideLoop("f", "break")}", "f has a break outside any while");
+    assert_eq("{LowerError.TooManyRegisters("f")}", "f needs more than 256 values live at once");
+}

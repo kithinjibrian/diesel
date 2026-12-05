@@ -1614,3 +1614,30 @@ has started. Saved runs and call logs keep their formats.
 never called; such a run is still one the VM can run safely.
 
 **Rules out, for now:** automatic tail calls, and tail forms of `HANDLE` and `RESUME`.
+
+### 60. Front ends build a nested, structured, untyped expression tree, which diesel lowers in one pass
+
+**Decision:** an IR in `src/ir/`: `Module { functions }`, `Fn { name, params, body }`, and
+`Expr`: values, `Var`, `Let`, `Prim`, `Call`, `If`, and for statement languages `Set`, `Seq`,
+`While`, `Break`, `Continue` and `Return`. Every node is an expression with a value; statements
+have the value `nil`. Arguments are evaluated left to right. `lower.lower` gives a `Program`,
+giving out registers like a stack and putting a call's arguments in a row; a call in tail
+position (found from the tree's shape) lowers to `TCALL`. Errors are `LowerError` values.
+
+**Why:**
+- **Both styles from the first slice,** by the user's choice: a C-like language must be able to
+  target diesel as well as a functional one, and assignment and loops decide the shape of
+  lowering (jump targets, where a return lands).
+- **A nested tree** keeps front ends trivial and lowering one pass; A-normal form would push
+  flattening into every front end, CPS would rebuild the continuations and tail calls diesel
+  already has, and an SSA control-flow graph serves optimisation diesel doesn't do yet.
+- **Structured control only,** as WebAssembly: every jump target is known from the tree.
+- **Untyped:** diesel's values carry their kinds; a typed language checks before it builds IR.
+- **Registers as a stack:** a scope's registers come back when it ends, and arguments land in a
+  row, as `CALL` reads them.
+
+**The trade:** the tree is close to a language's own syntax tree for now; its worth grows as
+closures, handlers and the rest are lowered here, once, for every language. An A-normal pass
+can go inside lowering later without changing what front ends build.
+
+**Rules out, for now:** `goto`, an IR text form, and optimisation beyond tail calls.

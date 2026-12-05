@@ -2,6 +2,17 @@
 
 What each finished piece of work changed, newest first.
 
+## An IR that front ends build and diesel lowers to bytecode
+
+- A front end builds a tree (`Module`, `Fn`, `Expr`) and `lower.lower` turns it into a program
+  `load` accepts (`docs/IR_GUIDE.md`).
+- It serves expression languages and statement languages alike: `Let`, `If`, `Call` and the
+  primitives, and `Set`, `Seq`, `While`, `Break`, `Continue` and `Return`.
+- Arguments are evaluated left to right; a call in tail position becomes a tail call, so
+  recursion there never meets the frame limit.
+- A tree lowering can't take is a `LowerError`, naming the function it is in.
+- Not yet: closures, records and arrays, `match`, effects, host calls, a text form.
+
 ## The modules live in a folder per stage
 
 - `src/` is grouped into `program/`, `vm/`, `host/`, `saved/` and `asm/`; the `asm_` prefix is

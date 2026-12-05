@@ -1,0 +1,113 @@
+/**
+ * The IR: the tree a front end builds and `lower` turns into a program.
+ *
+ * It has named variables and no registers, labels or encoding, and it
+ * serves an expression language and a statement language alike: every
+ * node is an expression with a value, and statements are expressions
+ * whose value is `nil`. It is untyped, as diesel's values are; a typed
+ * language checks before it builds its IR.
+ */
+
+/** A whole program: its functions, one of them named `main`, which runs first and takes nothing. */
+public struct Module {
+    public functions: Fn[],
+}
+
+/** A function: its name, its parameters' names, and the expression its call gives the value of. */
+public struct Fn {
+    public name: string,
+    public params: string[],
+    public body: Expr,
+}
+
+/** What a primitive does to its arguments. */
+public enum PrimOp {
+    /** The sum of two ints. */
+    Add,
+    /** The first int less the second. */
+    Sub,
+    /** The product of two ints. */
+    Mul,
+    /** The first int divided by the second, rounded toward zero. */
+    Div,
+    /** The remainder of the first int divided by the second, with the first's sign. */
+    Mod,
+    /** The int negated. */
+    Neg,
+    /** Whether two values are equal; values of different kinds never are. */
+    Eq,
+    /** Whether two values are not equal. */
+    Ne,
+    /** Whether the first int is less than the second. */
+    Lt,
+    /** Whether the first int is at most the second. */
+    Le,
+    /** Whether the first int is more than the second. */
+    Gt,
+    /** Whether the first int is at least the second. */
+    Ge,
+    /** `true` when the value counts as false (`false`, `nil`, an error), else `false`. */
+    Not,
+    /** Two strings joined. */
+    Concat,
+    /** Writes the value's text as a line of output; its value is `nil`. */
+    Print,
+} with Eq
+
+impl PrimOp {
+    /** Returns how many arguments the primitive takes. */
+    public fun arity(self): i64 = match self {
+        .Neg | .Not | .Print => 1,
+        _ => 2,
+    };
+}
+
+impl Display for PrimOp {
+    fun show(self): string = match self {
+        .Add => "add",
+        .Sub => "sub",
+        .Mul => "mul",
+        .Div => "div",
+        .Mod => "mod",
+        .Neg => "neg",
+        .Eq => "eq",
+        .Ne => "ne",
+        .Lt => "lt",
+        .Le => "le",
+        .Gt => "gt",
+        .Ge => "ge",
+        .Not => "not",
+        .Concat => "concat",
+        .Print => "print",
+    };
+}
+
+/** An expression. Its arguments are evaluated left to right, each before what takes them. */
+public enum Expr {
+    Int(i64),
+    Bool(bool),
+    Str(string),
+    Nil,
+    /** The value of a parameter or of a `Let`'s name in scope. */
+    Var(string),
+    /** Binds the name to the first expression's value in the second, whose value it has; an inner `Let` may hide an outer name. */
+    Let(string, Expr, Expr),
+    /** A primitive applied to its arguments. */
+    Prim(PrimOp, Expr[]),
+    /** Calls a function of the module by name. In tail position, the call replaces the caller's frame. */
+    Call(string, Expr[]),
+    /** The second expression's value when the first counts as true, else the third's. */
+    If(Expr, Expr, Expr),
+    /** Assigns a parameter or a `Let`'s name in scope; its value is `nil`. */
+    Set(string, Expr),
+    /** Runs each expression in order; its value is the last one's, `nil` when there are none. */
+    Seq(Expr[]),
+    /** Runs the body while the condition counts as true; its value is `nil`. */
+    While(Expr, Expr),
+    /** Leaves the nearest `While`. */
+    Break,
+    /** Starts the nearest `While` again, from its condition. */
+    Continue,
+    /** Leaves the function with the value. */
+    Return(Expr),
+}

@@ -51,3 +51,5 @@ public import saved.snapshot { RestoreError };
 public import vm.stops { BindError, Call, CallError, Fault, Logged, RunError, Stop };
 public import vm.value { Field, Value };
 public import vm.vm { Vm };
+public import ir.ir { Expr, Fn, Module, PrimOp };
+public import ir.lower { LowerError };

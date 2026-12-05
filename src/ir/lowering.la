@@ -1,0 +1,132 @@
+/**
+ * What lowering keeps while it walks a function, and its small tools:
+ * registers given out like a stack, instructions added and jumps pointed,
+ * names looked up in scope, and constants added once each.
+ */
+
+import ir.lower { LowerError };
+import ir.ir { Fn };
+import program.instr { Instr };
+import vm.value { Value };
+
+/** The most registers a function's window may hold: an instruction names registers 0 to 255. */
+const MAX_REGISTERS: i64 = 256;
+/** The most functions or constants an instruction can name. */
+const MAX_NUMBERED: i64 = 65_536;
+/** The farthest a `JMPF` reaches either way. */
+const MAX_JMPF: i64 = 32_767;
+
+/** A name in scope and the register holding it. */
+struct Bound {
+    name: string,
+    reg: u8,
+}
+
+/** A `While` being lowered: where its test starts, and its `Break` jumps, to point at its end. */
+struct Loop {
+    start: i64,
+    breaks: i64[],
+}
+
+/** Everything lowering keeps: the module's, and the function being lowered. */
+struct Lowering {
+    functions: Fn[],
+    numbers: Map<string, u16>,
+    constants: Value[],
+    ints: Map<i64, u16>,
+    strings: Map<string, u16>,
+    /** The function being lowered: its name, its code so far, its names in scope, its loops. */
+    name: string,
+    code: Instr[],
+    scope: Bound[],
+    loops: Loop[],
+    /** The next free register, and the most ever in use at once. */
+    top: i64,
+    most: i64,
+}
+
+/** Returns the register of the innermost `name` in scope. */
+fun lookup(st: Lowering, name: string): Result<u8, LowerError> {
+    let mut k = st.scope.len - 1;
+    while k >= 0 {
+        if st.scope[k].name == name {
+            return Ok(st.scope[k].reg);
+        }
+        k -= 1;
+    }
+    Err(LowerError.UnknownVariable(st.name, name))
+}
+
+/** Takes the next free register. */
+fun alloc(mut st: Lowering): Result<u8, LowerError> {
+    if st.top >= MAX_REGISTERS {
+        return Err(LowerError.TooManyRegisters(st.name));
+    }
+    let r = st.top.truncate<u8>();
+    st.top += 1;
+    if st.top > st.most {
+        st.most = st.top;
+    }
+    Ok(r)
+}
+
+/** Adds an instruction, giving its position. */
+fun emit(mut st: Lowering, i: Instr): i64 {
+    st.code.push(i);
+    st.code.len - 1
+}
+
+/** Points the jump at `at` to the next instruction to be added. */
+fun land(mut st: Lowering, at: i64): Result<(), LowerError> {
+    let d = st.code.len - (at + 1);
+    match st.code[at] {
+        .JmpF(r, _) => {
+            if d > MAX_JMPF {
+                return Err(LowerError.TooBig("a jump too far"));
+            }
+            st.code[at] = Instr.JmpF(r, d.truncate<i16>());
+        }
+        _ => {
+            st.code[at] = Instr.Jmp(d.truncate<i32>());
+        }
+    }
+    Ok(())
+}
+
+/** Adds a jump back to `start`. */
+fun back(mut st: Lowering, start: i64) {
+    let d = start - (st.code.len + 1);
+    emit(mut st, Instr.Jmp(d.truncate<i32>()));
+}
+
+/** Returns int `n`'s place in the constants, adding it the first time. */
+fun int_constant(mut st: Lowering, n: i64): Result<u16, LowerError> {
+    match st.ints.get(n) {
+        .Some(k) => Ok(k),
+        .None => {
+            let k = new_constant(mut st, Value.Int(n))?;
+            st.ints[n] = k;
+            Ok(k)
+        }
+    }
+}
+
+/** Returns string `s`'s place in the constants, adding it the first time. */
+fun string_constant(mut st: Lowering, s: string): Result<u16, LowerError> {
+    match st.strings.get(s) {
+        .Some(k) => Ok(k),
+        .None => {
+            let k = new_constant(mut st, Value.Str(s))?;
+            st.strings[s] = k;
+            Ok(k)
+        }
+    }
+}
+
+fun new_constant(mut st: Lowering, v: Value): Result<u16, LowerError> {
+    if st.constants.len >= MAX_NUMBERED {
+        return Err(LowerError.TooBig("more than {MAX_NUMBERED} constants"));
+    }
+    st.constants.push(v);
+    Ok((st.constants.len - 1).truncate<u16>())
+}

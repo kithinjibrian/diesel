@@ -1,0 +1,414 @@
+/**
+ * Lowers the IR to a program: registers given out like a stack, every
+ * argument in a row for the call that reads it, jumps for `If` and
+ * `While`, and `TCALL` for a call in tail position.
+ *
+ * Takes any tree: one it can't lower is a `LowerError`, never a panic.
+ */
+
+import ir.ir { Module, Fn, Expr, PrimOp };
+import program.instr { Instr };
+import program.program { Program, Function };
+import vm.value { Value };
+import ir.lowering {
+    Lowering,
+    Bound,
+    Loop,
+    lookup,
+    alloc,
+    emit,
+    land,
+    back,
+    int_constant,
+    string_constant,
+    MAX_REGISTERS,
+    MAX_NUMBERED,
+};
+
+/** Why a module can't be lowered. Each names the function it is in, where it is in one. */
+public enum LowerError {
+    /** No function is named `main`. */
+    NoMain,
+    /** `main` takes parameters, but the function that runs first takes none. */
+    MainTakesParams,
+    /** Two functions share a name; holds it. */
+    TwoFunctions(string),
+    /** A function has two parameters of one name; holds the function's name and it. */
+    TwoParams(string, string),
+    /** A `Var` or `Set` names nothing in scope; holds the function's name and the name. */
+    UnknownVariable(string, string),
+    /** A `Call` names no function of the module; holds the caller's name and the name. */
+    UnknownFunction(string, string),
+    /** A call gives another number of arguments; holds the caller, the callee, how many it takes and how many it was given. */
+    Arity(string, string, i64, i64),
+    /** A primitive is given another number of arguments; holds the function, the primitive and how many. */
+    PrimArity(string, PrimOp, i64),
+    /** A `Break` or `Continue` outside any `While`; holds the function and which. */
+    OutsideLoop(string, string),
+    /** More than 256 values would be live at once; holds the function. */
+    TooManyRegisters(string),
+    /** More than the bytecode can name: functions, constants, or a jump's distance; holds which. */
+    TooBig(string),
+} with Eq
+
+impl Display for LowerError {
+    fun show(self): string = match self {
+        .NoMain => "the module has no function named main",
+        .MainTakesParams => "main takes parameters, but the function that runs first takes none",
+        .TwoFunctions(name) => "two functions are named {name}",
+        .TwoParams(f, name) => "{f} has two parameters named {name}",
+        .UnknownVariable(f, name) => "{f} uses {name}, which isn't a parameter or a let in scope",
+        .UnknownFunction(f, name) => "{f} calls {name}, which the module doesn't have",
+        .Arity(f, g, takes, given) => "{f} calls {g} with {given} arguments, but {g} takes {takes}",
+        .PrimArity(f, op, given) => "{f} gives {op} {given} arguments, but it takes {op.arity()}",
+        .OutsideLoop(f, what) => "{f} has a {what} outside any while",
+        .TooManyRegisters(f) => "{f} needs more than {MAX_REGISTERS} values live at once",
+        .TooBig(what) => "the module is too big for the bytecode: {what}",
+    };
+}
+
+/**
+ * Lowers module `m` to a program `load` accepts: its functions in order,
+ * named as `m` names them, `main` running first.
+ *
+ * Errors: a `LowerError` for the first thing that can't be lowered,
+ * checking the functions' names first, then each function in order.
+ */
+public fun lower(m: Module): Result<Program, LowerError> {
+    if m.functions.len > MAX_NUMBERED {
+        return Err(LowerError.TooBig("more than {MAX_NUMBERED} functions"));
+    }
+    let mut numbers: Map<string, u16> = Map {};
+    for n in 0..m.functions.len {
+        let f = m.functions[n];
+        if numbers.has(f.name) {
+            return Err(LowerError.TwoFunctions(f.name));
+        }
+        numbers[f.name] = n.truncate<u16>();
+    }
+    let entry = numbers.get("main").ok_or(LowerError.NoMain)?;
+    if m.functions[entry].params.len > 0 {
+        return Err(LowerError.MainTakesParams);
+    }
+    let mut st = Lowering {
+        functions: m.functions,
+        numbers: numbers,
+        constants: [],
+        ints: Map {},
+        strings: Map {},
+        name: "",
+        code: [],
+        scope: [],
+        loops: [],
+        top: 0,
+        most: 0,
+    };
+    let mut out: Function[] = [];
+    for f of m.functions {
+        out.push(function(mut st, f)?);
+    }
+    Ok(Program {
+        constants: st.constants,
+        functions: out,
+        ops: [],
+        handlers: [],
+        entry: entry,
+        names: m.functions.map(fun(f) = f.name),
+    })
+}
+
+/** Lowers one function: its parameters in its first registers, its body in tail position. */
+fun function(mut st: Lowering, f: Fn): Result<Function, LowerError> {
+    st.name = f.name;
+    st.code = [];
+    st.scope = [];
+    st.loops = [];
+    st.top = 0;
+    st.most = 0;
+    for p of f.params {
+        if st.scope.iter().any(fun(b) = b.name == p) {
+            return Err(LowerError.TwoParams(f.name, p));
+        }
+        let r = alloc(mut st)?;
+        st.scope.push(Bound { name: p, reg: r });
+    }
+    tail(mut st, f.body)?;
+    let mut words: u32[] = [];
+    for i of st.code {
+        match instr.encode(i) {
+            .Ok(w) => words.push(w),
+            .Err(_) => {
+                return Err(LowerError.TooBig("a jump too far"));
+            }
+        }
+    }
+    Ok(Function {
+        params: f.params.len.truncate<u16>(),
+        registers: st.most.truncate<u16>(),
+        code: words,
+    })
+}
+
+/** Lowers `e` in tail position: it ends the function, returning `e`'s value or tail-calling. */
+fun tail(mut st: Lowering, e: Expr): Result<(), LowerError> {
+    match e {
+        .Call(name, args) => {
+            let saved = st.top;
+            let (f, base) = arguments(mut st, name, args)?;
+            emit(mut st, Instr.TailCall(base, f));
+            st.top = saved;
+        }
+        .If(c, yes, no) => {
+            let saved = st.top;
+            let r = operand(mut st, c, [])?;
+            let skip = emit(mut st, Instr.JmpF(r, 0));
+            st.top = saved;
+            tail(mut st, yes)?;
+            land(mut st, skip)?;
+            tail(mut st, no)?;
+        }
+        .Let(name, value, body) => {
+            let saved = st.top;
+            bind(mut st, name, value)?;
+            tail(mut st, body)?;
+            let _ = st.scope.pop();
+            st.top = saved;
+        }
+        .Seq(es) if es.len > 0 => {
+            for k in 0..es.len - 1 {
+                discard(mut st, es[k])?;
+            }
+            tail(mut st, es[es.len - 1])?;
+        }
+        .Return(value) => tail(mut st, value)?,
+        .Nil | .Seq(_) => {
+            emit(mut st, Instr.RetNil);
+        }
+        .Var(name) => {
+            let r = lookup(st, name)?;
+            emit(mut st, Instr.Ret(r));
+        }
+        other => {
+            let saved = st.top;
+            let r = alloc(mut st)?;
+            into(mut st, other, r)?;
+            emit(mut st, Instr.Ret(r));
+            st.top = saved;
+        }
+    }
+    Ok(())
+}
+
+/**
+ * Lowers `e` so its value lands in register `t`, which it writes only
+ * once everything `e` reads has been read: `t` may be a variable `e` uses.
+ */
+fun into(mut st: Lowering, e: Expr, t: u8): Result<(), LowerError> {
+    match e {
+        .Int(n) => {
+            let k = int_constant(mut st, n)?;
+            emit(mut st, Instr.LoadK(t, k));
+        }
+        .Str(s) => {
+            let k = string_constant(mut st, s)?;
+            emit(mut st, Instr.LoadK(t, k));
+        }
+        .Bool(b) => {
+            emit(mut st, Instr.LoadBool(t, b));
+        }
+        .Nil => {
+            emit(mut st, Instr.LoadNil(t));
+        }
+        .Var(name) => {
+            let r = lookup(st, name)?;
+            if r != t {
+                emit(mut st, Instr.Move(t, r));
+            }
+        }
+        .Let(name, value, body) => {
+            let saved = st.top;
+            bind(mut st, name, value)?;
+            into(mut st, body, t)?;
+            let _ = st.scope.pop();
+            st.top = saved;
+        }
+        .Prim(op, args) => primitive(mut st, op, args, t)?,
+        .Call(name, args) => {
+            let saved = st.top;
+            let (f, base) = arguments(mut st, name, args)?;
+            emit(mut st, Instr.Call(base, f));
+            if base != t {
+                emit(mut st, Instr.Move(t, base));
+            }
+            st.top = saved;
+        }
+        .If(c, yes, no) => {
+            let saved = st.top;
+            let r = operand(mut st, c, [])?;
+            let skip = emit(mut st, Instr.JmpF(r, 0));
+            st.top = saved;
+            into(mut st, yes, t)?;
+            let over = emit(mut st, Instr.Jmp(0));
+            land(mut st, skip)?;
+            into(mut st, no, t)?;
+            land(mut st, over)?;
+        }
+        .Set(name, value) => {
+            let r = lookup(st, name)?;
+            into(mut st, value, r)?;
+            emit(mut st, Instr.LoadNil(t));
+        }
+        .Seq(es) => {
+            if es.len == 0 {
+                emit(mut st, Instr.LoadNil(t));
+            } else {
+                for k in 0..es.len - 1 {
+                    discard(mut st, es[k])?;
+                }
+                into(mut st, es[es.len - 1], t)?;
+            }
+        }
+        .While(c, body) => {
+            let start = st.code.len;
+            let saved = st.top;
+            let r = operand(mut st, c, [])?;
+            let out = emit(mut st, Instr.JmpF(r, 0));
+            st.top = saved;
+            st.loops.push(Loop { start: start, breaks: [] });
+            discard(mut st, body)?;
+            back(mut st, start);
+            land(mut st, out)?;
+            let done = st.loops.pop().unwrap();
+            for at of done.breaks {
+                land(mut st, at)?;
+            }
+            emit(mut st, Instr.LoadNil(t));
+        }
+        .Break => {
+            if st.loops.len == 0 {
+                return Err(LowerError.OutsideLoop(st.name, "break"));
+            }
+            let at = emit(mut st, Instr.Jmp(0));
+            let last = st.loops.len - 1;
+            st.loops[last].breaks.push(at);
+        }
+        .Continue => {
+            if st.loops.len == 0 {
+                return Err(LowerError.OutsideLoop(st.name, "continue"));
+            }
+            let start = st.loops[st.loops.len - 1].start;
+            back(mut st, start);
+        }
+        // A return ends the function wherever it is, so its value is in tail position.
+        .Return(value) => tail(mut st, value)?,
+    }
+    Ok(())
+}
+
+/** Lowers `e` for what it does, into a register given back at once. */
+fun discard(mut st: Lowering, e: Expr): Result<(), LowerError> {
+    let saved = st.top;
+    let r = alloc(mut st)?;
+    into(mut st, e, r)?;
+    st.top = saved;
+    Ok(())
+}
+
+/** Puts `name` in scope in a register of its own, holding `value`. */
+fun bind(mut st: Lowering, name: string, value: Expr): Result<(), LowerError> {
+    let r = alloc(mut st)?;
+    into(mut st, value, r)?;
+    st.scope.push(Bound { name: name, reg: r });
+    Ok(())
+}
+
+/** Lowers primitive `op` of `args` into `t`. */
+fun primitive(mut st: Lowering, op: PrimOp, args: Expr[], t: u8): Result<(), LowerError> {
+    if args.len != op.arity() {
+        return Err(LowerError.PrimArity(st.name, op, args.len));
+    }
+    let saved = st.top;
+    let mut r: u8[] = [];
+    for k in 0..args.len {
+        let mut later: Expr[] = [];
+        for j in k + 1..args.len {
+            later.push(args[j]);
+        }
+        r.push(operand(mut st, args[k], later)?);
+    }
+    match op {
+        .Add => emit(mut st, Instr.Add(t, r[0], r[1])),
+        .Sub => emit(mut st, Instr.Sub(t, r[0], r[1])),
+        .Mul => emit(mut st, Instr.Mul(t, r[0], r[1])),
+        .Div => emit(mut st, Instr.Div(t, r[0], r[1])),
+        .Mod => emit(mut st, Instr.Mod(t, r[0], r[1])),
+        .Neg => emit(mut st, Instr.Neg(t, r[0])),
+        .Eq => emit(mut st, Instr.Eq(t, r[0], r[1])),
+        .Ne => {
+            emit(mut st, Instr.Eq(t, r[0], r[1]));
+            emit(mut st, Instr.Not(t, t))
+        }
+        .Lt => emit(mut st, Instr.Lt(t, r[0], r[1])),
+        .Le => emit(mut st, Instr.Le(t, r[0], r[1])),
+        // Both sides were evaluated in order; only the registers swap.
+        .Gt => emit(mut st, Instr.Lt(t, r[1], r[0])),
+        .Ge => emit(mut st, Instr.Le(t, r[1], r[0])),
+        .Not => emit(mut st, Instr.Not(t, r[0])),
+        .Concat => emit(mut st, Instr.Concat(t, r[0], r[1])),
+        .Print => {
+            emit(mut st, Instr.Print(r[0]));
+            emit(mut st, Instr.LoadNil(t))
+        }
+    };
+    st.top = saved;
+    Ok(())
+}
+
+/**
+ * Returns a register holding `e`'s value: a variable's own register when
+ * nothing in `later`, evaluated after it, can change it; else a new one.
+ */
+fun operand(mut st: Lowering, e: Expr, later: Expr[]): Result<u8, LowerError> {
+    match e {
+        .Var(name) if !later.iter().any(fun(x) = sets(x)) => lookup(st, name),
+        _ => {
+            let r = alloc(mut st)?;
+            into(mut st, e, r)?;
+            Ok(r)
+        }
+    }
+}
+
+/**
+ * Checks a call of `name` with `args`, and lowers the arguments into the
+ * next free registers in a row; gives the callee's number and the first
+ * register, where the result will land.
+ */
+fun arguments(mut st: Lowering, name: string, args: Expr[]): Result<(u16, u8), LowerError> {
+    let f = st.numbers.get(name).ok_or(LowerError.UnknownFunction(st.name, name))?;
+    let takes = st.functions[f].params.len;
+    if args.len != takes {
+        return Err(LowerError.Arity(st.name, name, takes, args.len));
+    }
+    // A call with no arguments still needs a register for its result.
+    let base = alloc(mut st)?;
+    if args.len > 0 {
+        into(mut st, args[0], base)?;
+    }
+    for k in 1..args.len {
+        let r = alloc(mut st)?;
+        into(mut st, args[k], r)?;
+    }
+    Ok((f, base))
+}
+
+/** Returns whether `e` assigns any variable. */
+fun sets(e: Expr): bool = match e {
+    .Set(_, _) => true,
+    .Let(_, v, b) => sets(v) || sets(b),
+    .Prim(_, args) | .Call(_, args) | .Seq(args) => args.iter().any(fun(x) = sets(x)),
+    .If(c, a, b) => sets(c) || sets(a) || sets(b),
+    .While(c, b) => sets(c) || sets(b),
+    .Return(v) => sets(v),
+    _ => false,
+};
