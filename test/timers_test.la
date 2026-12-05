@@ -10,22 +10,22 @@ const DAY: i64 = 86_400;
 const NOW: i64 = 1_700_000_000;
 
 /** The objective's program: waits for a decision, then sleeps an hour. */
-fun waits(): string = [
-    ".host decision 1",
-    ".host sleep 1",
-    ".function main 0 2",
-    "    LOADK   r0, 8812",
-    "    PERFORM r0, decision",
-    "    ISERR   r1, r0",
-    "    JMPF    r1, decided",
-    "    PRINT   r0",
-    "    RETNIL",
-    "decided:",
-    "    LOADK   r0, 3600",
-    "    PERFORM r0, sleep",
-    "    PRINT   r0",
-    "    RETNIL",
-].join("\n");
+fun waits(): string = """
+    .host decision 1
+    .host sleep 1
+    .function main 0 2
+        LOADK   r0, 8812
+        PERFORM r0, decision
+        ISERR   r1, r0
+        JMPF    r1, decided
+        PRINT   r0
+        RETNIL
+    decided:
+        LOADK   r0, 3600
+        PERFORM r0, sleep
+        PRINT   r0
+        RETNIL
+    """;
 
 fun bound(): Bindings = Bindings.new().yielding("decision").yielding("sleep");
 

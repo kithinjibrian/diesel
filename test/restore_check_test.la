@@ -12,37 +12,37 @@ import diesel.saved.snapshot;
  * The `tell` lines are never run: a changed `ip` can point at them.
  */
 fun deep(): Loaded = runner.prepared(
-    [
-        ".effect ask 0",
-        ".effect tell 0",
-        ".host wait 0",
-        ".handler later body",
-        ".on ask hold",
-        ".on tell hold",
-        ".handler near inner",
-        ".on tell hold",
-        ".handler plain body",
-        ".function main 0 1",
-        "    HANDLE  r0, later",
-        "    PRINT   r0",
-        "    RETNIL",
-        ".function body 0 1",
-        "    CALL    r0, mid",
-        "    RET     r0",
-        ".function mid 0 1",
-        "    HANDLE  r0, near",
-        "    RET     r0",
-        ".function inner 0 1",
-        "    PERFORM r0, ask",
-        "    RET     r0",
-        "    PERFORM r0, tell",
-        "    RET     r0",
-        ".function hold 1 3",
-        "    PERFORM r2, wait",
-        "    MOVE    r1, r0",
-        "    RESUME  r1",
-        "    RET     r1",
-    ].join("\n"),
+    """
+        .effect ask 0
+        .effect tell 0
+        .host wait 0
+        .handler later body
+        .on ask hold
+        .on tell hold
+        .handler near inner
+        .on tell hold
+        .handler plain body
+        .function main 0 1
+            HANDLE  r0, later
+            PRINT   r0
+            RETNIL
+        .function body 0 1
+            CALL    r0, mid
+            RET     r0
+        .function mid 0 1
+            HANDLE  r0, near
+            RET     r0
+        .function inner 0 1
+            PERFORM r0, ask
+            RET     r0
+            PERFORM r0, tell
+            RET     r0
+        .function hold 1 3
+            PERFORM r2, wait
+            MOVE    r1, r0
+            RESUME  r1
+            RET     r1
+        """,
 ).unwrap();
 
 fun wait_yields(): Bindings = Bindings.new().yielding("wait");

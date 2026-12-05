@@ -183,14 +183,14 @@ fun an_unknown_escape_is_refused() {
 
 @test
 fun strings_print_back_with_their_escapes() {
-    let text = [
-        ".function main 0 2",
-        "    LOADK    r0, \"say \\\"hi\\\"\\n\\ttwice \\\\\"",
-        "    LEN      r1, r0",
-        "    STR      r1, r1",
-        "    CONCAT   r0, r0, r1",
-        "    RET      r0",
-    ].join("\n") + "\n";
+    let text = r"""
+        .function main 0 2
+            LOADK    r0, "say \"hi\"\n\ttwice \\"
+            LEN      r1, r0
+            STR      r1, r1
+            CONCAT   r0, r0, r1
+            RET      r0
+        """;
     let p = assembler.assemble(text).unwrap();
     let printed = disassembler.disassemble(p).unwrap();
     assert_eq(printed, text);

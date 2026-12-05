@@ -25,21 +25,21 @@ import diesel.saved.snapshot;
 const NOW: i64 = 1_700_000_000;
 
 /** A main that does nothing, and functions for the host to call. */
-fun tools(): string = [
-    ".function main 0 1",
-    "    RETNIL",
-    ".function double 1 2",
-    "    ADD     r1, r0, r0",
-    "    RET     r1",
-    ".function seven 0 1",
-    "    LOADK   r0, 7",
-    "    RET     r0",
-    ".function greet 1 3",
-    "    LOADK   r1, \"hi \"",
-    "    CONCAT  r2, r1, r0",
-    "    PRINT   r2",
-    "    RETNIL",
-].join("\n");
+fun tools(): string = """
+    .function main 0 1
+        RETNIL
+    .function double 1 2
+        ADD     r1, r0, r0
+        RET     r1
+    .function seven 0 1
+        LOADK   r0, 7
+        RET     r0
+    .function greet 1 3
+        LOADK   r1, "hi "
+        CONCAT  r2, r1, r0
+        PRINT   r2
+        RETNIL
+    """;
 
 /** The objective: on_order asks the host to approve the quantity, then says so. */
 fun orders_lines(): string[] = [
@@ -276,7 +276,11 @@ fun a_calls_run_moves_to_a_changed_script() {
 @test
 fun a_changed_script_without_the_function_diverges() {
     let w = waiting(call(orders(), "on_order", [order()]));
-    let without = [".host approve 1", ".function main 0 1", "    RETNIL"].join("\n");
+    let without = """
+        .host approve 1
+        .function main 0 1
+            RETNIL
+        """;
     match answer(without, w, 0, Value.Bool(true)) {
         .Refused(.Diverged(_)) => {}
         other => panic("expected a divergence, got {other.debug()}"),

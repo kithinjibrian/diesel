@@ -114,19 +114,19 @@ fun calling_something_that_is_no_function_or_with_too_few_arguments_is_refused()
 }
 
 /** Gives an inline host function a function value and applies what it answers. */
-fun passes_through(): string = [
-    ".host echo 1",
-    ".function main 0 2",
-    "    FUNC    r0, double",
-    "    PERFORM r0, echo",
-    "    LOADK   r1, 21",
-    "    APPLY   r0, 1",
-    "    PRINT   r0",
-    "    RETNIL",
-    ".function double 1 2",
-    "    ADD     r1, r0, r0",
-    "    RET     r1",
-].join("\n");
+fun passes_through(): string = """
+    .host echo 1
+    .function main 0 2
+        FUNC    r0, double
+        PERFORM r0, echo
+        LOADK   r1, 21
+        APPLY   r0, 1
+        PRINT   r0
+        RETNIL
+    .function double 1 2
+        ADD     r1, r0, r0
+        RET     r1
+    """;
 
 @test
 fun a_function_value_is_an_inline_functions_argument_and_answer() {
@@ -137,21 +137,21 @@ fun a_function_value_is_an_inline_functions_argument_and_answer() {
 }
 
 /** Waits on `ask`, then applies what the host answered to 21. */
-fun asks(): string = [
-    ".host ask 0",
-    ".function main 0 2",
-    "    PERFORM r0, ask",
-    "    LOADK   r1, 21",
-    "    APPLY   r0, 1",
-    "    PRINT   r0",
-    "    RETNIL",
-    ".function double 1 2",
-    "    ADD     r1, r0, r0",
-    "    RET     r1",
-    ".function add 2 3",
-    "    ADD     r2, r0, r1",
-    "    RET     r2",
-].join("\n");
+fun asks(): string = """
+    .host ask 0
+    .function main 0 2
+        PERFORM r0, ask
+        LOADK   r1, 21
+        APPLY   r0, 1
+        PRINT   r0
+        RETNIL
+    .function double 1 2
+        ADD     r1, r0, r0
+        RET     r1
+    .function add 2 3
+        ADD     r2, r0, r1
+        RET     r2
+    """;
 
 fun answered(answer: Value): Result<Stop, RunError> {
     let mut m = Vm.new(loaded(asks()), Bindings.new().yielding("ask")).unwrap();
@@ -198,14 +198,14 @@ fun a_host_answer_holding_a_function_value_is_checked_against_the_program() {
 @test
 fun a_function_value_with_more_bound_than_this_program_takes_is_refused() {
     // In `made`'s program triple takes 3; a program whose triple takes 1 can't take it with 2 bound.
-    let one = [
-        ".host ask 0",
-        ".function main 0 2",
-        "    PERFORM r0, ask",
-        "    RETNIL",
-        ".function triple 1 2",
-        "    RET     r0",
-    ].join("\n");
+    let one = """
+        .host ask 0
+        .function main 0 2
+            PERFORM r0, ask
+            RETNIL
+        .function triple 1 2
+            RET     r0
+        """;
     let mut m = Vm.new(loaded(one), Bindings.new().yielding("ask")).unwrap();
     let _ = m.run();
     match m.resume(made("triple", 2)) {

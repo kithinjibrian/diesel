@@ -223,12 +223,12 @@ fun approve_calls_the_host_and_the_runner_answers_none() {
 
 @test
 fun refund_assembles_and_loads() {
-    let text = [
-        ".host approve 1",
-        ".host refund 2",
-        ".function main 0 3",
-        "    RETNIL",
-    ].join("\n");
+    let text = """
+        .host approve 1
+        .host refund 2
+        .function main 0 3
+            RETNIL
+        """;
     assert(load.load(assembler.assemble(text).unwrap()).is_ok());
 }
 

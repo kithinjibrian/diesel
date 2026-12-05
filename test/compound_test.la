@@ -215,18 +215,18 @@ fun arrays_stop_growing_at_their_limits() {
 
 @test
 fun arrays_and_records_print_back_and_assemble_again() {
-    let text = [
-        ".function main 0 4",
-        "    NEWARR  r0",
-        "    APPEND  r0, r1",
-        "    GETI    r2, r0, r1",
-        "    SETI    r0, r1, r2",
-        "    NEWREC  r3",
-        "    SETF    r3, r1, r2",
-        "    GETF    r2, r3, r1",
-        "    HASF    r2, r3, r1",
-        "    RETNIL",
-    ].join("\n");
+    let text = """
+        .function main 0 4
+            NEWARR  r0
+            APPEND  r0, r1
+            GETI    r2, r0, r1
+            SETI    r0, r1, r2
+            NEWREC  r3
+            SETF    r3, r1, r2
+            GETF    r2, r3, r1
+            HASF    r2, r3, r1
+            RETNIL
+        """;
     let p = assembler.assemble(text).unwrap();
     let printed = disassembler.disassemble(p).unwrap();
     assert(printed.contains("HASF     r2, r3, r1"));

@@ -289,18 +289,18 @@ const HEADER: i64 = 4 + 1 + 32 + 1 + 8 + 8 + 4 + (4 + 6) + (4 + 9) + 9 + 4 + 4;
 
 /** Waits on `fetch` inside a body run under handler `first`; `second` runs the same body. */
 fun handled(): Loaded = runner.prepared(
-    [
-        ".host fetch 0",
-        ".handler first body",
-        ".handler second body",
-        ".function main 0 1",
-        "    HANDLE  r0, first",
-        "    PRINT   r0",
-        "    RETNIL",
-        ".function body 0 1",
-        "    PERFORM r0, fetch",
-        "    RET     r0",
-    ].join("\n"),
+    """
+        .host fetch 0
+        .handler first body
+        .handler second body
+        .function main 0 1
+            HANDLE  r0, first
+            PRINT   r0
+            RETNIL
+        .function body 0 1
+            PERFORM r0, fetch
+            RET     r0
+        """,
 ).unwrap();
 
 fun fetch_yields(): Bindings = Bindings.new().yielding("fetch");

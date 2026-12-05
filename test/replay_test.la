@@ -161,15 +161,15 @@ fun a_call_inserted_before_the_runs_point_diverges() {
 fun a_call_removed_diverges() {
     let (_, log) = paused(original(), [yes(), yes()]);
     // No refund at all: the program ends where the run called refund.
-    let removed = [
-        ".host approve 1",
-        ".host fee 1",
-        ".function main 0 1",
-        "    LOADK  r0, 400",
-        "    PERFORM r0, fee",
-        "    PERFORM r0, approve",
-        "    RETNIL",
-    ].join("\n");
+    let removed = """
+        .host approve 1
+        .host fee 1
+        .function main 0 1
+            LOADK  r0, 400
+            PERFORM r0, fee
+            PERFORM r0, approve
+            RETNIL
+        """;
     let b = Bindings.new().yielding("approve").inline("fee", fee);
     let d = divergence(replay.replay(loaded(removed), b, log));
     assert_eq(d.seq, 2);

@@ -7,38 +7,38 @@ import diesel.host.host;
 const NOW: i64 = 1_700_000_000;
 
 /** Starts two fetches in the same step, then collects both. */
-fun fetches(): string = [
-    ".host fetch 1",
-    ".host next 0",
-    ".function main 0 3",
-    "    LOADK   r0, \"a.com\"",
-    "    PERFORM r0, fetch",
-    "    LOADK   r1, \"b.com\"",
-    "    PERFORM r1, fetch",
-    "    PERFORM r2, next",
-    "    PRINT   r2",
-    "    PERFORM r2, next",
-    "    PRINT   r2",
-    "    RETNIL",
-].join("\n");
+fun fetches(): string = """
+    .host fetch 1
+    .host next 0
+    .function main 0 3
+        LOADK   r0, "a.com"
+        PERFORM r0, fetch
+        LOADK   r1, "b.com"
+        PERFORM r1, fetch
+        PERFORM r2, next
+        PRINT   r2
+        PERFORM r2, next
+        PRINT   r2
+        RETNIL
+    """;
 
 /** Starts fetch 0, waits on pause (call 1), starts fetch 2, then collects both. */
-fun staggered(): string = [
-    ".host fetch 1",
-    ".host pause 0",
-    ".host next 0",
-    ".function main 0 3",
-    "    LOADK   r0, \"a.com\"",
-    "    PERFORM r0, fetch",
-    "    PERFORM r1, pause",
-    "    LOADK   r1, \"b.com\"",
-    "    PERFORM r1, fetch",
-    "    PERFORM r2, next",
-    "    PRINT   r2",
-    "    PERFORM r2, next",
-    "    PRINT   r2",
-    "    RETNIL",
-].join("\n");
+fun staggered(): string = """
+    .host fetch 1
+    .host pause 0
+    .host next 0
+    .function main 0 3
+        LOADK   r0, "a.com"
+        PERFORM r0, fetch
+        PERFORM r1, pause
+        LOADK   r1, "b.com"
+        PERFORM r1, fetch
+        PERFORM r2, next
+        PRINT   r2
+        PERFORM r2, next
+        PRINT   r2
+        RETNIL
+    """;
 
 fun bound(): Bindings = Bindings.new().yielding("fetch").yielding("pause").yielding("next");
 
@@ -126,16 +126,16 @@ fun the_collectors_deadline_is_the_earliest_in_flight_and_moves_on() {
 
 @test
 fun a_started_calls_deadline_can_come_from_its_argument() {
-    let program = [
-        ".host fetch 1",
-        ".host next 0",
-        ".function main 0 2",
-        "    LOADK   r0, 5",
-        "    PERFORM r0, fetch",
-        "    PERFORM r1, next",
-        "    PRINT   r1",
-        "    RETNIL",
-    ].join("\n");
+    let program = """
+        .host fetch 1
+        .host next 0
+        .function main 0 2
+            LOADK   r0, 5
+            PERFORM r0, fetch
+            PERFORM r1, next
+            PRINT   r1
+            RETNIL
+        """;
     let t = Timers.new().from_arg("fetch", 0, Value.Err("slow"));
     let w = waiting(start(program, t));
     assert_eq(w.due, NOW + 5);

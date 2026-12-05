@@ -7,35 +7,35 @@ import diesel.saved.snapshot;
 // and a restored one is checked against the program.
 
 /** Binds 7 into add, waits on the host, then applies it to the answer. */
-fun text(): string = [
-    ".host wait 0",
-    ".function main 0 3",
-    "    FUNC    r0, add",
-    "    LOADK   r1, 7",
-    "    BIND    r0, r1, 1",
-    "    PERFORM r1, wait",
-    "    APPLY   r0, 1",
-    "    PRINT   r0",
-    "    RETNIL",
-    ".function add 2 3",
-    "    ADD     r2, r0, r1",
-    "    RET     r2",
-].join("\n");
+fun text(): string = """
+    .host wait 0
+    .function main 0 3
+        FUNC    r0, add
+        LOADK   r1, 7
+        BIND    r0, r1, 1
+        PERFORM r1, wait
+        APPLY   r0, 1
+        PRINT   r0
+        RETNIL
+    .function add 2 3
+        ADD     r2, r0, r1
+        RET     r2
+    """;
 
 /** Waits on the host inside a frame APPLY started. */
-fun inside(): string = [
-    ".host wait 0",
-    ".function main 0 2",
-    "    FUNC    r0, ask",
-    "    LOADK   r1, 1",
-    "    APPLY   r0, 1",
-    "    PRINT   r0",
-    "    RETNIL",
-    ".function ask 1 3",
-    "    PERFORM r1, wait",
-    "    ADD     r2, r0, r1",
-    "    RET     r2",
-].join("\n");
+fun inside(): string = """
+    .host wait 0
+    .function main 0 2
+        FUNC    r0, ask
+        LOADK   r1, 1
+        APPLY   r0, 1
+        PRINT   r0
+        RETNIL
+    .function ask 1 3
+        PERFORM r1, wait
+        ADD     r2, r0, r1
+        RET     r2
+    """;
 
 fun bound(): Bindings = Bindings.new().yielding("wait");
 
