@@ -41,6 +41,11 @@ fun waits(next: i64): string = if next < 0 { "no call waits" } else { "call {nex
 public struct CallLog {
     /** Every call answered, its place in the list its `seq`. */
     public calls: Logged[],
+    /**
+     * When each answered call started waiting, by the host's clock, one per
+     * call in `calls`; -1 for an inline call, which never waits.
+     */
+    public began: i64[],
     /** The call waiting for its answer, always the next place; `None` when none waits. */
     public waiting: Option<Call>,
     /**
@@ -52,11 +57,12 @@ public struct CallLog {
 
 impl CallLog {
     /** Returns an empty log. */
-    public fun new(): Self = Self { calls: [], waiting: None, waiting_since: 0 };
+    public fun new(): Self = Self { calls: [], began: [], waiting: None, waiting_since: 0 };
 
     /** Adds an inline call, answered already: one `Vm.take_calls` gave. */
     public fun add(mut self, c: Logged) {
         self.calls.push(c);
+        self.began.push(-1);
     }
 
     /**
@@ -96,6 +102,7 @@ impl CallLog {
         match self.waiting {
             .Some(c) if c.seq == seq => {
                 self.calls.push(Logged { name: c.name, args: c.args, answer: answer });
+                self.began.push(self.waiting_since);
                 self.waiting = None;
                 self.waiting_since = 0;
                 Ok(())
@@ -116,10 +123,12 @@ impl CallLog {
         let mut out = MAGIC.to_bytes();
         out.push(VERSION);
         put_len(mut out, self.calls.len);
-        for c of self.calls {
+        for n in 0..self.calls.len {
+            let c = self.calls[n];
             put_text(mut out, c.name);
             put_values(mut out, c.args);
             put_value(mut out, c.answer);
+            put_i64(mut out, self.began[n]);
         }
         match self.waiting {
             .None => out.push(0),
@@ -139,7 +148,7 @@ impl CallLog {
 /** The first bytes of every saved call log. */
 const MAGIC: string = "DSLC";
 /** The format this module writes and reads. */
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 /** Adds a count, then each value. */
 fun put_values(mut out: u8[], vs: Value[]) {
@@ -197,10 +206,12 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         return Err(LogRestoreError.UnknownVersion(version));
     }
     let mut calls: Logged[] = [];
+    let mut began: i64[] = [];
     for _ in 0..read(r.len())? {
         let name = read(r.text())?;
         let args = get_values(mut r)?;
         calls.push(Logged { name: name, args: args, answer: read(r.value())? });
+        began.push(read(r.int())?);
     }
     let mut since: i64 = 0;
     let waiting = match read(r.byte())? {
@@ -226,7 +237,7 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         }
         _ => {}
     }
-    Ok(CallLog { calls: calls, waiting: waiting, waiting_since: since })
+    Ok(CallLog { calls: calls, began: began, waiting: waiting, waiting_since: since })
 }
 
 /** Reads a count, then that many values. */

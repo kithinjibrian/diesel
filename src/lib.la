@@ -21,6 +21,7 @@
  *   program, and carrying a saved run on with an answer;
  * - `timers` holds the deadlines a host gives yielding calls, and
  *   `async_calls` the calls it starts and the one that collects them;
+ *   `overdue` says which deadline a waiting run is answered by, and when;
  * - `replay` replays a run's call log against a changed program, moving
  *   the run to it or saying where they disagree;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,

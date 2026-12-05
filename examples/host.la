@@ -31,7 +31,9 @@
  * and the run goes on. DIESEL_NEXT names the collector: a call of it waits
  * until `answer` gives one started call its answer, by that call's number,
  * and the program gets `{ticket: N, value: V}`. The wait line lists the
- * started calls not yet collected. Give every command of a run the same
+ * started calls not yet collected. A started call's deadline counts from
+ * when it started; when it passes, the collector gets its ticket with the
+ * timer's answer, the earliest deadline first. Give every command of a run the same
  * DIESEL_STARTED and DIESEL_NEXT.
  *
  * If PROGRAM has changed since the run was saved, `answer` moves the run
@@ -142,10 +144,14 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             return 2;
         }
     };
-    if host.late(t, a, log, seq, now) {
-        console.println(
+    match host.late(t, a, log, seq, now) {
+        .Some(first) if first == seq => console.println(
             "call {seq} was answered after its deadline; the run took its timer's answer",
-        );
+        ),
+        .Some(first) => console.println(
+            "call {first} reached its deadline first; the run took its timer's answer, not call {seq}'s",
+        ),
+        .None => {}
     }
     keep(console, dir, program, run, host.answer(text, b, t, a, saved_run, log, seq, answer, now))
 }

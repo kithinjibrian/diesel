@@ -206,15 +206,6 @@ fun one_operation_started_and_collecting_is_refused() {
 }
 
 @test
-fun a_deadline_on_a_started_call_is_refused() {
-    let t = Timers.new().after("fetch", 60, Value.Err("timed out"));
-    assert_eq(
-        refusal(fetches(), bound(), t, started()),
-        Refusal.Async(AsyncError.Timed("fetch")),
-    );
-}
-
-@test
 fun each_async_error_says_what_is_wrong() {
     assert_eq(
         "{AsyncError.Undeclared("wait")}",
@@ -233,10 +224,6 @@ fun each_async_error_says_what_is_wrong() {
         "the collector fetch takes 1 arguments, but it must take none",
     );
     assert_eq("{AsyncError.Both("next")}", "next is both started and the collector");
-    assert_eq(
-        "{AsyncError.Timed("fetch")}",
-        "fetch is started, and started calls can't have deadlines yet",
-    );
 }
 
 // A scheduler from handlers: workers perform `get` as if it waited.

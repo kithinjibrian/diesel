@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## A started host call has a deadline of its own
+
+- A started call can have a deadline (`NAME=SECONDS` or `NAME=argN`), counted from when it
+  started. While the collector waits, its deadline is the earliest of its own and those of the
+  calls in flight; when a started call's passes, the collector gets `{ticket: N, value: <timer's
+  answer>}` and the call is no longer in flight. Earliest first, ties to the lower number; others
+  already passed are taken at once as the collector waits again.
+- An answer at or after that deadline is taken as the timer's that passed first. `host.late` now
+  returns whose (a call number) instead of a bool; if it is another call's, the answered call
+  stays in flight, and the example host says so.
+- The call log records when each answered call started waiting (-1 for inline calls). Call logs
+  are now format 3; logs of format 2 are refused.
+- `AsyncError.Timed` is gone, and `async_calls.check` no longer takes the timers.
+
 ## A host gives a script a budget of instructions, and the run pauses when it is used up
 
 - `vm.set_budget(Some(n))` lets each `run` or `resume` run at most `n` instructions. When they

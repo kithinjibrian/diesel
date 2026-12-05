@@ -247,7 +247,12 @@ host.answer(text, b, t, a, w.run, w.log, 1, Value.Str("B"), now);  // next gets 
 - The collector with nothing in flight answers the error "nothing started is waiting for an
   answer"; answering a call that isn't in flight is `Refusal.NotStarted`.
 - Both must be declared `.host` and bound to yield; the collector takes no arguments; started
-  calls need a collector and can't have deadlines yet. A deadline on the collector answers it.
+  calls need a collector.
+- **Deadlines:** a started call's counts from when it started. While the collector waits, the
+  earliest deadline among its own and those in flight is `Waiting.due`; when a started call's
+  passes, the collector gets `{ticket: N, value: <timer's answer>}`, ties to the lower number. An
+  answer at or after that deadline is taken as the timer's, and `host.late` says whose: if
+  another call's, the answered call stays in flight and is answered again.
 - With the example host: `DIESEL_STARTED='fetch' DIESEL_NEXT='next'` (`examples/fetch.dasm`).
 - To hide the tickets, a handler's clause performs the started call and returns the continuation
   with its ticket; a scheduler resumes whichever continuation's answer comes back

@@ -33,6 +33,18 @@ fun calls_are_kept_in_order_with_their_answers() {
 }
 
 @test
+fun each_answered_call_keeps_when_it_started_waiting() {
+    let mut log = sample();
+    log.answer(2, int(3)).unwrap();
+    // The inline call never waited.
+    assert_eq(log.began, [-1, 100, 100]);
+    let mut later = CallLog.new();
+    later.wait(fetch(0), 250).unwrap();
+    later.answer(0, int(1)).unwrap();
+    assert_eq(call_log.restore(later.save()).unwrap().began, [250]);
+}
+
+@test
 fun a_call_keeps_when_it_started_waiting() {
     let mut log = CallLog.new();
     log.wait(fetch(0), 100).unwrap();
@@ -91,6 +103,9 @@ fun bytes_that_arent_a_log_are_refused() {
     // Logs from before waits kept their start are refused, not misread.
     version[4] = 1;
     assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(1)));
+    // So are logs from before answered calls kept theirs.
+    version[4] = 2;
+    assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(2)));
     let mut long = b;
     long.push(1);
     assert_eq(call_log.restore(long), Err(LogRestoreError.TrailingBytes(1)));

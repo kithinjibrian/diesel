@@ -27,6 +27,7 @@ import snapshot;
 import stops { Stop, RunError, Call };
 import timers { Timers, TimerError };
 import async_calls { Async, AsyncError };
+import overdue { next_of, collecting };
 import value { Value, broken };
 import vm { Vm };
 
@@ -123,7 +124,7 @@ fun prepared(text: string, b: Bindings, t: Timers, a: Async): Result<Loaded, Ref
     let loaded = runner.prepared(text).map_err(fun(f) = Refusal.Failed(f))?;
     bind.resolve(loaded, b).map_err(fun(e) = Refusal.Binding(e))?;
     timers.check(loaded, b, t).map_err(fun(e) = Refusal.Timer(e))?;
-    async_calls.check(loaded, b, t, a).map_err(fun(e) = Refusal.Async(e))?;
+    async_calls.check(loaded, b, a).map_err(fun(e) = Refusal.Async(e))?;
     Ok(loaded)
 }
 
@@ -157,19 +158,13 @@ public fun answer(
         } else {
             (seq, given)
         };
-        let answer = match timed_out(t, log, now) {
-            .Some(v) if to == waits => v,
+        let answer = match overdue.timed_out(log, t, a, now) {
+            .Some(d) if to == waits => d.answer,
             _ => value,
         };
         noted(answer_restored(m, log, to, answer, t, a, now), rebuilt)
     }
     .Err(step) => step,
-};
-
-/** Returns whether the log's waiting call is the collector. */
-fun collecting(a: Async, log: CallLog): bool = match log.waiting {
-    .Some(c) => a.is_collector(c.name),
-    .None => false,
 };
 
 /**
@@ -187,8 +182,8 @@ public fun tick(
     now: i64,
 ): Step = match restored(text, b, t, a, saved_run, saved_log, now) {
     .Ok((m, log, rebuilt)) => noted(
-        match timed_out(t, log, now) {
-            .Some(v) => answer_restored(m, log, next_of(log), v, t, a, now),
+        match overdue.timed_out(log, t, a, now) {
+            .Some(d) => answer_restored(m, log, next_of(log), d.answer, t, a, now),
             .None => waiting(m, log, m.output().len, t, a),
         },
         rebuilt,
@@ -197,10 +192,11 @@ public fun tick(
 };
 
 /**
- * Returns whether an answer to call `seq` of a saved log, given at `now`,
- * comes at or after the waiting call's deadline and would be taken as its
- * timer's: `seq` is the waiting call or, while it is the collector, any
- * started call.
+ * Returns which call's timer the run takes the answer of, if an answer to
+ * call `seq` of a saved log, given at `now`, comes too late to be taken:
+ * at or after the waiting call's deadline, or, while it is the collector
+ * and `seq` a started call in flight, the earliest deadline among them.
+ * `None` when the answer is taken.
  */
 public fun late(
     t: Timers,
@@ -208,32 +204,18 @@ public fun late(
     saved_log: u8[],
     seq: i64,
     now: i64,
-): bool = match call_log.restore(
-    saved_log,
-) {
-    .Ok(log) => (seq == next_of(log) || collecting(a, log)) && timed_out(t, log, now).is_some(),
-    .Err(_) => false,
-};
-
-/**
- * Returns the timer's answer for the log's waiting call when its deadline
- * has passed at `now`: its timer's answer, or why its deadline can't be
- * read; `None` when it has none or isn't due.
- */
-fun timed_out(t: Timers, log: CallLog, now: i64): Option<Value> {
-    let c = log.waiting?;
-    match t.due(c, log.waiting_since)? {
-        .Ok(due) if now >= due => t.get(c.name).map(fun(timer) = timer.answer),
-        .Ok(_) => None,
-        .Err(why) => Some(Value.Err(why)),
+): Option<i64> {
+    let log = call_log.restore(saved_log).ok()?;
+    let answerable = if collecting(a, log) {
+        a.flying(log).contains(seq)
+    } else {
+        seq == next_of(log)
+    };
+    if !answerable {
+        return None;
     }
+    overdue.timed_out(log, t, a, now).map(fun(d) = d.seq)
 }
-
-/** Returns the place of the log's waiting call, -1 when none waits. */
-fun next_of(log: CallLog): i64 = match log.waiting {
-    .Some(c) => c.seq,
-    .None => -1,
-};
 
 /** `answer`, for a run and log restored, the run waiting at the log's waiting call. */
 fun answer_restored(
@@ -390,7 +372,7 @@ fun go(
         }
         let own = match answers_itself(a, m, log) {
             .Some(v) => Some(v),
-            .None => timed_out(t, log, now),
+            .None => overdue.timed_out(log, t, a, now).map(fun(d) = d.answer),
         };
         match own {
             .Some(v) => {
@@ -428,10 +410,7 @@ fun waiting(m: Vm, log: CallLog, already: i64, t: Timers, a: Async): Step {
         .Some(c) => c,
         .None => panic("a waiting run's log holds no waiting call"),
     };
-    let due = match t.due(c, log.waiting_since) {
-        .Some(.Ok(d)) => d,
-        _ => -1,
-    };
+    let due = overdue.due(log, t, a);
     match snapshot.save(m) {
         .Ok(run) => Step.Waiting(Waiting {
             call: c,

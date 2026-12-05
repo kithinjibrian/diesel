@@ -1466,3 +1466,30 @@ can't be saved: a host carries it on to its next host call first.
 host library's steps take no budget yet.
 
 **Rules out, for now:** a time limit in the VM, and a count kept across a whole run.
+
+### 54. The call log records when each answered call started waiting, so started calls have deadlines
+
+**Decision:** Amends decision 46's "rules out times for answered calls". The call log keeps, beside
+each answered call, when it started waiting by the host's clock (-1 for an inline call, which never
+waits); logs are format 3, and older ones are refused. A started call's deadline counts from when it
+started. While the collector waits, it can be answered by the earliest of its own deadline and those
+of the started calls in flight, ties to the lower call number; a started call's gives the collector
+`{ticket: N, value: <timer's answer>}`. One deadline is taken per wait, and others already passed
+are taken at once as the collector waits again. An answer at or after that deadline is taken as the
+timer's, as 46 says for one call: if the deadline is another call's, the answered call stays in
+flight, and the host answers it again.
+
+**Why:**
+- **A started call is answered at once with its ticket,** so the time it started is the time of an
+  answered call; without it in the log, recoveries would disagree on its deadline.
+- **One time per answered call,** whatever its kind, keeps the log one shape and leaves what the VM
+  records unchanged.
+- **The order comes from the log alone** (time, then call number), so every recovery takes the same
+  deadline first.
+- **Taking the timer's answer for a late answer** is 46's rule; keeping an overtaken call in flight
+  records nothing the host didn't say.
+
+**The trade:** a host whose answer was overtaken must give it again, and call logs written before
+this can't be read.
+
+**Rules out, for now:** cancelling a started call, and deadlines on inline calls.

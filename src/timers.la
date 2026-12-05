@@ -60,16 +60,23 @@ impl Timers {
      * timer: `None` when it has none, or why its argument can't be a
      * number of seconds.
      */
-    public fun due(self, c: Call, since: i64): Option<Result<i64, string>> {
-        let t = self.get(c.name)?;
+    public fun due(self, c: Call, since: i64): Option<Result<i64, string>> = self.due_of(
+        c.name,
+        c.args,
+        since,
+    );
+
+    /** Returns when a call of `name` with `args`, waiting since `since`, is answered, as `due` does. */
+    fun due_of(self, name: string, args: Value[], since: i64): Option<Result<i64, string>> {
+        let t = self.get(name)?;
         if t.arg < 0 {
             return Some(Ok(later(since, t.seconds)));
         }
-        let why = "{c.name} needs a whole number of seconds, 0 or more, as argument {t.arg}";
-        if t.arg >= c.args.len {
+        let why = "{name} needs a whole number of seconds, 0 or more, as argument {t.arg}";
+        if t.arg >= args.len {
             return Some(Err(why));
         }
-        Some(match c.args[t.arg] {
+        Some(match args[t.arg] {
             .Int(n) if n >= 0 => Ok(later(since, n)),
             _ => Err(why),
         })

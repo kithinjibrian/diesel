@@ -1,0 +1,218 @@
+import diesel.async_calls { Async };
+import diesel.bind { Bindings };
+import diesel.host { Step, Waiting };
+import diesel.stops { Call };
+import diesel.timers { Timers };
+import diesel.value { Value };
+
+// Deadlines on started calls: each counts from when its call started, and
+// when one passes the collector gets that call's timer's answer.
+
+const NOW: i64 = 1_700_000_000;
+
+/** Starts two fetches in the same step, then collects both. */
+fun fetches(): string = [
+    ".host fetch 1",
+    ".host next 0",
+    ".function main 0 3",
+    "    LOADK   r0, \"a.com\"",
+    "    PERFORM r0, fetch",
+    "    LOADK   r1, \"b.com\"",
+    "    PERFORM r1, fetch",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    RETNIL",
+].join("\n");
+
+/** Starts fetch 0, waits on pause (call 1), starts fetch 2, then collects both. */
+fun staggered(): string = [
+    ".host fetch 1",
+    ".host pause 0",
+    ".host next 0",
+    ".function main 0 3",
+    "    LOADK   r0, \"a.com\"",
+    "    PERFORM r0, fetch",
+    "    PERFORM r1, pause",
+    "    LOADK   r1, \"b.com\"",
+    "    PERFORM r1, fetch",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    RETNIL",
+].join("\n");
+
+fun bound(): Bindings = Bindings.new().yielding("fetch").yielding("pause").yielding("next");
+
+fun async(): Async = Async.new().started("fetch").collector("next");
+
+fun thirty(): Timers = Timers.new().after("fetch", 30, Value.Err("timed out"));
+
+fun start(text: string, t: Timers): Step = host.start(text, bound_for(text), t, async(), NOW);
+
+/** Binds what `text` declares: `pause` only where it is declared. */
+fun bound_for(text: string): Bindings = if text.contains(".host pause") {
+    bound()
+} else {
+    Bindings.new().yielding("fetch").yielding("next")
+};
+
+fun answer(text: string, t: Timers, w: Waiting, seq: i64, v: Value, now: i64): Step = host.answer(
+    text,
+    bound_for(text),
+    t,
+    async(),
+    w.run,
+    w.log,
+    seq,
+    v,
+    now,
+);
+
+fun tick(text: string, t: Timers, w: Waiting, now: i64): Step = host.tick(
+    text,
+    bound_for(text),
+    t,
+    async(),
+    w.run,
+    w.log,
+    now,
+);
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+fun output_of(s: Step): string[] = match s {
+    .Ended(o) => o.output,
+    other => panic("expected the run to end, got {other.debug()}"),
+};
+
+fun seqs(w: Waiting): i64[] = w.pending.map(fun(c: Call): i64 = c.seq);
+
+/** The staggered program waiting on next: fetch 0 started at NOW, fetch 2 at NOW + 10. */
+fun staggered_at_next(t: Timers): Waiting {
+    let w = waiting(start(staggered(), t));
+    assert_eq(w.call.name, "pause");
+    waiting(answer(staggered(), t, w, 1, Value.Nil, NOW + 10))
+}
+
+@test
+fun a_started_call_past_its_deadline_is_collected_with_its_timers_answer() {
+    let w = waiting(start(fetches(), thirty()));
+    assert_eq(w.due, NOW + 30);
+    let second = waiting(answer(fetches(), thirty(), w, 1, Value.Str("B"), NOW + 10));
+    assert_eq(second.printed, ["{{ticket: 1, value: \"B\"}}"]);
+    assert_eq(second.due, NOW + 30);
+    let out = output_of(tick(fetches(), thirty(), second, NOW + 30));
+    assert_eq(out, ["{{ticket: 0, value: error: timed out}}"]);
+}
+
+@test
+fun before_its_deadline_a_tick_changes_nothing() {
+    let w = waiting(start(fetches(), thirty()));
+    let same = waiting(tick(fetches(), thirty(), w, NOW + 29));
+    assert_eq(same.call, w.call);
+    assert_eq(seqs(same), [0, 1]);
+}
+
+@test
+fun the_collectors_deadline_is_the_earliest_in_flight_and_moves_on() {
+    let w = staggered_at_next(thirty());
+    assert_eq(w.due, NOW + 30);
+    let next = waiting(answer(staggered(), thirty(), w, 0, Value.Str("A"), NOW + 20));
+    assert_eq(next.printed, ["{{ticket: 0, value: \"A\"}}"]);
+    assert_eq(next.due, NOW + 40);
+}
+
+@test
+fun a_started_calls_deadline_can_come_from_its_argument() {
+    let program = [
+        ".host fetch 1",
+        ".host next 0",
+        ".function main 0 2",
+        "    LOADK   r0, 5",
+        "    PERFORM r0, fetch",
+        "    PERFORM r1, next",
+        "    PRINT   r1",
+        "    RETNIL",
+    ].join("\n");
+    let t = Timers.new().from_arg("fetch", 0, Value.Err("slow"));
+    let w = waiting(start(program, t));
+    assert_eq(w.due, NOW + 5);
+    assert_eq(output_of(tick(program, t, w, NOW + 5)), ["{{ticket: 0, value: error: slow}}"]);
+}
+
+@test
+fun deadlines_already_passed_are_taken_in_order_as_the_collector_waits_again() {
+    let w = staggered_at_next(thirty());
+    let out = output_of(tick(staggered(), thirty(), w, NOW + 50));
+    assert_eq(out, [
+        "{{ticket: 0, value: error: timed out}}",
+        "{{ticket: 2, value: error: timed out}}",
+    ]);
+}
+
+@test
+fun deadlines_at_the_same_time_go_to_the_lower_call_number_first() {
+    let w = waiting(start(fetches(), thirty()));
+    let out = output_of(tick(fetches(), thirty(), w, NOW + 30));
+    assert_eq(out, [
+        "{{ticket: 0, value: error: timed out}}",
+        "{{ticket: 1, value: error: timed out}}",
+    ]);
+}
+
+@test
+fun the_collectors_own_earlier_deadline_answers_it_as_before() {
+    let t = thirty().after("next", 5, Value.Err("nothing yet"));
+    let w = waiting(start(fetches(), t));
+    assert_eq(w.due, NOW + 5);
+    let again = waiting(tick(fetches(), t, w, NOW + 5));
+    assert_eq(again.printed, ["error: nothing yet"]);
+    // The collector waits again from NOW + 5; both fetches are still in flight.
+    assert_eq(again.due, NOW + 10);
+    assert_eq(seqs(again), [0, 1]);
+}
+
+@test
+fun an_answer_after_its_own_deadline_is_dropped() {
+    let w = staggered_at_next(thirty());
+    assert_eq(host.late(thirty(), async(), w.log, 0, NOW + 30), Some(0));
+    assert_eq(host.late(thirty(), async(), w.log, 0, NOW + 29), None);
+    let next = waiting(answer(staggered(), thirty(), w, 0, Value.Str("A"), NOW + 30));
+    assert_eq(next.printed, ["{{ticket: 0, value: error: timed out}}"]);
+    assert_eq(seqs(next), [2]);
+}
+
+@test
+fun an_answer_after_another_calls_deadline_gives_the_run_that_timers_answer() {
+    let w = staggered_at_next(thirty());
+    assert_eq(host.late(thirty(), async(), w.log, 2, NOW + 30), Some(0));
+    let next = waiting(answer(staggered(), thirty(), w, 2, Value.Str("B"), NOW + 30));
+    assert_eq(next.printed, ["{{ticket: 0, value: error: timed out}}"]);
+    // Call 2 is still in flight, and its answer can be given again.
+    assert_eq(seqs(next), [2]);
+    let out = output_of(answer(staggered(), thirty(), next, 2, Value.Str("B"), NOW + 31));
+    assert_eq(out, ["{{ticket: 2, value: \"B\"}}"]);
+}
+
+@test
+fun started_calls_deadlines_survive_a_run_rebuilt_from_its_log() {
+    let w = staggered_at_next(thirty());
+    let lost = Waiting {
+        call: w.call,
+        run: [],
+        log: w.log,
+        printed: w.printed,
+        rebuilt: w.rebuilt,
+        due: w.due,
+        pending: w.pending,
+    };
+    let next = waiting(tick(staggered(), thirty(), lost, NOW + 30));
+    assert_eq(next.printed, ["{{ticket: 0, value: error: timed out}}"]);
+    assert_eq(next.due, NOW + 40);
+}

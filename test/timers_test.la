@@ -170,9 +170,9 @@ fun tick_after_the_deadline_answers_with_the_timers_answer() {
 @test
 fun an_answer_at_or_after_the_deadline_is_the_timers() {
     let w = waiting(host.start(waits(), bound(), timed(), Async.new(), NOW));
-    assert(!host.late(timed(), Async.new(), w.log, 0, NOW + 3 * DAY - 1));
-    assert(host.late(timed(), Async.new(), w.log, 0, NOW + 3 * DAY));
-    assert(!host.late(timed(), Async.new(), w.log, 1, NOW + 3 * DAY));
+    assert_eq(host.late(timed(), Async.new(), w.log, 0, NOW + 3 * DAY - 1), None);
+    assert_eq(host.late(timed(), Async.new(), w.log, 0, NOW + 3 * DAY), Some(0));
+    assert_eq(host.late(timed(), Async.new(), w.log, 1, NOW + 3 * DAY), None);
     assert_eq(output_of(answer(w, 0, Value.Bool(true), NOW + 3 * DAY)), ["error: timed out"]);
 }
 

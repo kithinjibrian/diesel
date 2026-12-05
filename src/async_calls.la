@@ -12,7 +12,6 @@ import bind { Bindings };
 import call_log { CallLog };
 import load { Loaded };
 import stops { Call };
-import timers { Timers };
 import value { Value, Field };
 
 /** The host's started calls and its collector, by operation name. */
@@ -60,7 +59,13 @@ impl Async {
      * collected, in the order they were made: those whose ticket no
      * collector's answer names.
      */
-    public fun in_flight(self, l: Loaded, log: CallLog): Call[] {
+    public fun in_flight(self, l: Loaded, log: CallLog): Call[] = self.flying(log).map(fun(seq) {
+        let c = log.calls[seq];
+        Call { seq: seq, op: op_number(l, c.name), name: c.name, args: c.args }
+    });
+
+    /** Returns the numbers of the started calls of `log` not yet collected, in order. */
+    fun flying(self, log: CallLog): i64[] {
         let mut collected: Set<i64> = Set {};
         for c of log.calls {
             if self.is_collector(c.name) {
@@ -72,12 +77,11 @@ impl Async {
                 }
             }
         }
-        let mut out: Call[] = [];
+        let mut out: i64[] = [];
         // A logged call's place in the log is its number: every call is logged, in order.
         for seq in 0..log.calls.len {
-            let c = log.calls[seq];
-            if self.is_started(c.name) && !collected.has(seq) {
-                out.push(Call { seq: seq, op: op_number(l, c.name), name: c.name, args: c.args });
+            if self.is_started(log.calls[seq].name) && !collected.has(seq) {
+                out.push(seq);
             }
         }
         out
@@ -115,7 +119,7 @@ fun ticket_of(v: Value): Option<i64> = match v {
     _ => None,
 };
 
-/** Why a host's started calls and collector don't fit a program, its bindings or its deadlines. */
+/** Why a host's started calls and collector don't fit a program or its bindings. */
 public enum AsyncError {
     /** A name the program doesn't declare as a host operation. */
     Undeclared(string),
@@ -127,8 +131,6 @@ public enum AsyncError {
     CollectorTakesArguments(string, u16),
     /** One operation both started and the collector. */
     Both(string),
-    /** A deadline on a started call, which isn't supported yet. */
-    Timed(string),
 } with Eq
 
 impl Display for AsyncError {
@@ -138,17 +140,16 @@ impl Display for AsyncError {
         .NoCollector => "calls are started, but no collector takes their answers",
         .CollectorTakesArguments(name, n) => "the collector {name} takes {n} arguments, but it must take none",
         .Both(name) => "{name} is both started and the collector",
-        .Timed(name) => "{name} is started, and started calls can't have deadlines yet",
     };
 }
 
 /**
- * Checks started calls and a collector `a` against program `l`, bindings
- * `b` and deadlines `t`, so a mistake is found before anything runs.
+ * Checks started calls and a collector `a` against program `l` and
+ * bindings `b`, so a mistake is found before anything runs.
  *
  * Errors: an `AsyncError` for the first that doesn't fit.
  */
-public fun check(l: Loaded, b: Bindings, t: Timers, a: Async): Result<(), AsyncError> {
+public fun check(l: Loaded, b: Bindings, a: Async): Result<(), AsyncError> {
     if a.started.len > 0 && a.collector == "" {
         return Err(AsyncError.NoCollector);
     }
@@ -177,9 +178,6 @@ public fun check(l: Loaded, b: Bindings, t: Timers, a: Async): Result<(), AsyncE
         }
         if a.is_collector(name) && op.params > 0 {
             return Err(AsyncError.CollectorTakesArguments(name, op.params));
-        }
-        if a.is_started(name) && t.get(name).is_some() {
-            return Err(AsyncError.Timed(name));
         }
     }
     Ok(())
