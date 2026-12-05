@@ -1,0 +1,394 @@
+import diesel.bind { Bindings };
+import diesel.load { Loaded };
+import diesel.runner;
+import diesel.stops { Fault, RunError, Stop };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Functions as values: FUNC makes one, BIND fixes its first arguments, and
+// APPLY calls it.
+
+fun loaded(lines: string[]): Loaded = runner.prepared(lines.join("\n")).unwrap();
+
+fun ran_with(lines: string[], b: Bindings): (Result<Stop, RunError>, string[]) {
+    let mut m = Vm.new(loaded(lines), b).unwrap();
+    let stop = m.run();
+    (stop, m.output())
+}
+
+/** Runs a program that calls no host, and gives back what it printed; it must end well. */
+fun printed(lines: string[]): string[] {
+    let (stop, out) = ran_with(lines, Bindings.new());
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    out
+}
+
+fun fault_of(lines: string[]): Fault = match ran_with(lines, Bindings.new()) {
+    (.Err(e), _) => e.fault,
+    (.Ok(s), _) => panic("expected a fault, got {s.debug()}"),
+};
+
+fun double(): string[] = [".function double 1 2", "    ADD     r1, r0, r0", "    RET     r1"];
+
+fun add(): string[] = [".function add 2 3", "    ADD     r2, r0, r1", "    RET     r2"];
+
+/** Main then the given functions. */
+fun with(main: string[], rest: string[]): string[] {
+    let mut out = main;
+    for line of rest {
+        out.push(line);
+    }
+    out
+}
+
+@test
+fun func_makes_a_value_that_apply_calls() {
+    let main = [
+        ".function main 0 2",
+        "    FUNC    r0, double",
+        "    LOADK   r1, 21",
+        "    APPLY   r0, 1",
+        "    PRINT   r0",
+        "    RETNIL",
+    ];
+    assert_eq(printed(with(main, double())), ["42"]);
+}
+
+@test
+fun a_function_taking_nothing_is_applied_to_nothing() {
+    let program = [
+        ".function main 0 1",
+        "    FUNC    r0, seven",
+        "    APPLY   r0, 0",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function seven 0 1",
+        "    LOADK   r0, 7",
+        "    RET     r0",
+    ];
+    assert_eq(printed(program), ["7"]);
+}
+
+/** The objective: make_adder returns add with its first argument bound. */
+fun adder(): string[] = with(
+    [
+        ".function main 0 3",
+        "    LOADK   r0, 10",
+        "    CALL    r0, make_adder",
+        "    LOADK   r1, 5",
+        "    APPLY   r0, 1",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function make_adder 1 2",
+        "    FUNC    r1, add",
+        "    BIND    r1, r0, 1",
+        "    RET     r1",
+    ],
+    add(),
+);
+
+@test
+fun a_closure_returned_from_a_function_keeps_what_was_bound() {
+    assert_eq(printed(adder()), ["15"]);
+}
+
+@test
+fun bind_adds_to_the_arguments_already_bound_in_order() {
+    let program = [
+        ".function main 0 4",
+        "    FUNC    r0, sub3",
+        "    LOADK   r1, 100",
+        "    LOADK   r2, 10",
+        "    LOADK   r3, 1",
+        "    BIND    r0, r1, 1",
+        "    BIND    r0, r2, 0",
+        "    BIND    r0, r2, 1",
+        "    MOVE    r1, r3",
+        "    APPLY   r0, 1",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function sub3 3 4",
+        "    SUB     r3, r0, r1",
+        "    SUB     r3, r3, r2",
+        "    RET     r3",
+    ];
+    // sub3(100, 10, 1)
+    assert_eq(printed(program), ["89"]);
+}
+
+@test
+fun a_bound_value_is_a_copy() {
+    let program = with(
+        [
+            ".function main 0 3",
+            "    FUNC    r0, add",
+            "    LOADK   r1, 10",
+            "    BIND    r0, r1, 1",
+            "    LOADK   r1, 99",
+            "    LOADK   r1, 5",
+            "    APPLY   r0, 1",
+            "    PRINT   r0",
+            "    RETNIL",
+        ],
+        add(),
+    );
+    assert_eq(printed(program), ["15"]);
+}
+
+@test
+fun map_applies_a_function_it_is_given_to_each_element() {
+    let program = with(
+        [
+            ".function main 0 5",
+            "    FUNC    r0, double",
+            "    NEWARR  r1",
+            "    LOADK   r2, 1",
+            "    APPEND  r1, r2",
+            "    LOADK   r2, 2",
+            "    APPEND  r1, r2",
+            "    LOADK   r2, 3",
+            "    APPEND  r1, r2",
+            "    CALL    r0, map",
+            "    PRINT   r0",
+            "    RETNIL",
+            ".function map 2 8",
+            "    NEWARR  r2",
+            "    LOADK   r3, 0",
+            "    LEN     r4, r1",
+            "    LOADK   r7, 1",
+            "loop:",
+            "    LT      r5, r3, r4",
+            "    JMPF    r5, done",
+            "    MOVE    r5, r0",
+            "    GETI    r6, r1, r3",
+            "    APPLY   r5, 1",
+            "    APPEND  r2, r5",
+            "    ADD     r3, r3, r7",
+            "    JMP     loop",
+            "done:",
+            "    RET     r2",
+        ],
+        double(),
+    );
+    assert_eq(printed(program), ["[2, 4, 6]"]);
+}
+
+@test
+fun a_function_in_a_record_or_an_array_can_be_applied() {
+    let program = with(
+        [
+            ".function main 0 4",
+            "    FUNC    r0, double",
+            "    NEWREC  r1",
+            "    LOADK   r2, \"f\"",
+            "    SETF    r1, r2, r0",
+            "    NEWARR  r3",
+            "    APPEND  r3, r0",
+            "    GETF    r0, r1, r2",
+            "    LOADK   r1, 4",
+            "    APPLY   r0, 1",
+            "    PRINT   r0",
+            "    LOADK   r2, 0",
+            "    GETI    r0, r3, r2",
+            "    LOADK   r1, 5",
+            "    APPLY   r0, 1",
+            "    PRINT   r0",
+            "    RETNIL",
+        ],
+        double(),
+    );
+    assert_eq(printed(program), ["8", "10"]);
+}
+
+@test
+fun a_function_can_recurse_through_a_value_of_itself() {
+    let program = [
+        ".function main 0 3",
+        "    FUNC    r0, fact",
+        "    MOVE    r1, r0",
+        "    LOADK   r2, 5",
+        "    APPLY   r0, 2",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function fact 2 6",
+        "    LOADK   r2, 1",
+        "    LE      r3, r1, r2",
+        "    JMPF    r3, more",
+        "    RET     r2",
+        "more:",
+        "    MOVE    r3, r0",
+        "    MOVE    r4, r0",
+        "    SUB     r5, r1, r2",
+        "    APPLY   r3, 2",
+        "    MUL     r3, r3, r1",
+        "    RET     r3",
+    ];
+    assert_eq(printed(program), ["120"]);
+}
+
+@test
+fun a_function_value_prints_and_compares() {
+    let program = with(
+        [
+            ".function main 0 4",
+            "    FUNC    r0, add",
+            "    PRINT   r0",
+            "    STR     r1, r0",
+            "    PRINT   r1",
+            "    FUNC    r1, add",
+            "    EQ      r2, r0, r1",
+            "    PRINT   r2",
+            "    LOADK   r3, 1",
+            "    BIND    r1, r3, 1",
+            "    EQ      r2, r0, r1",
+            "    PRINT   r2",
+            "    NEWARR  r2",
+            "    APPEND  r2, r1",
+            "    PRINT   r2",
+            "    RETNIL",
+        ],
+        add(),
+    );
+    assert_eq(printed(program), ["<function>", "<function>", "true", "false", "[<function>]"]);
+}
+
+@test
+fun a_function_value_passes_through_a_handler_and_a_continuation() {
+    let program = with(
+        [
+            ".effect pick 0",
+            ".handler h body",
+            ".on pick give",
+            ".function main 0 1",
+            "    HANDLE  r0, h",
+            "    PRINT   r0",
+            "    RETNIL",
+            ".function body 0 2",
+            "    PERFORM r0, pick",
+            "    LOADK   r1, 4",
+            "    APPLY   r0, 1",
+            "    RET     r0",
+            ".function give 1 3",
+            "    MOVE    r1, r0",
+            "    FUNC    r2, double",
+            "    RESUME  r1",
+            "    RET     r1",
+        ],
+        double(),
+    );
+    assert_eq(printed(program), ["8"]);
+}
+
+// Faults.
+
+@test
+fun apply_or_bind_on_something_that_is_no_function_faults() {
+    let apply = [".function main 0 1", "    LOADK   r0, 3", "    APPLY   r0, 0", "    RETNIL"];
+    assert_eq(fault_of(apply), Fault.NotAFunction("APPLY", 0, Value.Int(3)));
+    assert_eq(
+        "{Fault.NotAFunction("APPLY", 0, Value.Int(3))}",
+        "APPLY needs a function, but r0 holds int 3",
+    );
+    let bind = [".function main 0 1", "    LOADK   r0, 3", "    BIND    r0, r0, 1", "    RETNIL"];
+    assert_eq(fault_of(bind), Fault.NotAFunction("BIND", 0, Value.Int(3)));
+}
+
+@test
+fun the_wrong_number_of_arguments_faults() {
+    let apply = with(
+        [
+            ".function main 0 2",
+            "    FUNC    r0, add",
+            "    APPLY   r0, 1",
+            "    RETNIL",
+        ],
+        add(),
+    );
+    assert_eq(fault_of(apply), Fault.Arity("add", 2, 1));
+    assert_eq("{Fault.Arity("add", 2, 3)}", "add takes 2 arguments, but was given 3");
+    let bind = with(
+        [
+            ".function main 0 4",
+            "    FUNC    r0, add",
+            "    BIND    r0, r1, 3",
+            "    RETNIL",
+        ],
+        add(),
+    );
+    assert_eq(fault_of(bind), Fault.Arity("add", 2, 3));
+}
+
+@test
+fun apply_past_the_frame_limit_faults() {
+    let program = with(
+        [
+            ".function main 0 2",
+            "    FUNC    r0, double",
+            "    APPLY   r0, 1",
+            "    RETNIL",
+        ],
+        double(),
+    );
+    let mut m = Vm.with_frame_limit(loaded(program), Bindings.new(), 1).unwrap();
+    match m.run() {
+        .Err(e) => assert_eq(e.fault, Fault.CallStackOverflow(1)),
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_function_value_cannot_go_to_the_host() {
+    let program = with(
+        [
+            ".host fetch 1",
+            ".function main 0 1",
+            "    FUNC    r0, double",
+            "    PERFORM r0, fetch",
+            "    RETNIL",
+        ],
+        double(),
+    );
+    match ran_with(program, Bindings.new().yielding("fetch")) {
+        (.Err(e), _) => assert_eq(e.fault, Fault.ToHost("fetch")),
+        (other, _) => panic("expected a fault, got {other.debug()}"),
+    }
+    assert_eq(
+        "{Fault.ToHost("fetch")}",
+        "a continuation or function was passed to host function fetch, but the host may not see one",
+    );
+}
+
+@test
+fun a_function_value_cannot_be_a_host_answer() {
+    // The host can hold one only as a result a program returned.
+    let returns = with(
+        [".function main 0 1", "    FUNC    r0, double", "    RET     r0"],
+        double(),
+    );
+    let f = match ran_with(returns, Bindings.new()) {
+        (.Ok(.Done(v)), _) => v,
+        (other, _) => panic("expected a result, got {other.debug()}"),
+    };
+    let asks = [".host fetch 0", ".function main 0 1", "    PERFORM r0, fetch", "    RETNIL"];
+    let mut m = Vm.new(loaded(asks), Bindings.new().yielding("fetch")).unwrap();
+    let _ = m.run();
+    match m.resume(f) {
+        .Err(e) => assert_eq(e.fault, Fault.BadAnswer("fetch", "a function")),
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+@test
+fun len_of_a_function_value_faults() {
+    let program = with(
+        [
+            ".function main 0 2",
+            "    FUNC    r0, double",
+            "    LEN     r1, r0",
+            "    RETNIL",
+        ],
+        double(),
+    );
+    let f = fault_of(program);
+    assert_eq("{f}".contains("function"), true);
+}

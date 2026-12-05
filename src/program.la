@@ -56,7 +56,7 @@ public struct Clause {
 public struct Program {
     /** Every constant the program uses; `LOADK` names one by its position. */
     public constants: Value[],
-    /** Every function; `CALL` names one by its position. */
+    /** Every function; `CALL` and `FUNC` name one by its position. */
     public functions: Function[],
     /** Every operation the program may perform; `PERFORM` names one by its position. */
     public ops: Op[],

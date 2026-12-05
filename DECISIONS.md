@@ -16,7 +16,7 @@ Open questions have no number; a question gets the next decision number when it 
 
 ### The instruction set, still to settle
 
-- **Functions as values:** calling a function chosen while running, closures, and tail calls.
+- **Tail calls:** a call that replaces the frame making it.
 - **Calls from the host into the script:** a host calling a script's function, while the VM is
   stopped or from inside an inline host function.
 
@@ -1493,3 +1493,29 @@ flight, and the host answers it again.
 this can't be read.
 
 **Rules out, for now:** cancelling a started call, and deadlines on inline calls.
+
+### 55. Functions are values, and a closure is a function with its first arguments bound, by copy
+
+**Decision:** `Value.Fn` holds a function's number and the values bound to its first parameters.
+`FUNC rA, name` makes one with nothing bound; `BIND rA, rB, n` binds `n` more, copied from
+registers; `APPLY rA, n` calls one with its bound arguments followed by `n` from `rA+1`, in a frame
+of its own, the result in `rA`. A closure holds copies: there are no shared mutable cells. A
+function value prints as `<function>`, is equal to another holding the same function and equal
+bound values, nests like an array, saves with a run (tag 9, snapshot version 11) and is checked on
+restore, and never crosses to the host.
+
+**Why:**
+- **Values never change** in diesel, so a copy loses nothing, saved runs stay trees with no sharing
+  or cycles, and replay and restore checks stay as they are. State shared between functions is an
+  effect handler's job.
+- **Bound arguments instead of declared captures:** a compiler lifts a closure's free variables into
+  its first parameters, so `.function` lines don't change, and `BIND` is partial application too.
+- **`APPLY` carries the count,** so `load` checks every register it reads, and the result lands
+  where `CALL`, `HANDLE` and `RESUME` put theirs.
+- **Not to the host yet:** a host has no way to call one until calls from the host into the script
+  exist.
+
+**The trade:** a closure can't see a variable change after it was made; a language with mutable
+captured variables compiles them to a handler's state or passes them explicitly.
+
+**Rules out, for now:** shared mutable cells, function values to or from the host, and tail calls.

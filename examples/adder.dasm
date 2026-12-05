@@ -1,0 +1,19 @@
+; make_adder returns add with its first argument bound: a closure.
+; Prints: 15
+
+.function main 0 3
+    LOADK   r0, 10
+    CALL    r0, make_adder      ; r0 = add with 10 bound
+    LOADK   r1, 5
+    APPLY   r0, 1               ; add(10, 5)
+    PRINT   r0                  ; 15
+    RETNIL
+
+.function make_adder 1 2        ; n in r0
+    FUNC    r1, add             ; r1 = <function>
+    BIND    r1, r0, 1           ; r1 = add with r0 bound as its first argument
+    RET     r1
+
+.function add 2 3
+    ADD     r2, r0, r1
+    RET     r2

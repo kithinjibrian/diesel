@@ -1,0 +1,76 @@
+/**
+ * What the instructions on function values do: `FUNC` makes one, `BIND`
+ * binds more of its arguments, and `APPLY` calls it in a frame of its own.
+ *
+ * Works on the run loop's registers and frames, which it is lent.
+ */
+
+import effects { Run };
+import instr { Instr };
+import load { Loaded };
+import stops { Fault };
+import value { Value, Closure, MAX_DEPTH };
+
+/**
+ * Runs `FUNC` or `BIND` of program `l` on the registers of the function
+ * whose window starts at `base`. Any other instruction changes nothing.
+ *
+ * Errors: `NotAFunction` when `BIND`'s register holds no function;
+ * `Arity` when it would bind more than the function takes; `TooBig` when
+ * the bound values would nest too deep.
+ */
+fun step(l: Loaded, i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
+    match i {
+        .Func(a, f) => {
+            stack[base + a as i64] = Value.Fn(Closure { function: f, bound: [] });
+        }
+        .Bind(a, b, n) => {
+            let c = closure("BIND", a, stack[base + a as i64])?;
+            let mut bound = c.bound;
+            for k in 0..n as i64 {
+                bound.push(stack[base + b as i64 + k]);
+            }
+            let takes = l.functions()[c.function].params();
+            if bound.len > takes as i64 {
+                return Err(Fault.Arity(l.name_of(c.function), takes, bound.len));
+            }
+            let v = Value.Fn(Closure { function: c.function, bound: bound });
+            if value.depth(v) > MAX_DEPTH {
+                return Err(Fault.TooBig("BIND", "values nested over {MAX_DEPTH} deep"));
+            }
+            stack[base + a as i64] = v;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/**
+ * Runs `APPLY rA, n`: starts the function in the running function's `rA`
+ * with its bound arguments followed by the `n` in `rA+1` onwards; its
+ * result will land in `rA`.
+ *
+ * Errors: `NotAFunction` when `rA` holds no function; `Arity` when the
+ * arguments in all aren't as many as it takes; `CallStackOverflow` when
+ * there are already `limit` frames.
+ */
+fun apply(l: Loaded, mut run: Run, limit: i64, a: u8, n: u8): Result<(), Fault> {
+    let base = run.frames[run.frames.len - 1].base;
+    let c = closure("APPLY", a, run.stack[base + a as i64])?;
+    let takes = l.functions()[c.function].params();
+    let given = c.bound.len + n as i64;
+    if given != takes as i64 {
+        return Err(Fault.Arity(l.name_of(c.function), takes, given));
+    }
+    let mut args = c.bound;
+    for k in 0..n as i64 {
+        args.push(run.stack[base + a as i64 + 1 + k]);
+    }
+    effects.enter(l, mut run, limit, c.function, args, a, -1)
+}
+
+/** Returns the function value register `r` holds, for instruction `name`. */
+fun closure(name: string, r: u8, v: Value): Result<Closure, Fault> = match v {
+    .Fn(c) => Ok(c),
+    other => Err(Fault.NotAFunction(name, r, other)),
+};

@@ -20,6 +20,7 @@ import asm_operands {
     count,
     reg,
     boolean,
+    small,
     check_name,
     name_at,
     expect_end,
@@ -51,6 +52,8 @@ enum Pending {
     Ready(Instr),
     /** A `CALL`: the register, and the function, which may be written later. */
     Call(u8, Callee),
+    /** A `FUNC`: the register, and the function, which may be written later. */
+    Func(u8, Callee),
     /** A `JMP` to a target. */
     Jump(Target),
     /** A `JMPF`: the register tested, and the target. */
@@ -384,6 +387,18 @@ fun read_instruction(
         "RESUME" => {
             count(mnemonic, at, o, 1)?;
             ready(Instr.Resume(reg(o[0])?))
+        }
+        "FUNC" => {
+            count(mnemonic, at, o, 2)?;
+            Ok(Pending.Func(reg(o[0])?, callee(o[1])?))
+        }
+        "BIND" => {
+            count(mnemonic, at, o, 3)?;
+            ready(Instr.Bind(reg(o[0])?, reg(o[1])?, small(o[2])?))
+        }
+        "APPLY" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.Apply(reg(o[0])?, small(o[1])?))
         }
         _ => Err(fail(at, AsmProblem.UnknownMnemonic(mnemonic))),
     }

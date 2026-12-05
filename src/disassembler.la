@@ -150,6 +150,9 @@ fun line(
     .HasF(a, b, c) => op("HASF", [reg(a), reg(b), reg(c)]),
     .Handle(a, h) => op("HANDLE", [reg(a), "h{h}"]),
     .Resume(a) => op("RESUME", [reg(a)]),
+    .Func(a, f) => op("FUNC", [reg(a), names[f]]),
+    .Bind(a, b, n) => op("BIND", [reg(a), reg(b), "{n}"]),
+    .Apply(a, n) => op("APPLY", [reg(a), "{n}"]),
 };
 
 /**

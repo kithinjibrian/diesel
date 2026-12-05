@@ -5,7 +5,7 @@
  * Doesn't decide what the bytes mean: the formats that use it do.
  */
 
-import value { Value, Field, Continuation, ContFrame, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
+import value { Value, Field, Continuation, ContFrame, Closure, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
 
 /** A value's tag in bytes: what kind of value follows. */
 const TAG_NIL: u8 = 0;
@@ -18,6 +18,10 @@ const TAG_ARR: u8 = 6;
 const TAG_REC: u8 = 7;
 /** A continuation: read back only among a saved run's registers, since the host never sees one. */
 const TAG_CONT: u8 = 8;
+/** A function value: read back only among a saved run's registers, as a continuation is. */
+const TAG_FN: u8 = 9;
+/** The most arguments a function value may have bound: the most parameters a function has. */
+const MAX_BOUND: i64 = 65_535;
 
 /** Adds `n` as 2 little-endian bytes. */
 fun put_u16(mut out: u8[], n: u16) {
@@ -96,6 +100,14 @@ fun put_value(mut out: u8[], v: Value) {
             }
             put_len(mut out, k.registers.len);
             for v of k.registers {
+                put_value(mut out, v);
+            }
+        }
+        .Fn(c) => {
+            out.push(TAG_FN);
+            put_u16(mut out, c.function);
+            put_len(mut out, c.bound.len);
+            for v of c.bound {
                 put_value(mut out, v);
             }
         }
@@ -259,6 +271,22 @@ impl Reader {
                 registers.push(self.nested(0, conts + 1)?);
             }
             Ok(Value.Cont(Continuation { frames: frames, registers: registers, at: at }))
+        }
+        // Bound arguments nest as an array's elements do.
+        t if t == TAG_FN && conts >= 0 => {
+            if depth >= MAX_DEPTH {
+                return Err(ReadError.BadValue("values nest over {MAX_DEPTH} deep"));
+            }
+            let function = self.short()?;
+            let n = self.len()?;
+            if n > MAX_BOUND {
+                return Err(ReadError.BadValue("a function has over {MAX_BOUND} arguments bound"));
+            }
+            let mut bound: Value[] = [];
+            for _ in 0..n {
+                bound.push(self.nested(depth + 1, conts)?);
+            }
+            Ok(Value.Fn(Closure { function: function, bound: bound }))
         }
         t if t == TAG_ARR || t == TAG_REC => {
             if depth >= MAX_DEPTH {

@@ -62,7 +62,7 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
         return Err("it holds {stack.len} registers, but its frames need {end}");
     }
     for i in 0..frames.len - 1 {
-        if !started(program, frames[i], frames[i + 1]) {
+        if !started(program, stack, frames[i], frames[i + 1]) {
             return Err(
                 "frame {i} isn't paused just after a call of the frame above it",
             );
@@ -109,9 +109,11 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
  * way the VM starts frames: a `CALL` of its function; a `HANDLE` of its
  * handler's body, or of a handler with a clause it runs, once the body
  * performed; a `RESUME` of a handled frame, or of one that performed and
- * whose clause it runs.
+ * whose clause it runs; an `APPLY` of the function value still in its
+ * register, given as many arguments as it takes. `registers` holds the
+ * frames' windows.
  */
-fun started(program: Loaded, f: Frame, g: Frame): bool {
+fun started(program: Loaded, registers: Value[], f: Frame, g: Frame): bool {
     let handlers = program.handlers();
     let runs_clause = fun(h: u16): bool = handlers[h].clauses.iter().any(
         fun(c) = c.function == g.function,
@@ -127,6 +129,11 @@ fun started(program: Loaded, f: Frame, g: Frame): bool {
             handlers.iter().any(fun(h) = h.clauses.iter().any(fun(c) = c.function == g.function))
         } else {
             handlers[g.handler].body == g.function
+        },
+        // The function value stays in `rA` until the call returns into it.
+        .Some(.Apply(a, n)) => a == g.result && g.handler < 0 && match registers[f.base + a as i64] {
+            .Fn(c) => c.function == g.function && c.bound.len + n as i64 == program.functions()[g.function].params() as i64,
+            _ => false,
         },
         _ => false,
     }
@@ -159,7 +166,8 @@ fun before(program: Loaded, f: Frame): Option<Instr> {
 
 /**
  * Checks a value read back from bytes: no string over 1 MiB at any depth,
- * and every continuation in it one the VM could have captured.
+ * every continuation in it one the VM could have captured, and every
+ * function value naming a function, with no more bound than it takes.
  */
 fun check_value(program: Loaded, limit: i64, v: Value): Result<(), string> {
     match v {
@@ -177,6 +185,22 @@ fun check_value(program: Loaded, limit: i64, v: Value): Result<(), string> {
             Ok(())
         }
         .Cont(k) => check_continuation(program, limit, k),
+        .Fn(c) => {
+            let functions = program.functions();
+            if c.function as i64 >= functions.len {
+                return Err("a function value names function {c.function}, which doesn't exist");
+            }
+            let takes = functions[c.function].params();
+            if c.bound.len > takes as i64 {
+                return Err(
+                    "a function value binds {c.bound.len} arguments, but its function takes {takes}",
+                );
+            }
+            for x of c.bound {
+                check_value(program, limit, x)?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -223,7 +247,7 @@ fun check_continuation(program: Loaded, limit: i64, k: Continuation): Result<(),
         return Err("a continuation's first frame isn't one a handler runs");
     }
     for i in 0..n - 1 {
-        if !started(program, frames[i], frames[i + 1]) {
+        if !started(program, k.registers, frames[i], frames[i + 1]) {
             return Err(
                 "a continuation's frame {i} isn't paused just after a call of the one above it",
             );

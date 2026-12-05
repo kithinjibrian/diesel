@@ -12,15 +12,17 @@
  * answer.
  */
 
-import value { Value, broken, holds_continuation };
+import value { Value, broken };
 import load { Loaded };
 import bind { Binding, Bindings, BindError };
 import stops { RunError, Fault, Stop, Call, Logged, Frame };
+import host_calls { HostCalls };
 import instr { Instr };
 import compound;
 import effects { Run };
 import text;
 import numbers;
+import functions;
 
 /** What running one instruction leads to: the next one, the end, or a wait for a host call. */
 enum Step {
@@ -35,23 +37,14 @@ const FRAME_LIMIT: i64 = 10_000;
 /** The machine: a loaded program and everything it changes as it runs. */
 public struct Vm {
     private program: Loaded,
-    /** How each host operation is answered, by its number in the operations section. */
-    private bindings: Binding[],
+    /** Its calls to the host: their bindings, the one waiting, and those answered inline. */
+    private host: HostCalls,
     /** The functions running and their registers. */
     private run: Run,
     /** Every line `PRINT` has written, in order. */
     private output: string[],
     /** The most frames there may be at once, the entry's included. */
     private frame_limit: i64,
-    /**
-     * Where in the stack the register waiting for an answer is, and the
-     * call it waits on; `None` when nothing is waiting.
-     */
-    private waiting: Option<(i64, Call)>,
-    /** How many host calls the run has made, inline ones and the waiting one included. */
-    private calls: i64,
-    /** Inline calls answered since `take_calls` last gave them out, in order. */
-    private inline: Logged[],
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
     /** The most instructions each `run` or `resume` may run; `None` for no limit. */
@@ -85,16 +78,13 @@ impl Vm {
         let entry = l.functions()[l.entry()];
         Ok(Self {
             program: l,
-            bindings: bindings,
+            host: HostCalls.new(bindings),
             run: Run {
                 frames: [Frame { function: l.entry(), ip: 0, base: 0, result: 0, handler: -1 }],
                 stack: [Value.Nil; entry.registers() as i64],
             },
             output: [],
             frame_limit: if limit < 1 { 1 } else { limit },
-            waiting: None,
-            calls: 0,
-            inline: [],
             finished: false,
             budget: None,
             paused: false,
@@ -118,13 +108,10 @@ impl Vm {
     ): Self {
         let mut machine = Self {
             program: l,
-            bindings: bindings,
+            host: HostCalls.restored(bindings, calls, inline),
             run: Run { frames: frames, stack: stack },
             output: output,
             frame_limit: limit,
-            waiting: None,
-            calls: calls,
-            inline: inline,
             finished: false,
             budget: None,
             paused: false,
@@ -135,8 +122,8 @@ impl Vm {
             let top = frames[frames.len - 1];
             match l.functions()[top.function].code()[top.ip - 1] {
                 .Perform(a, h) => {
-                    let c = machine.call_for(a, h, calls - 1);
-                    machine.waiting = Some((top.base + a as i64, c));
+                    let c = host_calls.call_for(l, machine.run, a, h, calls - 1);
+                    machine.host.wait(top.base + a as i64, c);
                 }
                 _ => {}
             }
@@ -146,12 +133,12 @@ impl Vm {
 
     /** Binds this VM's host functions again: for a run replay moved. */
     fun rebind(mut self, bindings: Binding[]) {
-        self.bindings = bindings;
+        self.host.rebind(bindings);
     }
 
     /** Adds an inline call answered for this VM from outside it: for replay. */
     fun record(mut self, c: Logged) {
-        self.inline.push(c);
+        self.host.record(c);
     }
 
     /**
@@ -167,7 +154,7 @@ impl Vm {
     fun is_paused(self): bool = self.paused;
 
     /** Returns the host call the run waits on, if it waits on one. */
-    public fun waiting(self): Option<Call> = match self.waiting {
+    public fun waiting(self): Option<Call> = match self.host.waiting() {
         .Some((_, c)) => Some(c),
         .None => None,
     };
@@ -179,17 +166,13 @@ impl Vm {
      * Returns the inline calls answered since this was last asked, in
      * order, each once: for a host to add to its call log.
      */
-    public fun take_calls(mut self): Logged[] {
-        let out = self.inline;
-        self.inline = [];
-        out
-    }
+    public fun take_calls(mut self): Logged[] = self.host.take();
 
     /** Returns the inline calls not yet taken, for `snapshot` to save. */
-    fun inline(self): Logged[] = self.inline;
+    fun inline(self): Logged[] = self.host.inline();
 
     /** Returns how many host calls the run has made, the waiting one included. */
-    fun calls(self): i64 = self.calls;
+    fun calls(self): i64 = self.host.calls();
 
     /** Returns the program this VM runs. */
     fun program(self): Loaded = self.program;
@@ -204,7 +187,7 @@ impl Vm {
     fun frame_limit(self): i64 = self.frame_limit;
 
     /** Returns whether a host call is waiting for its answer. */
-    fun is_waiting(self): bool = self.waiting.is_some();
+    fun is_waiting(self): bool = self.host.waiting().is_some();
 
     /** Returns whether the program has returned or stopped at a fault. */
     fun is_finished(self): bool = self.finished;
@@ -222,7 +205,7 @@ impl Vm {
         if self.finished {
             return Err(self.misuse(Fault.Finished));
         }
-        match self.waiting {
+        match self.host.waiting() {
             .Some((_, c)) => {
                 return Err(self.misuse(Fault.StillWaiting(c.name)));
             }
@@ -244,7 +227,7 @@ impl Vm {
         if self.finished {
             return Err(self.misuse(Fault.Finished));
         }
-        match self.waiting {
+        match self.host.waiting() {
             .Some((at, c)) => {
                 match broken(answer) {
                     .Some(why) => {
@@ -253,7 +236,7 @@ impl Vm {
                     .None => {}
                 }
                 self.run.stack[at] = answer;
-                self.waiting = None;
+                self.host.answered();
             }
             .None => {
                 return Err(self.misuse(Fault.NotWaiting));
@@ -369,6 +352,14 @@ impl Vm {
             .Resume(a) => {
                 effects.resume(mut self.run, self.frame_limit, a)?;
             }
+            .Func(_, _) | .Bind(_, _, _) => {
+                let (l, base) = (self.program, self.base());
+                functions.step(l, i, mut self.run.stack, base)?;
+            }
+            .Apply(a, n) => {
+                let l = self.program;
+                functions.apply(l, mut self.run, self.frame_limit, a, n)?;
+            }
         }
         Ok(Step.Next)
     }
@@ -379,7 +370,7 @@ impl Vm {
      * none, a host operation goes to the host.
      *
      * Errors: `Unhandled` for a script operation no handler takes; as
-     * `call_host`'s.
+     * `HostCalls.call`'s.
      */
     fun perform(mut self, a: u8, op: u16): Result<Step, Fault> {
         let declared = self.program.ops()[op];
@@ -391,54 +382,17 @@ impl Vm {
                 Ok(Step.Next)
             }
             .None => if declared.host {
-                self.call_host(a, op)
+                let (l, run) = (self.program, self.run);
+                match self.host.call(l, run, a, op)? {
+                    .Now(answer) => {
+                        self.set(a, answer);
+                        Ok(Step.Next)
+                    }
+                    .Later(c) => Ok(Step.Yield(c)),
+                }
             } else {
                 Err(Fault.Unhandled(declared.name))
             },
-        }
-    }
-
-    /**
-     * Calls host operation `h` with the running function's registers `a`
-     * onwards: runs its closure and puts the answer in `a`, or, bound to
-     * yield, remembers that `a` waits and stops.
-     *
-     * Errors: `ToHost` when the arguments hold a continuation; `BadAnswer`
-     * when a closure answers with a value that breaks a rule values keep.
-     */
-    fun call_host(mut self, a: u8, h: u16): Result<Step, Fault> {
-        let c = self.call_for(a, h, self.calls);
-        if c.args.iter().any(fun(v) = holds_continuation(v)) {
-            return Err(Fault.ToHost(c.name));
-        }
-        self.calls += 1;
-        match self.bindings[h] {
-            .Inline(f) => {
-                let answer = f(c.args);
-                match broken(answer) {
-                    .Some(why) => Err(Fault.BadAnswer(c.name, why)),
-                    .None => {
-                        self.set(a, answer);
-                        self.inline.push(Logged { name: c.name, args: c.args, answer: answer });
-                        Ok(Step.Next)
-                    }
-                }
-            }
-            .Yield => {
-                self.waiting = Some((self.base() + a as i64, c));
-                Ok(Step.Yield(c))
-            }
-        }
-    }
-
-    /** Builds call `seq` of host operation `op`, with the arguments in the running function's `a` onwards. */
-    fun call_for(self, a: u8, op: u16, seq: i64): Call {
-        let declared = self.program.ops()[op];
-        Call {
-            seq: seq,
-            op: op,
-            name: declared.name,
-            args: effects.args(self.run, a, declared.params),
         }
     }
 

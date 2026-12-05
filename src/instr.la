@@ -46,6 +46,9 @@ const OP_GETF: u8 = 32;
 const OP_HASF: u8 = 33;
 const OP_HANDLE: u8 = 34;
 const OP_RESUME: u8 = 35;
+const OP_FUNC: u8 = 36;
+const OP_BIND: u8 = 37;
+const OP_APPLY: u8 = 38;
 
 /** One instruction, decoded: what it does and the operands it names. */
 public enum Instr {
@@ -123,6 +126,12 @@ public enum Instr {
     Handle(u8, u16),
     /** Resumes the continuation in `rA` with the value in `rA+1`; what it returns lands in `rA`. */
     Resume(u8),
+    /** `rA` = function `Bx` as a value, nothing bound */
+    Func(u8, u16),
+    /** `rA` = the function in `rA` with the `C` values in `rB` onwards bound after those it has */
+    Bind(u8, u8, u8),
+    /** Calls the function in `rA` with its bound arguments, then the `B` values in `rA+1` onwards; the result lands in `rA`. */
+    Apply(u8, u8),
 } with Eq
 
 /** Why an instruction can't be turned into a word. */
@@ -280,6 +289,9 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .HasF(a, b, c) => Ok(abc(OP_HASF, a, b, c)),
     .Handle(a, h) => Ok(abx(OP_HANDLE, a, h)),
     .Resume(a) => Ok(abc(OP_RESUME, a, 0, 0)),
+    .Func(a, f) => Ok(abx(OP_FUNC, a, f)),
+    .Bind(a, b, n) => Ok(abc(OP_BIND, a, b, n)),
+    .Apply(a, n) => Ok(abc(OP_APPLY, a, n, 0)),
 };
 
 /**
@@ -376,6 +388,12 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.Resume(a))
+        }
+        op if op == OP_FUNC => Ok(Instr.Func(a, bx_of(w))),
+        op if op == OP_BIND => Ok(Instr.Bind(a, b, c)),
+        op if op == OP_APPLY => {
+            unused(op, c)?;
+            Ok(Instr.Apply(a, b))
         }
         op => Err(DecodeError.UnknownOpcode(op)),
     }

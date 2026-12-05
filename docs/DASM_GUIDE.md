@@ -51,7 +51,8 @@ The host can answer a call in two ways, and the script calls both the same way:
 A register holds one of: an integer (64-bit), `true` or `false`, a string, `nil`, an **array**
 (values by position), a **record** (values by name), an **error** (a failure, with its reason), or
 a **continuation** (the paused rest of a computation, which only a handler is given; it prints as
-`<continuation>`).
+`<continuation>`), or a **function** (a function with some of its arguments bound; it prints as
+`<function>`).
 
 Only `false`, `nil` and errors count as false in a test. `0` and `""` count as true. An error
 prints as `error: why`; find one with `ISERR` when the reason matters.
@@ -82,6 +83,9 @@ target register; any other register holding the old value still holds the old on
 | `PERFORM rA, op` | perform operation `op` with arguments from `rA` onwards (as many as it declares): the nearest handler with a clause for it takes it, or else the host; the answer lands in `rA` |
 | `HANDLE rA, h` | call handler `h`'s body with arguments from `rA` onwards, under the handler; the result lands in `rA` |
 | `RESUME rA` | carry on the continuation in `rA` with the value in `rA+1`; what the handled body returns lands in `rA` |
+| `FUNC rA, name` | `rA` = function `name` as a value, nothing bound |
+| `BIND rA, rB, n` | `rA` = the function in `rA` with the `n` values from `rB` onwards bound after those it has |
+| `APPLY rA, n` | call the function in `rA` with its bound arguments, then `n` from `rA+1` onwards; the result lands in `rA` |
 | `ISERR rA, rB` | `rA` = whether `rB` is an error |
 | `PRINT rA` | write `rA` as a line of output |
 | `CONCAT rA, rB, rC` | join two strings |
@@ -141,6 +145,28 @@ each is answered.
   `.effect` no handler takes stops the program.
 - A continuation can't be passed to the host. A run holding one saves like any other, while a
   clause waits on the host with it (`examples/later.dasm`).
+
+## Functions as values
+
+`FUNC` puts a function in a register, `BIND` fixes its first arguments, and `APPLY` calls it. A
+function with arguments bound is a closure:
+
+```
+.function make_adder 1 2        ; n in r0
+    FUNC    r1, add
+    BIND    r1, r0, 1           ; add with n bound as its first argument
+    RET     r1                  ; the caller APPLYs it to one more argument
+```
+
+- **A closure holds copies.** Changing a register after `BIND` doesn't change what was bound. For
+  state several functions share, use a handler.
+- **To compile a closure,** make its free variables its first parameters, and bind them.
+- `APPLY` stops the program with `NotAFunction` when the register holds no function, and with
+  `Arity` when the arguments, bound and given, aren't as many as the function takes; `BIND` with
+  `Arity` when it would bind more.
+- A function value can be stored, passed, returned, given to a handler and saved with a run, but
+  not passed to the host. Two are equal when they hold the same function and equal bound values.
+- `examples/adder.dasm` and `examples/map.dasm`.
 
 ## Patterns
 

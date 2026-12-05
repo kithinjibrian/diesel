@@ -86,6 +86,7 @@ fun resolve(
 ): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
+    .Func(a, c) => Ok(Instr.Func(a, function_number(reading, c)?)),
     .Perform(a, name, token) => Ok(
         Instr.Perform(a, numbered_name(reading.declared.op_numbers, name, token, "an operation")?),
     ),

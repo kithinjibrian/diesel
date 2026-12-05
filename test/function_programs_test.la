@@ -1,0 +1,89 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.instr { Instr };
+import diesel.load { LoadError, Problem };
+import diesel.program { Program, Function };
+
+// FUNC, BIND and APPLY in a program: encoded, assembled, printed back and
+// checked before anything runs.
+
+fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
+    params: params,
+    registers: registers,
+    code: is.map(fun(i) = instr.encode(i).unwrap()),
+};
+
+fun with_functions(functions: Function[]): Program = Program {
+    constants: [],
+    functions: functions,
+    ops: [],
+    handlers: [],
+    entry: 0,
+    names: [],
+};
+
+fun error_of(p: Program): LoadError = match load.load(p) {
+    .Ok(_) => panic("the program loaded, but it should have been refused"),
+    .Err(e) => e,
+};
+
+@test
+fun the_instructions_encode_and_decode() {
+    for i of [Instr.Func(3, 513), Instr.Bind(1, 2, 3), Instr.Apply(4, 2)] {
+        assert_eq(instr.decode(instr.encode(i).unwrap()), Ok(i));
+    }
+}
+
+fun source(): string[] = [
+    ".function main 0 3",
+    "    FUNC     r0, add",
+    "    LOADK    r1, 10",
+    "    BIND     r0, r1, 1",
+    "    LOADK    r1, 5",
+    "    APPLY    r0, 1",
+    "    RET      r0",
+    "",
+    ".function add 2 3",
+    "    ADD      r2, r0, r1",
+    "    RET      r2",
+];
+
+@test
+fun the_instructions_assemble_and_print_back_as_their_own_text() {
+    let p = assembler.assemble(source().join("\n")).unwrap();
+    assert_eq(p.functions[0].code[0], instr.encode(Instr.Func(0, 1)).unwrap());
+    assert_eq(p.functions[0].code[2], instr.encode(Instr.Bind(0, 1, 1)).unwrap());
+    assert_eq(p.functions[0].code[4], instr.encode(Instr.Apply(0, 1)).unwrap());
+    let text = disassembler.disassemble(p).unwrap();
+    assert_eq(text, source().join("\n") + "\n");
+    assert_eq(assembler.assemble(text), Ok(p));
+}
+
+@test
+fun func_naming_no_function_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.Func(0, 9), Instr.RetNil])]);
+    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoFunction(9) });
+}
+
+@test
+fun func_into_a_register_past_the_window_is_refused() {
+    let p = with_functions([function(0, 1, [Instr.Func(1, 0), Instr.RetNil])]);
+    assert_eq(error_of(p).problem, Problem.RegisterOutside(1));
+}
+
+@test
+fun bind_reading_past_the_window_is_refused() {
+    let p = with_functions([function(0, 2, [Instr.Bind(0, 1, 2), Instr.RetNil])]);
+    assert_eq(error_of(p).problem, Problem.ArgumentsOutside(1, 2));
+    let fits = with_functions([function(0, 2, [Instr.Bind(0, 1, 1), Instr.RetNil])]);
+    assert(load.load(fits).is_ok());
+}
+
+@test
+fun apply_reading_past_the_window_is_refused() {
+    // APPLY r0, 2 reads the function in r0 and arguments in r1 and r2.
+    let p = with_functions([function(0, 2, [Instr.Apply(0, 2), Instr.RetNil])]);
+    assert_eq(error_of(p).problem, Problem.ArgumentsOutside(0, 3));
+    let fits = with_functions([function(0, 3, [Instr.Apply(0, 2), Instr.RetNil])]);
+    assert(load.load(fits).is_ok());
+}

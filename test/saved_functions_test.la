@@ -1,0 +1,153 @@
+import diesel.bind { Bindings };
+import diesel.call_log { CallLog, LogRestoreError };
+import diesel.runner;
+import diesel.snapshot { RestoreError };
+import diesel.stops { Stop, Logged };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Saving a run that holds function values: they are saved and restored,
+// and a restored one is checked against the program.
+
+/** Binds 7 into add, waits on the host, then applies it to the answer. */
+fun text(): string = [
+    ".host wait 0",
+    ".function main 0 3",
+    "    FUNC    r0, add",
+    "    LOADK   r1, 7",
+    "    BIND    r0, r1, 1",
+    "    PERFORM r1, wait",
+    "    APPLY   r0, 1",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function add 2 3",
+    "    ADD     r2, r0, r1",
+    "    RET     r2",
+].join("\n");
+
+/** Waits on the host inside a frame APPLY started. */
+fun inside(): string = [
+    ".host wait 0",
+    ".function main 0 2",
+    "    FUNC    r0, ask",
+    "    LOADK   r1, 1",
+    "    APPLY   r0, 1",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function ask 1 3",
+    "    PERFORM r1, wait",
+    "    ADD     r2, r0, r1",
+    "    RET     r2",
+].join("\n");
+
+fun bound(): Bindings = Bindings.new().yielding("wait");
+
+fun saved_at_wait(t: string): u8[] {
+    let mut m = Vm.new(runner.prepared(t).unwrap(), bound()).unwrap();
+    let _ = m.run();
+    snapshot.save(m).unwrap()
+}
+
+fun restored(t: string, b: u8[]): Result<Vm, RestoreError> = snapshot.restore(
+    runner.prepared(t).unwrap(),
+    bound(),
+    b,
+);
+
+/** Where the first function value's tag is in saved bytes: tag 9, then function `f` as two bytes. */
+fun tag_at(b: u8[], f: u8): i64 {
+    for at in 0..b.len - 2 {
+        if b[at] == 9 && b[at + 1] == f && b[at + 2] == 0 {
+            return at;
+        }
+    }
+    panic("no function value in the bytes")
+}
+
+fun impossible(r: Result<Vm, RestoreError>): bool = match r {
+    .Err(.Impossible(_)) => true,
+    _ => false,
+};
+
+@test
+fun a_run_holding_a_function_value_saves_restores_and_applies_it() {
+    let mut m = restored(text(), saved_at_wait(text())).unwrap();
+    assert_eq(m.resume(Value.Int(5)), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["12"]);
+}
+
+@test
+fun a_run_waiting_inside_a_frame_apply_started_saves_and_restores() {
+    let mut m = restored(inside(), saved_at_wait(inside())).unwrap();
+    assert_eq(m.resume(Value.Int(41)), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["42"]);
+}
+
+@test
+fun a_function_value_naming_no_function_is_refused() {
+    let mut b = saved_at_wait(text());
+    let at = tag_at(b, 1);
+    b[at + 1] = 9;
+    assert(impossible(restored(text(), b)));
+}
+
+@test
+fun a_function_value_with_more_bound_than_it_takes_is_refused() {
+    let b = saved_at_wait(text());
+    let at = tag_at(b, 1);
+    // add takes 2; binding 7 three times is one too many. After the tag and
+    // the function's two bytes come the count (four bytes) and each bound
+    // value: int 7 is its tag and eight bytes.
+    let (count, value, after) = (at + 3, at + 7, at + 16);
+    let mut more: u8[] = [];
+    for i in 0..count {
+        more.push(b[i]);
+    }
+    let count_bytes: u8[] = [3, 0, 0, 0];
+    for n of count_bytes {
+        more.push(n);
+    }
+    for _ in 0..3 {
+        for i in value..after {
+            more.push(b[i]);
+        }
+    }
+    for i in after..b.len {
+        more.push(b[i]);
+    }
+    assert(impossible(restored(text(), more)));
+}
+
+@test
+fun a_frame_apply_did_not_start_is_refused() {
+    // The function value in the frame below names main, not ask.
+    let mut b = saved_at_wait(inside());
+    let at = tag_at(b, 1);
+    b[at + 1] = 0;
+    assert(impossible(restored(inside(), b)));
+}
+
+@test
+fun no_change_to_one_byte_of_a_run_holding_a_function_makes_one_that_panics() {
+    let b = saved_at_wait(text());
+    for at in 0..b.len {
+        let tos: u8[] = [0, 1, 9, 255];
+        for to of tos {
+            let mut changed = b;
+            changed[at] = to;
+            let _ = restored(text(), changed);
+        }
+    }
+}
+
+@test
+fun the_call_log_never_reads_a_function_value() {
+    let mut log = CallLog.new();
+    log.add(Logged { name: "wait", args: [], answer: Value.Int(1) });
+    let mut b = log.save();
+    // The answer's tag: after the header (9 bytes), "wait" (8) and the argument count (4).
+    let answer = 9 + 8 + 4;
+    assert_eq(b[answer], 3);
+    b[answer] = 9;
+    assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 9)));
+}

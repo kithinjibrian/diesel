@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## A register can hold a function, with some of its arguments bound
+
+- `FUNC rA, name` puts a function in a register; `BIND rA, rB, n` binds its next `n` arguments,
+  copied from `rB` onwards; `APPLY rA, n` calls it with its bound arguments and `n` more, the
+  result in `rA`. A function with arguments bound is a closure (`examples/adder.dasm`,
+  `examples/map.dasm`).
+- A function value prints as `<function>`, compares by function and bound values, nests like an
+  array, and can be stored, passed, returned, given to a handler and saved with a run. It can't
+  be passed to the host (`ToHost`), nor be a host's answer.
+- New faults: `NotAFunction`, and `Arity` for the wrong number of arguments.
+- Saved runs are version 11: a function value is saved, and checked on restore, as is a frame an
+  `APPLY` started. The call log never holds one.
+- Inside the VM, its calls to the host moved into their own module.
+
 ## A started host call has a deadline of its own
 
 - A started call can have a deadline (`NAME=SECONDS` or `NAME=argN`), counted from when it

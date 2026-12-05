@@ -11,7 +11,8 @@
  * - `bind` holds what a host gives the host operations a program declares:
  *   a closure to run inline, or a stop until the host answers;
  * - `vm` runs a loaded program, `effects` starts calls and moves frames
- *   into continuations and back for its handlers, and `stops` holds what
+ *   into continuations and back for its handlers, `host_calls` makes its
+ *   calls to the host, `functions` runs its function values, and `stops` holds what
  *   running gives back;
  * - `snapshot` saves a run as bytes and restores it, checked by
  *   `restore_check`, using the formats of `bytes` and the program's

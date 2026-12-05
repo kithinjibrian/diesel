@@ -192,7 +192,7 @@ fun an_unknown_state_or_value_tag_is_refused() {
     // The last register written is the last value of the stack, just before the output count:
     // find a value tag by changing the first stack value's tag.
     let first_value = HEADER + 3 * 12 + 4;
-    assert_eq(refused(nested(), with_byte(b, first_value, 9)), RestoreError.BadTag("a value", 9));
+    assert_eq(refused(nested(), with_byte(b, first_value, 10)), RestoreError.BadTag("a value", 10));
 }
 
 @test

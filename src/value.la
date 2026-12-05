@@ -6,7 +6,7 @@
 
 /**
  * A value in a register: an int, a bool, a string, an error, nil, an
- * array, a record or a continuation.
+ * array, a record, a continuation or a function.
  */
 public enum Value {
     /** A 64-bit whole number. Instructions say whether to read it as signed. */
@@ -33,6 +33,20 @@ public enum Value {
      * program makes one, and it never reaches the host.
      */
     Cont(Continuation),
+    /**
+     * A function, with the first arguments it was given bound: what `FUNC`
+     * and `BIND` make and `APPLY` calls. Holds copies, never changed. Only
+     * a running program makes one, and it never reaches the host.
+     */
+    Fn(Closure),
+} with Key
+
+/** A function as a value: which one, and the arguments bound to its first parameters, in order. */
+public struct Closure {
+    /** The function's number in the program. */
+    function: u16,
+    /** The values bound to its first parameters; never more than it takes. */
+    bound: Value[],
 } with Key
 
 /**
@@ -69,10 +83,14 @@ const MAX_FIELDS: i64 = 1_024;
 /** How deep arrays and records may nest: a value inside 32 others is the deepest. */
 const MAX_DEPTH: i64 = 32;
 
-/** Returns how deep a value nests: 0 for a scalar, one more than its deepest part for an array or record. */
+/**
+ * Returns how deep a value nests: 0 for a scalar, one more than its
+ * deepest part for an array, a record or a function's bound arguments.
+ */
 fun depth(v: Value): i64 = match v {
     .Arr(items) => 1 + items.iter().fold(0, fun(d, x) = bigger(d, depth(x))),
     .Rec(fields) => 1 + fields.iter().fold(0, fun(d, f) = bigger(d, depth(f.value))),
+    .Fn(c) => 1 + c.bound.iter().fold(0, fun(d, x) = bigger(d, depth(x))),
     _ => 0,
 };
 
@@ -101,6 +119,7 @@ fun inner(v: Value): string = match v {
     .Arr(items) => "[" + items.map(fun(x) = inner(x)).join(", ") + "]",
     .Rec(fields) => "{{" + fields.map(fun(f) = "{f.name}: {inner(f.value)}").join(", ") + "}}",
     .Cont(_) => "<continuation>",
+    .Fn(_) => "<function>",
 };
 
 impl Value {
@@ -115,7 +134,8 @@ impl Value {
 
     /**
      * Returns the name of the value's kind, for messages: `int`, `bool`,
-     * `string`, `error`, `nil`, `array`, `record` or `continuation`.
+     * `string`, `error`, `nil`, `array`, `record`, `continuation` or
+     * `function`.
      */
     public fun kind(self): string = match self {
         .Int(_) => "int",
@@ -126,6 +146,7 @@ impl Value {
         .Arr(_) => "array",
         .Rec(_) => "record",
         .Cont(_) => "continuation",
+        .Fn(_) => "function",
     };
 }
 
@@ -144,6 +165,7 @@ fun broken_at(v: Value, depth: i64): Option<string> {
     match v {
         .Str(s) | .Err(s) if s.len > MAX_STRING_BYTES => Some("a string over 1 MiB"),
         .Cont(_) => Some("a continuation"),
+        .Fn(_) => Some("a function"),
         .Arr(items) => {
             if depth >= MAX_DEPTH {
                 return Some("values nested over {MAX_DEPTH} deep");
@@ -186,11 +208,11 @@ fun broken_at(v: Value, depth: i64): Option<string> {
     }
 }
 
-/** Returns whether a value is, or holds, a continuation: one the host may not see. */
-fun holds_continuation(v: Value): bool = match v {
-    .Cont(_) => true,
-    .Arr(items) => items.iter().any(fun(x) = holds_continuation(x)),
-    .Rec(fields) => fields.iter().any(fun(f) = holds_continuation(f.value)),
+/** Returns whether a value is, or holds, a continuation or a function: what the host may not see. */
+fun script_only(v: Value): bool = match v {
+    .Cont(_) | .Fn(_) => true,
+    .Arr(items) => items.iter().any(fun(x) = script_only(x)),
+    .Rec(fields) => fields.iter().any(fun(f) = script_only(f.value)),
     _ => false,
 };
 
@@ -202,5 +224,6 @@ fun continuation_depth(v: Value): i64 = match v {
     .Cont(k) => 1 + k.registers.iter().fold(0, fun(d, x) = bigger(d, continuation_depth(x))),
     .Arr(items) => items.iter().fold(0, fun(d, x) = bigger(d, continuation_depth(x))),
     .Rec(fields) => fields.iter().fold(0, fun(d, f) = bigger(d, continuation_depth(f.value))),
+    .Fn(c) => c.bound.iter().fold(0, fun(d, x) = bigger(d, continuation_depth(x))),
     _ => 0,
 };

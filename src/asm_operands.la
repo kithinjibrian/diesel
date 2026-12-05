@@ -78,6 +78,15 @@ fun reg(t: Token): Result<u8, AsmError> {
     Err(fail(t, AsmProblem.Expected("a register, r0 to r255", "{t.kind}")))
 }
 
+/** Returns a count operand, written without a sign, 0 to 255: how many registers an instruction reads. */
+fun small(t: Token): Result<u8, AsmError> = match t.kind {
+    .Int(n, false) => match n.try_into<u8>() {
+        .Some(k) => Ok(k),
+        .None => Err(fail(t, AsmProblem.Expected("a count, 0 to 255", "{t.kind}"))),
+    },
+    _ => Err(fail(t, AsmProblem.Expected("a count, 0 to 255", "{t.kind}"))),
+};
+
 /** Returns a `LOADBOOL` operand: `true` or `false`. */
 fun boolean(t: Token): Result<bool, AsmError> = match t.kind {
     .Name(word) if word == "true" => Ok(true),

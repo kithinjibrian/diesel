@@ -1,0 +1,39 @@
+; map applies the function it is given to each element of an array. Main
+; passes it a closure that multiplies by 3.
+; Prints: [3, 6, 9]
+
+.function main 0 5
+    FUNC    r0, times
+    LOADK   r1, 3
+    BIND    r0, r1, 1           ; r0 = times with 3 bound
+    NEWARR  r1
+    LOADK   r2, 1
+    APPEND  r1, r2
+    LOADK   r2, 2
+    APPEND  r1, r2
+    LOADK   r2, 3
+    APPEND  r1, r2
+    CALL    r0, map             ; map(r0, r1)
+    PRINT   r0
+    RETNIL
+
+.function map 2 8               ; the function in r0, the array in r1
+    NEWARR  r2                  ; the results
+    LOADK   r3, 0               ; the index
+    LEN     r4, r1
+    LOADK   r7, 1
+loop:
+    LT      r5, r3, r4
+    JMPF    r5, done
+    MOVE    r5, r0
+    GETI    r6, r1, r3
+    APPLY   r5, 1               ; r5 = the function applied to element r3
+    APPEND  r2, r5
+    ADD     r3, r3, r7
+    JMP     loop
+done:
+    RET     r2
+
+.function times 2 3
+    MUL     r2, r0, r1
+    RET     r2
