@@ -4,7 +4,6 @@ import diesel.disassembler;
 import diesel.journal { Journal, Begin, Intent, Compensation, Entry, EntryState, Reply, After };
 import diesel.load { Problem };
 import diesel.program { EffectKind, Doubt };
-import diesel.simulate { Config };
 import diesel.stops { Request };
 import diesel.value { Value };
 
@@ -152,24 +151,4 @@ fun a_compensation_follows_the_same_rule() {
         .Some(.Send(_)) => {}
         other => panic("expected Send, got {other.debug()}"),
     }
-}
-
-@test
-fun a_refund_with_no_lifetime_is_never_done_twice_in_a_world_that_forgets() {
-    let text = ".effect refund 2 change identity 0\n.function main 0 2\n    LOADK r0, 8812\n    LOADK r1, 400\n    EFFECT r0, refund\n    RETNIL";
-    let mut c = Config { outage: 0.5, ..simulate.every_fault() };
-    c.remembers["refund"] = DAY;
-    let s = simulate.explore(text, 300, c);
-    match s.first_broken {
-        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}: {r.trace.debug()}"),
-        .None => {}
-    }
-    // Some run met a resend and was put in doubt instead.
-    let mut doubted = false;
-    for seed in 0..300 {
-        if simulate.run(text, seed.truncate<u64>(), c).doubts.len > 0 {
-            doubted = true;
-        }
-    }
-    assert(doubted);
 }

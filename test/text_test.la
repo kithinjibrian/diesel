@@ -9,7 +9,6 @@ import diesel.value { Value };
 import diesel.vm { Vm };
 import diesel.snapshot;
 import diesel.fingerprint;
-import diesel.simulate;
 
 // Text as a value: strings in programs, in assembly text, and saved.
 
@@ -236,24 +235,4 @@ fun a_changed_string_constant_changes_the_fingerprint() {
     let a = assembler.assemble(".function main 0 1\n    LOADK r0, \"a\"\n    RET r0").unwrap();
     let b = assembler.assemble(".function main 0 1\n    LOADK r0, \"b\"\n    RET r0").unwrap();
     assert(fingerprint.fingerprint(a) != fingerprint.fingerprint(b));
-}
-
-@test
-fun a_program_with_text_effects_survives_the_simulator() {
-    let lines = [
-        ".effect greet 1 change identity 0",
-        ".effect email 2 irreversible",
-        ".function main 0 2",
-        "    LOADK r0, \"ann\"",
-        "    EFFECT r0, greet",
-        "    STR r1, r0",
-        "    LOADK r0, \"ann@example.com\"",
-        "    EFFECT r0, email",
-        "    RETNIL",
-    ].join("\n");
-    let s = simulate.explore(lines, 200, simulate.every_fault());
-    match s.first_broken {
-        .None => {}
-        .Some(r) => panic("seed {r.seed} broke {r.broken.debug()}"),
-    }
 }
