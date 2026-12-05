@@ -17,6 +17,7 @@ import load { Loaded };
 import stops { Stop, RunError, Call, Logged };
 import value { Value };
 import vm { Vm };
+import callback { Script };
 
 /** Where a program and a run's past disagree. */
 public struct Divergence {
@@ -114,6 +115,8 @@ public fun replay(program: Loaded, b: Bindings, log: CallLog): Replayed {
             if l.name != c.name || l.args != c.args {
                 return diverged(c.seq, log, Some(c), None);
             }
+            // Its callbacks aren't run again, so what they printed comes from the log.
+            m.print(l.printed);
             s = m.resume(l.answer);
             continue;
         }
@@ -136,13 +139,27 @@ public fun replay(program: Loaded, b: Bindings, log: CallLog): Replayed {
             .Yield => {
                 return Replayed.Moved(m);
             }
+            // A call new to the run: answered as the VM would have answered it,
+            // and handed over with the inline calls the host takes.
             .Inline(f) => {
-                // A call new to the run: answered as the VM would have answered it,
-                // and handed over with the inline calls the host takes.
                 let answer = f(c.args);
                 s = m.resume(answer);
                 if s.is_ok() {
-                    m.record(Logged { name: c.name, args: c.args, answer: answer });
+                    m.record(Logged { name: c.name, args: c.args, answer: answer, printed: [] });
+                }
+            }
+            .CallingBack(f) => {
+                let script = Script.new(m.back(), None);
+                let answer = f(c.args, script);
+                m.print(script.printed());
+                s = m.resume(answer);
+                if s.is_ok() {
+                    m.record(Logged {
+                        name: c.name,
+                        args: c.args,
+                        answer: answer,
+                        printed: script.printed(),
+                    });
                 }
             }
         }

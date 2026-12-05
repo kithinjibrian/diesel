@@ -14,7 +14,7 @@ fun fetch(seq: i64): Call = Call { seq: seq, op: 1, name: "fetch", args: [str("r
 /** A log with an inline call answered, a yielding call answered, and one waiting. */
 fun sample(): CallLog {
     let mut log = CallLog.new();
-    log.add(Logged { name: "square", args: [int(4)], answer: int(16) });
+    log.add(Logged { name: "square", args: [int(4)], answer: int(16), printed: [] });
     log.wait(fetch(1), 100).unwrap();
     log.answer(1, Value.Err("offline")).unwrap();
     log.wait(fetch(2), 100).unwrap();
@@ -25,8 +25,8 @@ fun sample(): CallLog {
 fun calls_are_kept_in_order_with_their_answers() {
     let log = sample();
     assert_eq(log.calls, [
-        Logged { name: "square", args: [int(4)], answer: int(16) },
-        Logged { name: "fetch", args: [str("rate")], answer: Value.Err("offline") },
+        Logged { name: "square", args: [int(4)], answer: int(16), printed: [] },
+        Logged { name: "fetch", args: [str("rate")], answer: Value.Err("offline"), printed: [] },
     ]);
     assert_eq(log.waiting, Some(fetch(2)));
     assert_eq(log.waiting_since, 100);
@@ -116,6 +116,9 @@ fun bytes_that_arent_a_log_are_refused() {
     assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(2)));
     version[4] = 3;
     assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(3)));
+    // And logs from before inline calls kept what their callbacks printed.
+    version[4] = 4;
+    assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(4)));
     let mut long = b;
     long.push(1);
     assert_eq(call_log.restore(long), Err(LogRestoreError.TrailingBytes(1)));
@@ -162,4 +165,11 @@ fun a_log_holding_a_continuation_is_refused() {
     // Tag 8 is a continuation, which the host never sees and no log holds.
     b[answer] = 8;
     assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 8)));
+}
+
+@test
+fun what_an_inline_calls_callbacks_printed_is_kept() {
+    let mut log = CallLog.new();
+    log.add(Logged { name: "sort", args: [], answer: Value.Nil, printed: ["true", "false"] });
+    assert_eq(call_log.restore(log.save()), Ok(log));
 }

@@ -53,6 +53,23 @@ fun put_len(mut out: u8[], n: i64) {
     put_u32(mut out, n.truncate<u32>());
 }
 
+/** Adds lines of text: their count, then each. */
+fun put_lines(mut out: u8[], lines: string[]) {
+    put_len(mut out, lines.len);
+    for line of lines {
+        put_text(mut out, line);
+    }
+}
+
+/** Reads lines of text, as `put_lines` adds them. */
+fun get_lines(mut r: Reader): Result<string[], ReadError> {
+    let mut lines: string[] = [];
+    for _ in 0..r.len()? {
+        lines.push(r.text()?);
+    }
+    Ok(lines)
+}
+
 /**
  * Adds a value: its tag, then 8 bytes for an int, the text for a string,
  * or the count and each part for an array or a record, a field as its name

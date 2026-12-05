@@ -9,6 +9,8 @@
 
 import load { Loaded };
 import value { Value };
+import stops { BindError };
+import callback { Script };
 
 /** How the host answers one host operation. */
 public enum Binding {
@@ -18,6 +20,11 @@ public enum Binding {
      * at once. An error is answered as `Value.Err`.
      */
     Inline(fun(Value[]): Value),
+    /**
+     * Runs this closure inline, as `Inline` does, giving it a `Script` to
+     * call the script's function values with before it answers.
+     */
+    CallingBack(fun(Value[], Script): Value),
     /** Stops the VM with the call, and waits for the host to `resume` it: for answers that take time. */
     Yield,
 }
@@ -38,6 +45,17 @@ impl Bindings {
         Self { map: m }
     }
 
+    /**
+     * Returns these bindings with `name` run inline by `f`, which may call
+     * back into the script through the `Script` it is given; replaces any
+     * binding it had.
+     */
+    public fun calling_back(self, name: string, f: fun(Value[], Script): Value): Self {
+        let mut m = self.map;
+        m[name] = Binding.CallingBack(f);
+        Self { map: m }
+    }
+
     /** Returns these bindings with `name` stopping the VM, replacing any binding it had. */
     public fun yielding(self, name: string): Self {
         let mut m = self.map;
@@ -47,24 +65,6 @@ impl Bindings {
 
     /** Returns the binding for `name`, if it has one. */
     public fun get(self, name: string): Option<Binding> = self.map.get(name);
-}
-
-/** Why a program and a host's bindings don't fit. */
-public enum BindError {
-    /** The program declares a host operation that nothing is bound to; holds its name. */
-    Unbound(string),
-    /** A binding names an operation the program doesn't declare; holds its name. */
-    Undeclared(string),
-    /** A binding names an operation the script handles, not the host; holds its name. */
-    NotHost(string),
-} with Eq
-
-impl Display for BindError {
-    fun show(self): string = match self {
-        .Unbound(name) => "the program calls host function {name}, but nothing is bound to it",
-        .Undeclared(name) => "host function {name} is bound, but the program doesn't declare it",
-        .NotHost(name) => "{name} is bound, but the program declares it .effect, for its own handlers",
-    };
 }
 
 /**

@@ -7,7 +7,6 @@
  */
 
 import value { Value };
-import bind { BindError };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -158,6 +157,8 @@ public struct Logged {
     public name: string,
     public args: Value[],
     public answer: Value,
+    /** The lines its callbacks printed, so a run rebuilt without calling it prints them too; none for most. */
+    public printed: string[],
 } with Eq
 
 /** One function running: which, where it is, and where its registers start. */
@@ -172,4 +173,22 @@ struct Frame {
     result: u8,
     /** The handler this frame runs under, when `HANDLE` called it; -1 when none. */
     handler: i64,
+}
+
+/** Why a program and a host's bindings don't fit. */
+public enum BindError {
+    /** The program declares a host operation that nothing is bound to; holds its name. */
+    Unbound(string),
+    /** A binding names an operation the program doesn't declare; holds its name. */
+    Undeclared(string),
+    /** A binding names an operation the script handles, not the host; holds its name. */
+    NotHost(string),
+} with Eq
+
+impl Display for BindError {
+    fun show(self): string = match self {
+        .Unbound(name) => "the program calls host function {name}, but nothing is bound to it",
+        .Undeclared(name) => "host function {name} is bound, but the program doesn't declare it",
+        .NotHost(name) => "{name} is bound, but the program declares it .effect, for its own handlers",
+    };
 }

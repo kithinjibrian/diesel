@@ -1,0 +1,24 @@
+; main has the host sort [3, 1, 2]; the host calls before back for each
+; pair it compares, and before prints what it decided.
+;
+;   lughac run examples/sort.la -- examples/sort.dasm
+
+.host sort 2
+
+.function main 0 5
+    NEWARR  r0
+    LOADK   r1, 3
+    APPEND  r0, r1
+    LOADK   r1, 1
+    APPEND  r0, r1
+    LOADK   r1, 2
+    APPEND  r0, r1
+    FUNC    r1, before
+    PERFORM r0, sort            ; inline: the host sorts, calling before for each pair
+    PRINT   r0
+    RETNIL
+
+.function before 2 4            ; whether r0 goes before r1; says each comparison
+    LT      r2, r0, r1
+    PRINT   r2
+    RET     r2

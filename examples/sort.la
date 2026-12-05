@@ -1,0 +1,95 @@
+/**
+ * Runs a diesel assembly file whose host function `sort ARRAY BEFORE`
+ * sorts an array, calling the script's function value BEFORE back to ask
+ * whether one element goes before another.
+ *
+ *     lughac run examples/sort.la -- examples/sort.dasm
+ *
+ * Exits 0 when the program ran and returned; 1 when it didn't assemble,
+ * didn't load or stopped at a fault; 2 for wrong arguments or a file that
+ * can't be read.
+ */
+
+import diesel.bind { Bindings };
+import diesel.callback { Script };
+import diesel.runner;
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+fun main(args: string[], console: Console, fs: Fs): i32 {
+    if args.len != 2 {
+        console.eprintln("usage: sort.la FILE");
+        return 2;
+    }
+    let file = args[1];
+    let text = match fs.cwd().read_only().read_file(file) {
+        .Ok(text) => text,
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            return 2;
+        }
+    };
+    let l = match runner.prepared(text) {
+        .Ok(l) => l,
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            return 1;
+        }
+    };
+    let mut vm = match Vm.new(l, Bindings.new().calling_back("sort", sort)) {
+        .Ok(vm) => vm,
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            return 1;
+        }
+    };
+    let result = vm.run();
+    for line of vm.output() {
+        console.println(line);
+    }
+    match result {
+        .Ok(.Done(_)) => 0,
+        .Ok(other) => {
+            console.eprintln("{file}: stopped at {other.debug()}");
+            1
+        }
+        .Err(e) => {
+            console.eprintln("{file}: {e}");
+            1
+        }
+    }
+}
+
+/**
+ * An insertion sort of `args[0]`, calling function value `args[1]` back
+ * with two elements to ask whether the first goes before the second. A
+ * callback's error is the answer, as an error value.
+ */
+fun sort(args: Value[], script: Script): Value {
+    let mut xs = match args[0] {
+        .Arr(items) => items,
+        other => {
+            return Value.Err("sort needs an array, not {other}");
+        }
+    };
+    for i in 1..xs.len {
+        let mut j = i;
+        while j > 0 {
+            match script.call(args[1], [xs[j], xs[j - 1]]) {
+                .Ok(.Bool(true)) => {
+                    let x = xs[j];
+                    xs[j] = xs[j - 1];
+                    xs[j - 1] = x;
+                    j -= 1;
+                }
+                .Ok(_) => {
+                    j = 0;
+                }
+                .Err(e) => {
+                    return Value.Err("{e}");
+                }
+            }
+        }
+    }
+    Value.Arr(xs)
+}

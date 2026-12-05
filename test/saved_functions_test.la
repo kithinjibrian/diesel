@@ -178,10 +178,10 @@ fun the_call_log_reads_a_function_value_but_never_a_continuation() {
         other => panic("expected a function value, got {other.debug()}"),
     };
     let mut log = CallLog.new();
-    log.add(Logged { name: "wait", args: [double], answer: double });
+    log.add(Logged { name: "wait", args: [double], answer: double, printed: [] });
     assert_eq(call_log.restore(log.save()), Ok(log));
     let mut plain = CallLog.new();
-    plain.add(Logged { name: "wait", args: [], answer: Value.Int(1) });
+    plain.add(Logged { name: "wait", args: [], answer: Value.Int(1), printed: [] });
     let mut b = plain.save();
     // The answer's tag: after the header (10 bytes), "wait" (8) and the argument count (4).
     let answer = 10 + 8 + 4;

@@ -1,0 +1,101 @@
+/**
+ * Calls back into the script from inside a host function: what a host
+ * function bound with `calling_back` is given, and the errors a callback
+ * can end with.
+ *
+ * Only the VM can start a run, so a `Script` holds a closure the VM made
+ * for it, and keeps what its callbacks printed and how many instructions
+ * they ran, for the VM to take back when the host function answers.
+ */
+
+import stops { CallError, RunError };
+import value { Value };
+
+/** The most callbacks that may be running inside one another. */
+const MAX_NESTING: i64 = 16;
+
+/** Why a callback gave the host function no result. */
+public enum CallbackError {
+    /** What was called is no function, or it can't take the arguments. */
+    Call(CallError),
+    /** The callback stopped at a fault. */
+    Fault(RunError),
+    /** The callback reached a host function that waits, which it can't; holds its name. */
+    Waited(string),
+    /** The callback used up what was left of the run's budget. */
+    Budget,
+    /** Callbacks already nest as deep as they may. */
+    TooDeep,
+} with Eq
+
+impl Display for CallbackError {
+    fun show(self): string = match self {
+        .Call(e) => "{e}",
+        .Fault(e) => "the callback stopped: {e}",
+        .Waited(name) => "the callback called host function {name}, which waits, but a callback can't",
+        .Budget => "the callback used up the run's budget",
+        .TooDeep => "callbacks nest over {MAX_NESTING} deep",
+    };
+}
+
+/** What one callback did: its result, the lines it printed and the instructions it ran. */
+struct Called {
+    result: Result<Value, CallbackError>,
+    printed: string[],
+    ran: i64,
+}
+
+/** What a host function's callbacks have printed and run so far. */
+struct Spent {
+    printed: string[],
+    ran: i64,
+}
+
+/** The script, as a host function bound with `calling_back` may call it. */
+public struct Script {
+    /** Runs function value, arguments, with at most so many instructions; made by the VM. */
+    private start: fun(Value, Value[], Option<i64>): Called,
+    /** How many instructions the run may still run, when it has a budget. */
+    private left: Option<i64>,
+    private spent: Ref<Spent>,
+}
+
+impl Script {
+    /** Returns a script whose callbacks `start` runs, within `left` instructions in all. */
+    fun new(start: fun(Value, Value[], Option<i64>): Called, left: Option<i64>): Self = Self {
+        start: start,
+        left: left,
+        spent: Ref.new(Spent { printed: [], ran: 0 }),
+    };
+
+    /**
+     * Calls function value `f` with `args` as a run of its own, on the
+     * same program and bindings, to its end, and gives what it returned.
+     * Its prints join the run's output when the host function answers.
+     *
+     * Errors: `Call` when `f` is no function or can't take `args`; `Fault`
+     * when it faults; `Waited` when it reaches a host function that waits;
+     * `Budget` when it uses up the run's budget; `TooDeep` when callbacks
+     * already nest 16 deep.
+     */
+    public fun call(self, f: Value, args: Value[]): Result<Value, CallbackError> {
+        let before = self.spent.get();
+        let left = self.left.map(fun(n) = n - before.ran);
+        let start = self.start;
+        let c = start(f, args, left);
+        self.spent.update(fun(s) {
+            let mut printed = s.printed;
+            for line of c.printed {
+                printed.push(line);
+            }
+            Spent { printed: printed, ran: s.ran + c.ran }
+        });
+        c.result
+    }
+
+    /** Returns every line the callbacks printed, in order. */
+    fun printed(self): string[] = self.spent.get().printed;
+
+    /** Returns how many instructions the callbacks ran. */
+    fun ran(self): i64 = self.spent.get().ran;
+}

@@ -234,7 +234,9 @@ fun the_call_count_and_untaken_inline_calls_survive_saving() {
     assert_eq(waiting.seq, 1);
     let mut again = snapshot.restore(nested(), bindings(), saved(machine)).unwrap();
     assert_eq(again.waiting(), Some(waiting));
-    assert_eq(again.take_calls(), [Logged { name: "double", args: [int(5)], answer: int(10) }]);
+    assert_eq(again.take_calls(), [
+        Logged { name: "double", args: [int(5)], answer: int(10), printed: [] },
+    ]);
 }
 
 @test
@@ -267,10 +269,10 @@ fun bindings_that_dont_fit_are_refused() {
  * Where a saved nested run's frames start: after the magic, version,
  * fingerprint, state, frame limit and call count; the count of untaken
  * inline calls and its one call, double(5) = 10, as its name (a 4-byte
- * length and 6 bytes), its argument count and argument, and its answer;
- * then the frame count.
+ * length and 6 bytes), its argument count and argument, its answer, and
+ * the count of lines its callbacks printed; then the frame count.
  */
-const HEADER: i64 = 4 + 1 + 32 + 1 + 8 + 8 + 4 + (4 + 6) + (4 + 9) + 9 + 4;
+const HEADER: i64 = 4 + 1 + 32 + 1 + 8 + 8 + 4 + (4 + 6) + (4 + 9) + 9 + 4 + 4;
 
 // Handlers.
 

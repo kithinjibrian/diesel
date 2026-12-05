@@ -171,7 +171,7 @@ public fun check(l: Loaded, b: Bindings, a: Async): Result<(), AsyncError> {
             }
         };
         match b.get(name) {
-            .Some(.Inline(_)) => {
+            .Some(.Inline(_)) | .Some(.CallingBack(_)) => {
                 return Err(AsyncError.Inline(name));
             }
             _ => {}

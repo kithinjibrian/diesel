@@ -8,7 +8,17 @@
  * capabilities: a host saves the log's bytes where it keeps its runs.
  */
 
-import bytes { Reader, ReadError, put_len, put_i64, put_u16, put_value, put_text };
+import bytes {
+    Reader,
+    ReadError,
+    put_len,
+    put_i64,
+    put_u16,
+    put_value,
+    put_text,
+    put_lines,
+    get_lines,
+};
 import stops { Call, Logged };
 import value { Value };
 
@@ -121,7 +131,7 @@ impl CallLog {
         let next = self.next();
         match self.waiting {
             .Some(c) if c.seq == seq => {
-                self.calls.push(Logged { name: c.name, args: c.args, answer: answer });
+                self.calls.push(Logged { name: c.name, args: c.args, answer: answer, printed: [] });
                 self.began.push(self.waiting_since);
                 self.waiting = None;
                 self.waiting_since = 0;
@@ -156,6 +166,7 @@ impl CallLog {
             put_text(mut out, c.name);
             put_values(mut out, c.args);
             put_value(mut out, c.answer);
+            put_lines(mut out, c.printed);
             put_i64(mut out, self.began[n]);
         }
         match self.waiting {
@@ -176,7 +187,7 @@ impl CallLog {
 /** The first bytes of every saved call log. */
 const MAGIC: string = "DSLC";
 /** The format this module writes and reads. */
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 
 /** Adds a count, then each value. */
 fun put_values(mut out: u8[], vs: Value[]) {
@@ -248,7 +259,13 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
     for _ in 0..read(r.len())? {
         let name = read(r.text())?;
         let args = get_values(mut r)?;
-        calls.push(Logged { name: name, args: args, answer: read(r.value())? });
+        let answer = read(r.value())?;
+        calls.push(Logged {
+            name: name,
+            args: args,
+            answer: answer,
+            printed: read(get_lines(mut r))?,
+        });
         began.push(read(r.int())?);
     }
     let mut since: i64 = 0;

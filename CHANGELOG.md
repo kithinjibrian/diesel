@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## An inline host function calls back into the script before it answers
+
+- `Bindings.calling_back(name, f)` binds a host function that is given a `Script`;
+  `script.call(f, args)` runs a script function value to its end, as a run of its own, and gives
+  its result (`examples/sort.dasm`, `lughac run examples/sort.la -- examples/sort.dasm`).
+- A callback may call inline host functions; one bound to yield, a fault, running out of the
+  run's budget, or nesting over 16 deep is a `CallbackError` the host function sees.
+- A callback's instructions count against the run's budget; its prints join the run's output.
+- Inline calls keep what their callbacks printed, so a run rebuilt from its log prints it too.
+  Call logs are format 5 and saved runs version 13; older ones are refused.
+- `BindError` moved from `diesel.bind` to `diesel.stops`: import it from there.
+
 ## A script hands the host a function value, and the host calls it later
 
 - A function value can go to the host: in a host call's arguments, as an answer, and as a result.

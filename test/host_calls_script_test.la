@@ -1,11 +1,11 @@
 import diesel.async_calls { Async };
-import diesel.bind { Bindings, BindError };
+import diesel.bind { Bindings };
 import diesel.host;
 import diesel.steps { Step, Waiting, Refusal };
 import diesel.load { Loaded };
 import diesel.runner;
 import diesel.snapshot { RestoreError };
-import diesel.stops { Call, Stop, CallError };
+import diesel.stops { BindError, Call, Stop, CallError };
 import diesel.timers { Timers };
 import diesel.value { Value, Field };
 import diesel.vm { Vm };

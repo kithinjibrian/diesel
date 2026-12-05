@@ -17,8 +17,6 @@ Open questions have no number; a question gets the next decision number when it 
 ### The instruction set, still to settle
 
 - **Tail calls:** a call that replaces the frame making it.
-- **Reentrant calls:** an inline host function calling back into the running VM, while the run
-  that called it waits.
 
 ---
 
@@ -1564,3 +1562,31 @@ call one: the same as calling its name with its bound arguments first, logged so
 function value of a nameless function.
 
 **Rules out, for now:** reentrant calls, which stay open.
+
+### 58. An inline host function calls back into the script, each callback a run of its own that runs to its end
+
+**Decision:** a host function bound with `Bindings.calling_back` is given a `Script`;
+`script.call(f, args)` runs function value `f` as a fresh run of the same program and bindings,
+to its end, and gives its result or a `CallbackError` (`Call`, `Fault`, `Waited`, `Budget`,
+`TooDeep`). A callback may call inline and calling-back host functions; a yielding one ends it
+with `Waited`. Its instructions count against the budget of the `run` or `resume` that made the
+outer call, and running out ends it with `Budget`. Callbacks nest at most 16 deep. What a
+callback prints joins the run's output at the outer call, and is kept with the call's record
+(`Logged.printed`), in the call log (format 5) and in saved runs' untaken inline calls (version
+13). `BindError` moved from `bind` to `stops`.
+
+**Why:**
+- **Inline host functions only, inside a callback,** by the user's choice: Lugha can't suspend a
+  host closure halfway, so a callback can't wait or pause, and errors are the honest answer.
+- **A run of its own:** a script has no global state, so a callback needs nothing from the run
+  that waits, as calls by name need nothing (decision 56).
+- **Printed lines in the log:** replay answers inline calls from the log without running them,
+  so the lines must come from there for a rebuilt run to print the same.
+- **Budget shared:** a runaway callback is still bounded by what the host gave the run.
+- **`BindError` in `stops`:** `bind` now names `Script`, whose errors hold `stops`' types, and
+  `stops` named `BindError`, an import cycle.
+
+**The trade:** a callback can't wait on the host or be saved halfway; a host needing that makes
+the operation yielding and calls the function value with `host.call_value` instead.
+
+**Rules out, for now:** a callback sharing registers with the waiting run, and pausing inside one.

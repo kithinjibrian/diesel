@@ -1,0 +1,174 @@
+/**
+ * Runs one instruction of a loaded program on a run: the dispatch the
+ * VM's loop calls for each instruction it fetches.
+ *
+ * Works on the run, the host calls and the output, which it is lent, so
+ * the VM keeps its state and this module only what each instruction does.
+ */
+
+import compound;
+import effects { Run };
+import functions;
+import host_calls { HostCalls };
+import instr { Instr };
+import load { Loaded };
+import numbers;
+import stops { Fault, Call };
+import text;
+import value { Value };
+import callback { Called };
+
+/** What running instructions changes: the functions running, the calls to the host, and the output. */
+struct Machine {
+    /** The functions running and their registers. */
+    run: Run,
+    /** Its calls to the host: their bindings, the one waiting, and those answered inline. */
+    host: HostCalls,
+    /** Every line `PRINT` has written, in order. */
+    output: string[],
+    /** How many instructions this `run` or `resume` has run, callbacks' included. */
+    ran: i64,
+}
+
+/** What running one instruction leads to: the next one, the end, or a wait for a host call. */
+enum Step {
+    Next,
+    Done(Value),
+    Yield(Call),
+}
+
+/**
+ * Runs instruction `i` of program `l` on machine `m`, allowing at most
+ * `limit` frames; a host function's callbacks run through `back`, within
+ * what is left of `budget`.
+ *
+ * Errors: the instruction's fault.
+ */
+fun step(
+    l: Loaded,
+    mut m: Machine,
+    limit: i64,
+    budget: Option<i64>,
+    back: fun(Value, Value[], Option<i64>): Called,
+    i: Instr,
+): Result<Step, Fault> {
+    let base = m.run.frames[m.run.frames.len - 1].base;
+    match i {
+        .Move(a, b) => {
+            m.run.stack[base + a as i64] = m.run.stack[base + b as i64];
+        }
+        .LoadK(a, k) => {
+            m.run.stack[base + a as i64] = l.constants()[k];
+        }
+        .LoadNil(a) => {
+            m.run.stack[base + a as i64] = Value.Nil;
+        }
+        .LoadBool(a, v) => {
+            m.run.stack[base + a as i64] = Value.Bool(v);
+        }
+        .Add(_, _, _) | .Sub(_, _, _) | .Mul(_, _, _) | .Div(_, _, _) | .Mod(_, _, _) | .Neg(_, _) => {
+            numbers.step(i, mut m.run.stack, base)?;
+        }
+        .Eq(_, _, _) | .Lt(_, _, _) | .Le(_, _, _) | .Concat(_, _, _) | .Len(_, _) | .Str(_, _) | .IsErr(_, _) | .Not(_, _) => {
+            text.step(i, mut m.run.stack, base)?;
+        }
+        .NewArr(_) | .NewRec(_) | .Append(_, _) | .GetI(_, _, _) | .SetI(_, _, _) | .SetF(_, _, _) | .GetF(_, _, _) | .HasF(_, _, _) => {
+            compound.step(i, mut m.run.stack, base)?;
+        }
+        .Jmp(d) => {
+            jump(mut m.run, d as i64);
+        }
+        .JmpF(a, d) => {
+            if m.run.stack[base + a as i64].is_false() {
+                jump(mut m.run, d as i64);
+            }
+        }
+        .Print(a) => {
+            m.output.push("{m.run.stack[base + a as i64]}");
+        }
+        .Call(a, callee) => {
+            let args = effects.args(m.run, a, l.functions()[callee].params());
+            effects.enter(l, mut m.run, limit, callee, args, a, -1)?;
+        }
+        .Ret(a) => {
+            let v = m.run.stack[base + a as i64];
+            return Ok(ret(l, mut m.run, v));
+        }
+        .RetNil => {
+            return Ok(ret(l, mut m.run, Value.Nil));
+        }
+        .Perform(a, op) => {
+            return perform(l, mut m, a, op, budget, back);
+        }
+        .Handle(a, h) => {
+            let body = l.handlers()[h].body;
+            let args = effects.args(m.run, a, l.functions()[body].params());
+            effects.enter(l, mut m.run, limit, body, args, a, h as i64)?;
+        }
+        .Resume(a) => {
+            effects.resume(mut m.run, limit, a)?;
+        }
+        .Func(_, _) | .Bind(_, _, _) => {
+            functions.step(l, i, mut m.run.stack, base)?;
+        }
+        .Apply(a, n) => {
+            functions.apply(l, mut m.run, limit, a, n)?;
+        }
+    }
+    Ok(Step.Next)
+}
+
+/**
+ * Performs operation `op` with the running function's registers `a`
+ * onwards: the nearest handler that takes it runs its clause, and with
+ * none, a host operation goes to the host.
+ *
+ * Errors: `Unhandled` for a script operation no handler takes; as
+ * `HostCalls.call`'s.
+ */
+fun perform(
+    l: Loaded,
+    mut m: Machine,
+    a: u8,
+    op: u16,
+    budget: Option<i64>,
+    back: fun(Value, Value[], Option<i64>): Called,
+): Result<Step, Fault> {
+    let declared = l.ops()[op];
+    match effects.handler_for(l, m.run, op) {
+        .Some((at, clause)) => {
+            let args = effects.args(m.run, a, declared.params);
+            effects.divert(l, mut m.run, at, clause, a, args);
+            Ok(Step.Next)
+        }
+        .None => if declared.host {
+            let (run, left) = (m.run, budget.map(fun(n) = n - m.ran));
+            match m.host.call(l, run, a, op, back, left)? {
+                .Now(answer, printed, ran) => {
+                    for line of printed {
+                        m.output.push(line);
+                    }
+                    m.ran += ran;
+                    let base = m.run.frames[m.run.frames.len - 1].base;
+                    m.run.stack[base + a as i64] = answer;
+                    Ok(Step.Next)
+                }
+                .Later(c) => Ok(Step.Yield(c)),
+            }
+        } else {
+            Err(Fault.Unhandled(declared.name))
+        },
+    }
+}
+
+/** Ends the running function with `v`, as `effects.leave` does: from the entry, the program is done. */
+fun ret(l: Loaded, mut run: Run, v: Value): Step = match effects.leave(l, mut run, v) {
+    .Some(done) => Step.Done(done),
+    .None => Step.Next,
+};
+
+/** Moves the running function's `ip` by a distance. */
+fun jump(mut run: Run, d: i64) {
+    let top = run.frames.len - 1;
+    run.frames[top].ip += d;
+}

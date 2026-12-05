@@ -220,7 +220,7 @@ fun an_inline_call_past_the_log_is_made_and_handed_over() {
             let mut done = m;
             assert_eq(
                 done.take_calls(),
-                [Logged { name: "fee", args: [Value.Int(7)], answer: Value.Int(6) }],
+                [Logged { name: "fee", args: [Value.Int(7)], answer: Value.Int(6), printed: [] }],
             );
         }
         _ => panic("expected the run to end"),

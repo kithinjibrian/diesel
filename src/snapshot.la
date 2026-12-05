@@ -12,18 +12,28 @@
  * outside its program or registers, however the bytes were made.
  */
 
-import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text, put_frame };
+import bytes {
+    put_lines,
+    get_lines,
+    Reader,
+    ReadError,
+    put_len,
+    put_i64,
+    put_value,
+    put_text,
+    put_frame,
+};
 import load { Loaded };
 import value { Value, continuation_depth, MAX_DEPTH };
 import vm { Vm };
 import restore_check { Saved };
-import stops { Fault, Frame, Logged };
-import bind { Binding, Bindings, BindError };
+import stops { Fault, Frame, Logged, BindError };
+import bind { Binding, Bindings };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 12;
+const VERSION: u8 = 13;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -101,6 +111,7 @@ public fun save(machine: Vm): Result<u8[], Fault> {
             put_value(mut out, v);
         }
         put_value(mut out, c.answer);
+        put_lines(mut out, c.printed);
     }
     let frames = machine.frames();
     put_len(mut out, frames.len);
@@ -154,7 +165,13 @@ public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, Restor
         for _ in 0..read(r.len())? {
             args.push(read(r.value())?);
         }
-        inline.push(Logged { name: name, args: args, answer: read(r.value())? });
+        let answer = read(r.value())?;
+        inline.push(Logged {
+            name: name,
+            args: args,
+            answer: answer,
+            printed: read(get_lines(mut r))?,
+        });
     }
     let mut frames: Frame[] = [];
     for _ in 0..read(r.len())? {

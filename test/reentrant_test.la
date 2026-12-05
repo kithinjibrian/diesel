@@ -1,0 +1,319 @@
+import diesel.async_calls { Async };
+import diesel.bind { Bindings };
+import diesel.call_log;
+import diesel.replay;
+import diesel.callback { Script, CallbackError };
+import diesel.host;
+import diesel.load { Loaded };
+import diesel.runner;
+import diesel.steps { Step, Waiting };
+import diesel.stops { CallError, Stop };
+import diesel.timers { Timers };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Reentrant calls: an inline host function calls back into the script
+// before it answers, each callback a run of its own.
+
+const NOW: i64 = 1_700_000_000;
+
+fun loaded(lines: string[]): Loaded = runner.prepared(lines.join("\n")).unwrap();
+
+/** The objective: main has the host sort [3, 1, 2], comparing with before. */
+fun sorts(): string[] = [
+    ".host sort 2",
+    ".function main 0 5",
+    "    NEWARR  r0",
+    "    LOADK   r1, 3",
+    "    APPEND  r0, r1",
+    "    LOADK   r1, 1",
+    "    APPEND  r0, r1",
+    "    LOADK   r1, 2",
+    "    APPEND  r0, r1",
+    "    FUNC    r1, before",
+    "    PERFORM r0, sort",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function before 2 4",
+    "    LT      r2, r0, r1",
+    "    PRINT   r2",
+    "    RET     r2",
+];
+
+/** An insertion sort of `args[0]`, asking function value `args[1]` whether one element goes before another. */
+fun sort(args: Value[], script: Script): Value {
+    let mut xs = match args[0] {
+        .Arr(items) => items,
+        other => {
+            return Value.Err("sort needs an array, not {other}");
+        }
+    };
+    for i in 1..xs.len {
+        let mut j = i;
+        while j > 0 {
+            match script.call(args[1], [xs[j], xs[j - 1]]) {
+                .Ok(.Bool(true)) => {
+                    let x = xs[j];
+                    xs[j] = xs[j - 1];
+                    xs[j - 1] = x;
+                    j -= 1;
+                }
+                .Ok(_) => {
+                    j = 0;
+                }
+                .Err(e) => {
+                    return Value.Err("{e}");
+                }
+            }
+        }
+    }
+    Value.Arr(xs)
+}
+
+/** Calls function value `args[0]` with the rest of the arguments; an error is answered as one. */
+fun call_first(args: Value[], script: Script): Value {
+    let mut rest: Value[] = [];
+    for k in 1..args.len {
+        rest.push(args[k]);
+    }
+    match script.call(args[0], rest) {
+        .Ok(v) => v,
+        .Err(e) => Value.Err("{e}"),
+    }
+}
+
+fun ran(lines: string[], b: Bindings): (Stop, string[]) {
+    let mut m = Vm.new(loaded(lines), b).unwrap();
+    let stop = m.run().unwrap();
+    (stop, m.output())
+}
+
+@test
+fun an_inline_host_function_calls_back_into_the_script() {
+    let (stop, output) = ran(sorts(), Bindings.new().calling_back("sort", sort));
+    assert_eq(stop, Stop.Done(Value.Nil));
+    assert_eq(output, ["true", "true", "false", "[1, 2, 3]"]);
+}
+
+/** main calls the host's `apply` with `f` and `x`; apply calls f(x) back. */
+fun applies(rest: string[]): string[] {
+    let mut lines = [
+        ".host apply 2",
+        ".host note 1",
+        ".function main 0 3",
+        "    FUNC    r0, f",
+        "    LOADK   r1, 20",
+        "    PERFORM r0, apply",
+        "    PRINT   r0",
+        "    RETNIL",
+    ];
+    for line of rest {
+        lines.push(line);
+    }
+    lines
+}
+
+fun applying(): Bindings = Bindings.new().calling_back("apply", call_first).inline(
+    "note",
+    fun(args: Value[]): Value = args[0],
+);
+
+@test
+fun a_callback_calls_inline_and_calling_back_host_functions() {
+    let program = applies([
+        ".function f 1 3",
+        "    PERFORM r0, note",
+        "    FUNC    r1, g",
+        "    MOVE    r2, r0",
+        "    PERFORM r1, apply",
+        "    RET     r1",
+        ".function g 1 2",
+        "    ADD     r1, r0, r0",
+        "    PRINT   r1",
+        "    RET     r1",
+    ]);
+    let (stop, output) = ran(program, applying());
+    assert_eq(stop, Stop.Done(Value.Nil));
+    assert_eq(output, ["40", "40"]);
+}
+
+@test
+fun a_callback_holds_its_bound_arguments() {
+    let program = [
+        ".host apply 2",
+        ".function main 0 3",
+        "    FUNC    r0, add",
+        "    LOADK   r1, 2",
+        "    BIND    r0, r1, 1",
+        "    LOADK   r1, 40",
+        "    PERFORM r0, apply",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function add 2 3",
+        "    ADD     r2, r0, r1",
+        "    RET     r2",
+    ];
+    let (_, output) = ran(program, Bindings.new().calling_back("apply", call_first));
+    assert_eq(output, ["42"]);
+}
+
+@test
+fun a_callback_that_is_no_function_faults_or_waits_is_an_error_to_the_host_function() {
+    let not_a_function = Bindings.new().calling_back(
+        "apply",
+        fun(args: Value[], script: Script): Value = match script.call(Value.Int(3), []) {
+            .Err(e) => Value.Str("{e}"),
+            .Ok(_) => Value.Nil,
+        },
+    ).inline("note", fun(args: Value[]): Value = args[0]);
+    let (_, output) = ran(applies([".function f 1 1", "    RET     r0"]), not_a_function);
+    assert_eq(output, ["the host can only call a function, but was given int 3"]);
+
+    let divides = [
+        ".function f 1 2",
+        "    LOADK   r1, 0",
+        "    DIV     r1, r0, r1",
+        "    RET     r1",
+    ];
+    let (_, faulted) = ran(applies(divides), applying());
+    assert_eq(faulted, [
+        "error: the callback stopped: function 1, instruction 1: DIV divided by zero",
+    ]);
+
+    let waits = with_ask(applies([".function f 1 1", "    PERFORM r0, ask", "    RET     r0"]));
+    let (_, waited) = ran(waits, applying().yielding("ask"));
+    assert_eq(
+        waited,
+        ["error: the callback called host function ask, which waits, but a callback can't"],
+    );
+}
+
+@test
+fun callbacks_nest_at_most_sixteen_deep() {
+    // f calls the host's apply with itself, so each callback starts another.
+    let program = applies([
+        ".function f 1 3",
+        "    FUNC    r1, f",
+        "    MOVE    r2, r0",
+        "    PERFORM r1, apply",
+        "    RET     r1",
+    ]);
+    let (_, output) = ran(program, applying());
+    assert_eq(output, ["error: callbacks nest over 16 deep"]);
+}
+
+@test
+fun callback_errors_read_as_sentences() {
+    assert_eq(
+        "{CallbackError.Call(CallError.NoFunction("f"))}",
+        "the program has no function named f",
+    );
+    assert_eq(
+        "{CallbackError.Waited("ask")}",
+        "the callback called host function ask, which waits, but a callback can't",
+    );
+    assert_eq("{CallbackError.Budget}", "the callback used up the run's budget");
+    assert_eq("{CallbackError.TooDeep}", "callbacks nest over 16 deep");
+}
+
+/** main calls back f, which runs 13 instructions, then runs 11 more itself. */
+fun long(): string[] {
+    let mut lines = applies([]);
+    // Drop main's PRINT and RETNIL, to add ten more instructions first.
+    let _ = lines.pop();
+    let _ = lines.pop();
+    for _ in 0..9 {
+        lines.push("    LOADNIL r2");
+    }
+    lines.push("    PRINT   r0");
+    lines.push("    RETNIL");
+    lines.push(".function f 1 2");
+    for _ in 0..12 {
+        lines.push("    LOADNIL r1");
+    }
+    lines.push("    RET     r0");
+    lines
+}
+
+@test
+fun a_callbacks_instructions_use_the_runs_budget() {
+    // main runs 3 before and 11 after the callback's 13: 27 in all.
+    let mut m = Vm.new(loaded(long()), applying()).unwrap();
+    m.set_budget(Some(26));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    let mut whole = Vm.new(loaded(long()), applying()).unwrap();
+    whole.set_budget(Some(27));
+    assert_eq(whole.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(whole.output(), ["20"]);
+}
+
+@test
+fun a_callback_past_the_budget_is_an_error_to_the_host_function() {
+    let mut m = Vm.new(loaded(long()), applying()).unwrap();
+    m.set_budget(Some(10));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    m.set_budget(None);
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["error: the callback used up the run's budget"]);
+}
+
+/** `lines` with a host operation `ask` taking one argument declared first. */
+fun with_ask(lines: string[]): string[] {
+    let mut all = [".host ask 1"];
+    for line of lines {
+        all.push(line);
+    }
+    all
+}
+
+/** Prints through a callback, then waits on the host, then prints what it answered. */
+fun prints_then_waits(): string[] = with_ask([
+    ".host apply 2",
+    ".host note 1",
+    ".function main 0 3",
+    "    FUNC    r0, f",
+    "    LOADK   r1, 20",
+    "    PERFORM r0, apply",
+    "    PERFORM r0, ask",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function f 1 1",
+    "    PRINT   r0",
+    "    RET     r0",
+]);
+
+fun output_of(s: Step): string[] = match s {
+    .Ended(o) => o.output,
+    other => panic("expected the run to end, got {other.debug()}"),
+};
+
+@test
+fun a_callbacks_prints_survive_a_run_rebuilt_from_its_log() {
+    let text = prints_then_waits().join("\n");
+    let b = applying().yielding("ask");
+    let w = match host.start(text, b, Timers.new(), Async.new(), NOW) {
+        .Waiting(w) => w,
+        other => panic("expected a wait, got {other.debug()}"),
+    };
+    assert_eq(w.printed, ["20"]);
+    let rebuilt = host.answer(
+        text,
+        b,
+        Timers.new(),
+        Async.new(),
+        [],
+        w.log,
+        w.call.seq,
+        Value.Str("done"),
+        NOW,
+    );
+    // The host reports only what the rebuilt run printed past its log.
+    assert_eq(output_of(rebuilt), ["done"]);
+    // Replay never runs apply's callback again, yet prints what it printed.
+    let log = call_log.restore(w.log).unwrap();
+    assert_eq(log.calls[0].printed, ["20"]);
+    match replay.replay(loaded(prints_then_waits()), b, log) {
+        .Moved(m) => assert_eq(m.output(), ["20"]),
+        other => panic("expected the run moved, got {other.debug()}"),
+    }
+}

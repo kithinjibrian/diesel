@@ -13,11 +13,16 @@ import load { Loaded };
 import stops { Fault, Call, Logged };
 import value { Value, holds_continuation };
 import functions;
+import callback { Script, Called };
 
 /** What a host call gives the run: an answer now, or a wait for one. */
 enum Answered {
-    /** A closure answered it; the answer goes in the register that called. */
-    Now(Value),
+    /**
+     * A closure answered it; the answer goes in the register that called,
+     * after the lines its callbacks printed, and the instructions they ran
+     * count against the run's budget.
+     */
+    Now(Value, string[], i64),
     /** It is bound to yield: the run stops until the host answers this call. */
     Later(Call),
 }
@@ -82,39 +87,60 @@ impl HostCalls {
     /** Returns the inline calls not yet taken. */
     fun inline(self): Logged[] = self.inline;
 
+    /** Returns how each host operation is answered, by its number. */
+    fun bindings(self): Binding[] = self.bindings;
+
     /** Returns how many host calls the run has made, the waiting one included. */
     fun calls(self): i64 = self.calls;
 
     /**
      * Calls host operation `h` of program `l` with the running function's
      * registers `a` onwards: runs its closure and gives the answer, or,
-     * bound to yield, remembers that `a` waits and gives the call.
+     * bound to yield, remembers that `a` waits and gives the call. A
+     * closure bound with `calling_back` calls back through `back`, within
+     * `left` instructions in all.
      *
      * Errors: `ToHost` when the arguments hold a continuation; `BadAnswer`
      * when a closure answers with a value that breaks a rule values keep,
      * or a function value the program can't run.
      */
-    fun call(mut self, l: Loaded, run: Run, a: u8, h: u16): Result<Answered, Fault> {
+    fun call(
+        mut self,
+        l: Loaded,
+        run: Run,
+        a: u8,
+        h: u16,
+        back: fun(Value, Value[], Option<i64>): Called,
+        left: Option<i64>,
+    ): Result<Answered, Fault> {
         let c = call_for(l, run, a, h, self.calls);
         if c.args.iter().any(fun(v) = holds_continuation(v)) {
             return Err(Fault.ToHost(c.name));
         }
         self.calls += 1;
-        match self.bindings[h] {
-            .Inline(f) => {
-                let answer = f(c.args);
-                match functions.foreign(l, answer) {
-                    .Some(why) => Err(Fault.BadAnswer(c.name, why)),
-                    .None => {
-                        self.inline.push(Logged { name: c.name, args: c.args, answer: answer });
-                        Ok(Answered.Now(answer))
-                    }
-                }
+        let (answer, printed, ran) = match self.bindings[h] {
+            .Inline(f) => (f(c.args), [], 0),
+            .CallingBack(f) => {
+                let script = Script.new(back, left);
+                let answer = f(c.args, script);
+                (answer, script.printed(), script.ran())
             }
             .Yield => {
                 let base = run.frames[run.frames.len - 1].base;
                 self.waiting = Some((base + a as i64, c));
-                Ok(Answered.Later(c))
+                return Ok(Answered.Later(c));
+            }
+        };
+        match functions.foreign(l, answer) {
+            .Some(why) => Err(Fault.BadAnswer(c.name, why)),
+            .None => {
+                self.inline.push(Logged {
+                    name: c.name,
+                    args: c.args,
+                    answer: answer,
+                    printed: printed,
+                });
+                Ok(Answered.Now(answer, printed, ran))
             }
         }
     }

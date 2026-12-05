@@ -6,11 +6,10 @@
  * Kept apart from `host`, so callers import what they read.
  */
 
-import bind { BindError };
 import call_log { LogError, LogRestoreError };
 import replay { Divergence };
 import runner { Outcome, Failure };
-import stops { Call, CallError };
+import stops { Call, CallError, BindError };
 import timers { TimerError };
 import async_calls { AsyncError };
 

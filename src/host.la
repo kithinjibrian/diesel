@@ -18,13 +18,13 @@
  * ticket, and the collector waits for the next started call answered.
  */
 
-import bind { Bindings, BindError };
+import bind { Bindings };
 import call_log { CallLog, LogError, LogRestoreError, Start };
 import load { Loaded };
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot;
-import stops { Stop, RunError, Call, CallError };
+import stops { Stop, RunError, Call, CallError, BindError };
 import timers { Timers, TimerError };
 import async_calls { Async, AsyncError };
 import overdue { next_of, collecting };

@@ -138,7 +138,7 @@ public fun check(l: Loaded, b: Bindings, t: Timers): Result<(), TimerError> {
             }
         };
         match b.get(name) {
-            .Some(.Inline(_)) => {
+            .Some(.Inline(_)) | .Some(.CallingBack(_)) => {
                 return Err(TimerError.Inline(name));
             }
             _ => {}

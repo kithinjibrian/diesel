@@ -264,7 +264,8 @@ match vm.run()? {
   records where it started, by name, so a run moved to a changed script starts at the same
   function; a script without it diverges.
 - With the example host: `call PROGRAM RUN NAME [ARG…]` (`examples/orders.dasm`).
-- An inline host function can't call back into the running VM, yet.
+- An inline host function can call the script back before it answers: see reentrant calls,
+  below.
 
 ## Callbacks
 
@@ -301,6 +302,33 @@ let mut vm = Vm.calling_value(l, b, f, [Value.Str(" clicked")])?;   // prints "o
   `BadArgument`; something that is no function is `CallError.NotAFunction`.
 - With the example host: `start examples/buttons.dasm RUN` shows the call waiting with
   `<function on_click>`.
+
+## Reentrant calls
+
+A host function bound with `calling_back` is given a `Script`, and can call the script's function
+values before it answers. A host `sort` that asks the script how to compare:
+
+```lugha
+let b = Bindings.new().calling_back("sort", fun(args: Value[], script: Script): Value {
+    // script.call(args[1], [x, y]) runs the script's function to its end: Ok(what it returned)
+    ...
+});
+```
+
+- **Each callback is a run of its own,** on the same program and bindings: it never sees the
+  waiting run's registers.
+- **It runs to its end:** a host closure can't be paused halfway, so a callback can't wait.
+  It may call inline and calling-back host functions; a host function bound to yield ends it
+  with `CallbackError.Waited`.
+- **The other errors** come back to the host function, which decides what to answer:
+  - `Call`: not a function, or the wrong arguments;
+  - `Fault`: the callback faulted;
+  - `Budget`: its instructions used up the run's budget, which they count against;
+  - `TooDeep`: callbacks nest at most 16 deep.
+- **What a callback prints** joins the run's output where the host call happened. It is kept
+  with the call in the call log, so a run rebuilt from its log prints it too, though the callback
+  isn't run again.
+- `examples/sort.dasm`, run with `lughac run examples/sort.la -- examples/sort.dasm`.
 
 ## Several host calls at once
 

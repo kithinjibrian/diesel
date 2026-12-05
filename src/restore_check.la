@@ -101,7 +101,9 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
             match bindings[op] {
                 .Yield => Ok(()),
                 // The new bindings decide: a run can't wait on a function now answered inline.
-                .Inline(_) => Err("the run waits on {name}, which is now bound inline"),
+                .Inline(_) | .CallingBack(_) => Err(
+                    "the run waits on {name}, which is now bound inline",
+                ),
             }
         }
         _ => Err("a waiting run isn't just after a PERFORM"),
