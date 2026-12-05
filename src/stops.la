@@ -7,7 +7,7 @@
  */
 
 import value { Value };
-import program { Effect, EffectKind, Doubt, Fresh };
+import program { Effect, EffectKind, Doubt };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -116,24 +116,10 @@ public struct Request {
     public timeout: i64,
     /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
     public keys: i64,
-    /** How old what it rests on may be. */
-    public fresh: Fresh[],
-    /** Whether its answers are text from outside. */
-    public untrusted: bool,
-    /** Whether its answers are its own, whatever it was given. */
-    public vouches: bool,
-    /** Whether it may not rest on untrusted text. */
-    public trusted: bool,
     /** The arguments, in order. */
     public args: Value[],
     /** The values of the arguments that identify this use, in declared order; empty when none do. */
     public identity: Value[],
-    /**
-     * The effects, by place in the run, whose answers this one rests on:
-     * through its arguments, and through the branches that led to it.
-     * Ascending.
-     */
-    public depends: i64[],
     /** The place of the first ask of its group, when asked by `GATHER`; -1 otherwise. */
     public group: i64,
 } with Eq
@@ -153,9 +139,9 @@ struct Frame {
 impl Request {
     /**
      * Returns the request for effect number `e`, declared as `effect`,
-     * asked at place `seq` with `args`, resting on `depends`.
+     * asked at place `seq` with `args`.
      */
-    fun for_effect(effect: Effect, e: u16, seq: i64, args: Value[], depends: i64[]): Request = Request {
+    fun for_effect(effect: Effect, e: u16, seq: i64, args: Value[]): Request = Request {
         seq: seq,
         effect: e,
         name: effect.name,
@@ -163,14 +149,9 @@ impl Request {
         doubt: effect.doubt,
         timeout: effect.timeout,
         keys: effect.keys,
-        fresh: effect.fresh,
-        untrusted: effect.untrusted,
-        vouches: effect.vouches,
-        trusted: effect.trusted,
         args: args,
         // `load` checked that every identity position is an argument.
         identity: effect.identity.map(fun(p) = args[p as i64]),
-        depends: depends,
         group: -1,
     };
 }

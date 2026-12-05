@@ -21,13 +21,8 @@ fun refund_req(keys: i64): Request = Request {
     doubt: Doubt.Ask,
     timeout: 0,
     keys: keys,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
     args: [Value.Int(8812), Value.Int(400)],
     identity: [Value.Int(8812)],
-    depends: [],
     group: -1,
 };
 

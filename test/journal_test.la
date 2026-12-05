@@ -30,13 +30,8 @@ fun req(
     timeout: 0,
     // Kept for good, so an unknown reply is sent again, as these tests expect.
     keys: if kind == EffectKind.Set || kind == EffectKind.Change { KEYS_FOREVER } else { 0 },
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
     args: args,
     identity: identity,
-    depends: [],
     group: -1,
 };
 

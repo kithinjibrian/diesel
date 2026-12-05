@@ -5,13 +5,13 @@
 
 import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text };
 import journal { Journal, Entry, EntryState, JournalRestoreError };
-import program { EffectKind, Doubt, Fresh };
+import program { EffectKind, Doubt };
 import value { Value };
 
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -34,19 +34,6 @@ fun put_entry(mut out: u8[], e: Entry) {
     put_i64(mut out, e.keys);
     put_i64(mut out, e.sent_at);
     put_i64(mut out, e.answered_at);
-    put_len(mut out, e.fresh.len);
-    for f of e.fresh {
-        put_text(mut out, f.effect);
-        put_i64(mut out, f.within);
-    }
-    for b of [e.untrusted, e.vouches, e.trusted, e.tainted] {
-        out.push(if b { 1 } else { 0 });
-    }
-    put_text(mut out, e.taint_from);
-    put_len(mut out, e.depends.len);
-    for d of e.depends {
-        put_i64(mut out, d);
-    }
     put_len(mut out, e.args.len);
     for v of e.args {
         put_value(mut out, v);
@@ -111,26 +98,6 @@ fun get_entry(mut r: Reader): Result<Entry, JournalRestoreError> {
     let keys = read(r.int())?;
     let sent_at = read(r.int())?;
     let answered_at = read(r.int())?;
-    let mut fresh: Fresh[] = [];
-    for _ in 0..read(r.len())? {
-        let named = read(r.text())?;
-        fresh.push(Fresh { effect: named, within: read(r.int())? });
-    }
-    let mut flags: bool[] = [];
-    for _ in 0..4 {
-        flags.push(match read(r.byte())? {
-            0 => false,
-            1 => true,
-            t => {
-                return Err(JournalRestoreError.BadTag("an entry's trust", t));
-            }
-        });
-    }
-    let taint_from = read(r.text())?;
-    let mut depends: i64[] = [];
-    for _ in 0..read(r.len())? {
-        depends.push(read(r.int())?);
-    }
     let mut args: Value[] = [];
     for _ in 0..read(r.len())? {
         args.push(read(r.value())?);
@@ -153,13 +120,6 @@ fun get_entry(mut r: Reader): Result<Entry, JournalRestoreError> {
         keys: keys,
         sent_at: sent_at,
         answered_at: answered_at,
-        fresh: fresh,
-        depends: depends,
-        untrusted: flags[0],
-        vouches: flags[1],
-        trusted: flags[2],
-        tainted: flags[3],
-        taint_from: taint_from,
         args: args,
         key: key,
         group: group,

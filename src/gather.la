@@ -49,15 +49,14 @@ fun asks(effect: Effect, a: u8, v: Value): Result<Value[][], Fault> {
 
 /**
  * Returns the group's requests of effect number `e`, declared as `effect`:
- * one per argument list, the first at place `first`, each resting on
- * `depends`.
+ * one per argument list, the first at place `first`.
  */
-fun requests(effect: Effect, e: u16, first: i64, lists: Value[][], depends: i64[]): Request[] {
+fun requests(effect: Effect, e: u16, first: i64, lists: Value[][]): Request[] {
     let mut out: Request[] = [];
     for i in 0..lists.len {
         out.push(Request {
             group: first,
-            ..Request.for_effect(effect, e, first + i, lists[i], depends),
+            ..Request.for_effect(effect, e, first + i, lists[i]),
         });
     }
     out

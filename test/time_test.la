@@ -23,13 +23,8 @@ fun wait_req(seq: i64): Request = Request {
     doubt: Doubt.Ask,
     timeout: 3 * DAY,
     keys: 0,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
     args: [int(8812)],
     identity: [],
-    depends: [],
     group: -1,
 };
 
@@ -41,13 +36,8 @@ fun refund_req(seq: i64): Request = Request {
     doubt: Doubt.Ask,
     timeout: 0,
     keys: DAY,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
     args: [int(8812), int(400)],
     identity: [int(8812)],
-    depends: [],
     group: -1,
 };
 

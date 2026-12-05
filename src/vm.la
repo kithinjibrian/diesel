@@ -15,7 +15,6 @@ import load { Loaded };
 import program { EffectKind };
 import stops { RunError, Fault, Stop, Request, Frame };
 import instr { Instr };
-import labels { Tracker };
 import compound;
 import gather;
 import text;
@@ -53,8 +52,6 @@ public struct Vm {
     private asked: i64,
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
-    /** Which effects every register's value depends on, and each frame's branches. */
-    private tracker: Tracker,
 }
 
 impl Vm {
@@ -80,7 +77,6 @@ impl Vm {
             waiting: None,
             asked: 0,
             finished: false,
-            tracker: Tracker.new(entry.registers() as i64),
         }
     }
 
@@ -96,7 +92,6 @@ impl Vm {
         output: string[],
         asked: i64,
         waiting: bool,
-        tracker: Tracker,
     ): Self {
         let mut machine = Self {
             program: l,
@@ -107,11 +102,8 @@ impl Vm {
             waiting: None,
             asked: asked,
             finished: false,
-            tracker: tracker,
         };
         if waiting {
-            // Nothing has run since the effect was asked, so its branch label is the one now.
-            machine.tracker.pending = machine.tracker.branch();
             // `snapshot` checked that the top frame is just after an `EFFECT`,
             // or a `GATHER` whose register still holds its asks, as it does
             // until they are answered.
@@ -153,9 +145,6 @@ impl Vm {
 
     /** Returns how many effects the run has asked, the waiting one included. */
     fun asked(self): i64 = self.asked;
-
-    /** Returns the labels of every register and the frames' branches, for `snapshot` to save. */
-    fun tracker(self): Tracker = self.tracker;
 
     /** Returns the program this VM runs. */
     fun program(self): Loaded = self.program;
@@ -209,9 +198,8 @@ impl Vm {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((at, rs, false)) => {
+            .Some((at, _, false)) => {
                 self.stack[at] = answer;
-                self.tracker.answer(at, rs[0].seq);
                 self.waiting = None;
             }
             _ => {
@@ -248,7 +236,6 @@ impl Vm {
                     );
                 }
                 self.stack[at] = v;
-                self.tracker.answer_all(at, rs.map(fun(r) = r.seq));
                 self.waiting = None;
             }
             _ => {
@@ -271,13 +258,12 @@ impl Vm {
             let frame = self.frames[top];
             let f = self.program.functions()[frame.function];
             let i = f.code()[frame.ip];
-            self.tracker.reach(frame.ip, f.writes()[frame.ip], frame.base);
             // Move on before running the instruction: a jump's distance counts
             // from the instruction after it, and a resumed effect carries on
             // after its own instruction.
             self.frames[top].ip = frame.ip + 1;
             match self.step(i) {
-                .Ok(.Next) => self.tracker.ran(i, frame.base, f.meets()[frame.ip]),
+                .Ok(.Next) => {}
                 .Ok(.Done(v)) => {
                     self.finished = true;
                     return Ok(Stop.Done(v));
@@ -342,10 +328,10 @@ impl Vm {
                 self.call(a, callee)?;
             }
             .Ret(a) => {
-                return Ok(self.ret(self.get(a), Some(a)));
+                return Ok(self.ret(self.get(a)));
             }
             .RetNil => {
-                return Ok(self.ret(Value.Nil, None));
+                return Ok(self.ret(Value.Nil));
             }
             .Effect(a, e) => {
                 return Ok(Step.Yield(self.ask(a, e)));
@@ -356,10 +342,8 @@ impl Vm {
                 if rs.len == 0 {
                     // Nothing to wait for: the answer is an empty array, at once.
                     self.stack[at] = Value.Arr([]);
-                    self.tracker.write(at, [at]);
                     return Ok(Step.Next);
                 }
-                self.tracker.pending = self.tracker.branch();
                 self.asked += rs.len;
                 self.waiting = Some((at, rs, true));
                 return Ok(Step.YieldGroup(rs));
@@ -374,7 +358,6 @@ impl Vm {
      * for the answer.
      */
     fun ask(mut self, a: u8, e: u16): Request {
-        self.tracker.pending = self.tracker.branch();
         let r = self.request_for(a, e, self.asked);
         self.asked += 1;
         self.waiting = Some((self.base() + a as i64, [r], false));
@@ -383,14 +366,13 @@ impl Vm {
 
     /**
      * Builds the group `GATHER` asks of effect `e` from register `a`, its
-     * places from `first` on, each resting on the branch and on the array.
+     * places from `first` on.
      */
     fun group_for(self, a: u8, e: u16, first: i64): Result<Request[], Fault> {
         let effect = self.program.effects()[e];
         let at = self.base() + a as i64;
         let lists = gather.asks(effect, a, self.stack[at])?;
-        let depends = labels.union(self.tracker.branch(), self.tracker.labels[at]);
-        Ok(gather.requests(effect, e, first, lists, depends))
+        Ok(gather.requests(effect, e, first, lists))
     }
 
     /** Builds the request for effect `e` with the arguments in the running function's `a` onwards. */
@@ -401,11 +383,7 @@ impl Vm {
         for i in 0..effect.params as i64 {
             args.push(self.stack[self.base() + a as i64 + i]);
         }
-        let mut depends = self.tracker.branch();
-        for i in 0..effect.params as i64 {
-            depends = labels.union(depends, self.tracker.labels[self.base() + a as i64 + i]);
-        }
-        Request.for_effect(effect, e, seq, args, depends)
+        Request.for_effect(effect, e, seq, args)
     }
 
     /**
@@ -432,7 +410,6 @@ impl Vm {
         for i in 0..f.params() as i64 {
             self.stack[base + i] = self.stack[caller.base + a as i64 + i];
         }
-        self.tracker.call(caller.base + a as i64, f.params() as i64, f.registers() as i64);
         self.frames.push(Frame { function: callee, ip: 0, base: base, result: a });
         Ok(())
     }
@@ -442,18 +419,11 @@ impl Vm {
      * program is done; from any other, its frame and window go, and `v`
      * lands in the caller's register that was waiting for it.
      */
-    fun ret(mut self, v: Value, from: Option<u8>): Step {
+    fun ret(mut self, v: Value): Step {
         if self.frames.len == 1 {
             return Step.Done(v);
         }
         let callee = self.frames[self.frames.len - 1];
-        let caller = self.frames[self.frames.len - 2];
-        let registers = self.program.functions()[callee.function].registers() as i64;
-        self.tracker.ret(
-            from.map(fun(r) = callee.base + r as i64),
-            registers,
-            caller.base + callee.result as i64,
-        );
         let _ = self.frames.pop();
         // Lugha arrays have no truncate, so the window goes one register at a time.
         for _ in 0..self.program.functions()[callee.function].registers() as i64 {

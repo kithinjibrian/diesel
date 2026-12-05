@@ -89,8 +89,6 @@ fun three_asks_stop_once_at_consecutive_places() {
             assert_eq(r.seq, 3);
             assert_eq(r.group, -1);
             assert_eq(r.args, [Value.Arr([int(900), timed_out(), int(850)])]);
-            // The array rests on every ask.
-            assert_eq(r.depends, [0, 1, 2]);
         }
         other => panic("{other.debug()}"),
     }
@@ -320,7 +318,7 @@ fun a_run_waiting_on_a_group_saves_and_restores() {
     assert_eq(back.requests(), rs);
     assert_eq(back.stopped(), Some(Stop.YieldGroup(rs)));
     match back.resume_all([int(1), int(2), int(3)]) {
-        .Ok(.Yield(r)) => assert_eq(r.depends, [0, 1, 2]),
+        .Ok(.Yield(r)) => assert_eq(r.args, [Value.Arr([int(1), int(2), int(3)])]),
         other => panic("{other.debug()}"),
     }
 }

@@ -258,8 +258,6 @@ fun order_then_note(): (Loaded, Vm) {
     match m.resume(answer) {
         .Ok(.Yield(r)) => {
             assert_eq(r.args, [int(400)]);
-            // The amount rests on the order it was read from.
-            assert_eq(r.depends, [0]);
         }
         other => panic("{other.debug()}"),
     }
@@ -267,32 +265,8 @@ fun order_then_note(): (Loaded, Vm) {
 }
 
 @test
-fun a_field_read_from_an_answer_rests_on_it() {
+fun a_field_read_from_an_answer_is_its_value() {
     let _ = order_then_note();
-}
-
-@test
-fun a_field_a_branch_not_taken_would_have_set_rests_on_the_branch() {
-    let l = loaded([
-        ".effect decision 1 read",
-        ".effect note 1 read",
-        ".function main 0 4",
-        "    NEWREC  r1",
-        "    LOADK   r0, 1",
-        "    EFFECT  r0, decision",
-        "    JMPF    r0, skip",
-        "    LOADK   r2, \"approved\"",
-        "    SETF    r1, r2, r0",
-        "skip:",
-        "    EFFECT  r1, note",
-        "    RETNIL",
-    ]);
-    let mut m = Vm.new(l);
-    let _ = m.run();
-    match m.resume(Value.Bool(false)) {
-        .Ok(.Yield(r)) => assert_eq(r.depends, [0]),
-        other => panic("{other.debug()}"),
-    }
 }
 
 @test

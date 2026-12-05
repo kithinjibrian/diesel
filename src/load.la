@@ -12,7 +12,6 @@ import program { Program, Function, Effect, EffectKind };
 import load_effects;
 import fingerprint;
 import text;
-import flow;
 import instr { Instr, DecodeError };
 
 /** The most registers a function may declare: an instruction's fields name registers 0 to 255. */
@@ -32,10 +31,6 @@ public struct LoadedFunction {
     private params: u16,
     private registers: u16,
     private code: Instr[],
-    /** For each `JMPF`, where its two paths meet again; -1 elsewhere. */
-    private meets: i64[],
-    /** For each meeting point, and the end, the registers the branches meeting there could write. */
-    private writes: i64[][],
 } with Eq
 
 impl Loaded {
@@ -64,12 +59,6 @@ impl LoadedFunction {
 
     /** Returns the function's instructions, decoded. */
     fun code(self): Instr[] = self.code;
-
-    /** Returns, for each `JMPF`, where its two paths meet again: the function's end is the code's length. */
-    fun meets(self): i64[] = self.meets;
-
-    /** Returns, for each instruction and the end, the registers the branches meeting there could write. */
-    fun writes(self): i64[][] = self.writes;
 }
 
 /** Where a program can't run, and why. */
@@ -288,15 +277,7 @@ private fun load_function(p: Program, n: i64): Result<LoadedFunction, LoadError>
     if !ends_safely(code) {
         return Err(LoadError { function: n, at: None, problem: Problem.FallsOffEnd });
     }
-    let meets = flow.meeting_points(code);
-    let writes = flow.branch_writes(code, meets);
-    Ok(LoadedFunction {
-        params: f.params,
-        registers: f.registers,
-        code: code,
-        meets: meets,
-        writes: writes,
-    })
+    Ok(LoadedFunction { params: f.params, registers: f.registers, code: code })
 }
 
 /** Checks one instruction, at position `at` of function `f`, against the program around it. */

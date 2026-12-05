@@ -9,9 +9,8 @@
  * capabilities: a host saves the journal's bytes where it keeps its runs.
  */
 
-import program { EffectKind, Doubt, Fresh, KEYS_UNKNOWN };
+import program { EffectKind, Doubt, KEYS_UNKNOWN };
 import journal_bytes;
-import journal_checks;
 import stops { Request };
 import value { Value };
 
@@ -59,23 +58,8 @@ public struct Entry {
     public keys: i64,
     /** When it was first recorded, by the host's clock, in seconds since 1970; retries keep it. */
     public sent_at: i64,
-    /** When it was answered, done, refused, timed out or stale; 0 while pending. */
+    /** When it was answered, done, refused or timed out; 0 while pending. */
     public answered_at: i64,
-    /** How old what it rests on may be. */
-    public fresh: Fresh[],
-    /** The effects, by place, it rests on: its request's `depends`. */
-    public depends: i64[],
-    /** Its effect's trust: whether its answers are untrusted, vouched for, or must not rest on untrusted text. */
-    public untrusted: bool,
-    public vouches: bool,
-    public trusted: bool,
-    /**
-     * Whether its answer is tainted by untrusted text: its effect is
-     * untrusted, or it rests on a tainted answer and doesn't vouch.
-     */
-    public tainted: bool,
-    /** The untrusted effect a taint came from; empty when it isn't tainted. */
-    public taint_from: string,
     /** The arguments it was asked with, kept so a retry sends exactly these. */
     public args: Value[],
     /** The key it is sent with, made when it was recorded and never again. */
@@ -98,14 +82,6 @@ public struct Intent {
     public timeout: i64,
     /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
     public keys: i64,
-    /** How old what it rests on may be. */
-    public fresh: Fresh[],
-    /** The effects, by place, it rests on. */
-    public depends: i64[],
-    /** Its effect's trust, as declared. */
-    public untrusted: bool,
-    public vouches: bool,
-    public trusted: bool,
 } with Eq
 
 /** What a host may do with an effect the run asks for. */
@@ -209,24 +185,6 @@ impl Journal {
                     _ => {}
                 }
             }
-        }
-        // A new decision needs fresh facts, and, if it must not be steered by
-        // outside text, clean ones: both are looked up here, since the program,
-        // replaying its past, can't tell.
-        let refusal = match journal_checks.stale(self, r, now) {
-            .Some(why) => Some(why),
-            .None => journal_checks.steered(self, r),
-        };
-        match refusal {
-            .Some(why) => {
-                self.entries.push(Entry {
-                    answered_at: now,
-                    state: EntryState.Refused(why),
-                    ..self.entry(r, key, now),
-                });
-                return Ok(Begin.Answered(Value.Refused(why)));
-            }
-            .None => {}
         }
         let e = self.entry(r, key, now);
         self.entries.push(e);
@@ -340,17 +298,8 @@ impl Journal {
         if refused == 0 { base } else { "{base}~{refused}" }
     }
 
-    /** Returns a new entry for `r`, its taint taken from what it rests on unless it vouches. */
-    fun entry(self, r: Request, key: string, now: i64): Entry {
-        let e = entry_for(r, key, now);
-        if e.tainted || r.vouches {
-            return e;
-        }
-        match journal_checks.taint_of(self, r) {
-            .Some(t) => Entry { tainted: true, taint_from: t.taint_from, ..e },
-            .None => e,
-        }
-    }
+    /** Returns a new entry for `r`, pending, sent now with `key`. */
+    fun entry(self, r: Request, key: string, now: i64): Entry = entry_for(r, key, now);
 
     /** Returns the journal as bytes, to keep beside the run. */
     public fun save(self): u8[] = journal_bytes.encode(self);
@@ -358,11 +307,6 @@ impl Journal {
 
 /** Returns a new entry for request `r`, pending, sent now with `key`. */
 fun entry_for(r: Request, key: string, now: i64): Entry = Entry {
-    untrusted: r.untrusted,
-    vouches: r.vouches,
-    trusted: r.trusted,
-    tainted: r.untrusted,
-    taint_from: if r.untrusted { r.name } else { "" },
     effect: r.name,
     kind: r.kind,
     doubt: r.doubt,
@@ -370,8 +314,6 @@ fun entry_for(r: Request, key: string, now: i64): Entry = Entry {
     keys: r.keys,
     sent_at: now,
     answered_at: 0,
-    fresh: r.fresh,
-    depends: r.depends,
     args: r.args,
     key: key,
     group: r.group,
@@ -410,11 +352,6 @@ fun intent(seq: i64, e: Entry): Intent = Intent {
     key: e.key,
     timeout: e.timeout,
     keys: e.keys,
-    fresh: e.fresh,
-    depends: e.depends,
-    untrusted: e.untrusted,
-    vouches: e.vouches,
-    trusted: e.trusted,
 };
 
 /** Why bytes can't become a journal. */
