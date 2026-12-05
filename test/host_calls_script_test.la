@@ -1,14 +1,23 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host;
-import diesel.steps { Step, Waiting, Refusal };
-import diesel.load { Loaded };
+import diesel {
+    Async,
+    Bindings,
+    Step,
+    Waiting,
+    Refusal,
+    Loaded,
+    RestoreError,
+    BindError,
+    Call,
+    Stop,
+    CallError,
+    Timers,
+    Value,
+    Field,
+    Vm,
+};
+import diesel.host.host;
 import diesel.runner;
-import diesel.snapshot { RestoreError };
-import diesel.stops { BindError, Call, Stop, CallError };
-import diesel.timers { Timers };
-import diesel.value { Value, Field };
-import diesel.vm { Vm };
+import diesel.saved.snapshot;
 
 // Calls from the host into the script: a run that starts at a function the
 // host names, with the host's arguments.

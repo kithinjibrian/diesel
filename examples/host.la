@@ -53,14 +53,11 @@
  * written.
  */
 
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host { Check };
-import diesel.steps { Step, Waiting };
-import diesel.runner { Outcome };
-import diesel.json_values;
-import diesel.timers { Timers };
-import diesel.value { Value };
+import diesel { Async, Bindings, Check, Step, Waiting, Outcome, Timers, Value };
+import diesel.host.bind;
+import diesel.host.host;
+import diesel.runner;
+import diesel.saved.json_values;
 
 const USAGE: string = "usage: host.la start PROGRAM RUN | call PROGRAM RUN NAME [ARG…] | answer PROGRAM RUN SEQ (VALUE | error REASON) | tick PROGRAM RUN | check PROGRAM RUN";
 

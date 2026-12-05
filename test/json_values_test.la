@@ -1,5 +1,5 @@
-import diesel.json_values;
-import diesel.value { Value, Field };
+import diesel { Value, Field };
+import diesel.saved.json_values;
 
 // JSON at the boundary: answers from the world become values.
 

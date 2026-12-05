@@ -1,0 +1,233 @@
+/**
+ * Saves a run as bytes and restores it. A saved run names its program by
+ * fingerprint, and holds the frames, registers and printed lines of a run
+ * that hasn't started or is waiting for a host call, each frame's handler,
+ * and the inline calls the host hasn't yet taken. It holds the names of
+ * host operations, never their closures: whoever restores a run binds them
+ * again. The continuations its registers hold are saved with it, frames
+ * and all.
+ *
+ * Trusts no byte: `restore` accepts only bytes that describe a state the VM
+ * could have reached with that exact program, so a restored run can't read
+ * outside its program or registers, however the bytes were made.
+ */
+
+import saved.bytes {
+    put_lines,
+    get_lines,
+    Reader,
+    ReadError,
+    put_len,
+    put_i64,
+    put_value,
+    put_text,
+    put_frame,
+};
+import program.load { Loaded };
+import vm.value { Value, continuation_depth, MAX_DEPTH };
+import vm.vm { Vm };
+import saved.restore_check { Saved };
+import vm.stops { Fault, Frame, Logged, BindError };
+import host.bind { Binding, Bindings };
+
+/** The first bytes of every saved run. */
+const MAGIC: string = "DSLR";
+/** The format this module writes and reads. */
+const VERSION: u8 = 13;
+/** The two states a saved run can be in. */
+const NOT_STARTED: u8 = 0;
+const WAITING: u8 = 1;
+
+/** Why bytes can't become a run. */
+public enum RestoreError {
+    /** The bytes don't start as a saved run does. */
+    NotASnapshot,
+    /** A saved run in a format this VM doesn't read; holds the format's number. */
+    UnknownVersion(u8),
+    /** The run was saved from a different program. */
+    OtherProgram,
+    /** The bytes end before the run does. */
+    Truncated,
+    /** Bytes are left after the run; holds how many. */
+    TrailingBytes(i64),
+    /** A tag names nothing: what it is a tag for, and the tag. */
+    BadTag(string, u8),
+    /** A printed line isn't UTF-8. */
+    BadText,
+    /** The bytes read well, but no run of the program could be in that state; holds why. */
+    Impossible(string),
+    /** The bindings given don't fit the program. */
+    Binding(BindError),
+} with Eq
+
+impl Display for RestoreError {
+    fun show(self): string = match self {
+        .NotASnapshot => "these bytes aren't a saved run",
+        .UnknownVersion(v) => "saved runs of format {v} can't be read",
+        .OtherProgram => "this run belongs to another program",
+        .Truncated => "the saved run ends too soon",
+        .TrailingBytes(n) => "{n} bytes follow the end of the saved run",
+        .BadTag(what, tag) => "{what} has the unknown tag {tag}",
+        .BadText => "a printed line isn't UTF-8",
+        .Impossible(why) => "the VM can't be in this state: {why}",
+        .Binding(e) => "{e}",
+    };
+}
+
+/**
+ * Returns a run as bytes: one that hasn't started, or one waiting for a
+ * host call.
+ *
+ * Errors: `Finished` when the program has returned or stopped at a fault,
+ * since such a run can't go on; `Unsaveable` when continuations nest
+ * over 32 deep, more than a saved run may hold.
+ */
+public fun save(machine: Vm): Result<u8[], Fault> {
+    if machine.is_finished() {
+        return Err(Fault.Finished);
+    }
+    // A saved run is one not started or waiting at a call; a pause between calls is neither.
+    if machine.is_paused() {
+        return Err(Fault.Unsaveable("the run paused on its budget, between host calls"));
+    }
+    // Running doesn't limit how deep continuations nest; reading them back must.
+    if machine.stack().iter().any(fun(v) = continuation_depth(v) > MAX_DEPTH) {
+        return Err(Fault.Unsaveable("continuations nested over {MAX_DEPTH} deep"));
+    }
+    let mut out = MAGIC.to_bytes();
+    out.push(VERSION);
+    for b of machine.program().fingerprint() {
+        out.push(b);
+    }
+    out.push(if machine.is_waiting() { WAITING } else { NOT_STARTED });
+    put_i64(mut out, machine.frame_limit());
+    put_i64(mut out, machine.calls());
+    let inline = machine.inline();
+    put_len(mut out, inline.len);
+    for c of inline {
+        put_text(mut out, c.name);
+        put_len(mut out, c.args.len);
+        for v of c.args {
+            put_value(mut out, v);
+        }
+        put_value(mut out, c.answer);
+        put_lines(mut out, c.printed);
+    }
+    let frames = machine.frames();
+    put_len(mut out, frames.len);
+    for f of frames {
+        put_frame(mut out, f.function, f.ip, f.base, f.result, f.handler);
+    }
+    let stack = machine.stack();
+    put_len(mut out, stack.len);
+    for v of stack {
+        put_value(mut out, v);
+    }
+    let output = machine.output();
+    put_len(mut out, output.len);
+    for line of output {
+        put_text(mut out, line);
+    }
+    Ok(out)
+}
+
+/**
+ * Returns the run saved in `saved`, ready to carry on with `program`, its
+ * host functions bound by `b`.
+ *
+ * Errors: `Binding` when `b` doesn't fit the program; another
+ * `RestoreError` for bytes that aren't a saved run of this program, or
+ * that describe a state no run of it could be in.
+ */
+public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, RestoreError> {
+    let bindings = bind.resolve(program, b).map_err(fun(e) = RestoreError.Binding(e))?;
+    let mut r = Reader.new(saved);
+    if read(r.take(4))? != MAGIC.to_bytes() {
+        return Err(RestoreError.NotASnapshot);
+    }
+    let version = read(r.byte())?;
+    if version != VERSION {
+        return Err(RestoreError.UnknownVersion(version));
+    }
+    if read(r.take(32))? != program.fingerprint() {
+        return Err(RestoreError.OtherProgram);
+    }
+    let state = read(r.byte())?;
+    if state != NOT_STARTED && state != WAITING {
+        return Err(RestoreError.BadTag("the run's state", state));
+    }
+    let limit = read(r.int())?;
+    let calls = read(r.int())?;
+    let mut inline: Logged[] = [];
+    for _ in 0..read(r.len())? {
+        let name = read(r.text())?;
+        let mut args: Value[] = [];
+        for _ in 0..read(r.len())? {
+            args.push(read(r.value())?);
+        }
+        let answer = read(r.value())?;
+        inline.push(Logged {
+            name: name,
+            args: args,
+            answer: answer,
+            printed: read(get_lines(mut r))?,
+        });
+    }
+    let mut frames: Frame[] = [];
+    for _ in 0..read(r.len())? {
+        let (function, ip, base, result, handler) = read(r.frame())?;
+        frames.push(Frame {
+            function: function,
+            ip: ip,
+            base: base,
+            result: result,
+            handler: handler,
+        });
+    }
+    let mut stack: Value[] = [];
+    for _ in 0..read(r.len())? {
+        stack.push(read(r.run_value())?);
+    }
+    let mut output: string[] = [];
+    for _ in 0..read(r.len())? {
+        output.push(read(r.text())?);
+    }
+    if r.left() > 0 {
+        return Err(RestoreError.TrailingBytes(r.left()));
+    }
+    let saved_run = Saved {
+        waiting: state == WAITING,
+        limit: limit,
+        calls: calls,
+        inline: inline,
+        frames: frames,
+        stack: stack,
+        output: output,
+    };
+    restore_check.check(program, bindings, saved_run).map_err(
+        fun(why) = RestoreError.Impossible(why),
+    )?;
+    Ok(
+        Vm.from_saved(
+            program,
+            bindings,
+            limit,
+            frames,
+            stack,
+            output,
+            calls,
+            state == WAITING,
+            inline,
+        ),
+    )
+}
+
+/** A reading error, as a restore error. */
+fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
+    .Ok(x) => Ok(x),
+    .Err(.Truncated) => Err(RestoreError.Truncated),
+    .Err(.BadValueTag(t)) => Err(RestoreError.BadTag("a value", t)),
+    .Err(.BadText) => Err(RestoreError.BadText),
+    .Err(.BadValue(why)) => Err(RestoreError.Impossible(why)),
+    .Err(.BadHandlerTag(t)) => Err(RestoreError.BadTag("a frame's handler", t)),
+};

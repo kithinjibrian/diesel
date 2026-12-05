@@ -1,10 +1,5 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host;
-import diesel.steps { Step, Waiting };
-import diesel.stops { Call };
-import diesel.timers { Timers };
-import diesel.value { Value };
+import diesel { Async, Bindings, Step, Waiting, Call, Timers, Value };
+import diesel.host.host;
 
 // Deadlines on started calls: each counts from when its call started, and
 // when one passes the collector gets that call's timer's answer.

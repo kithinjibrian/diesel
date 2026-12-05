@@ -1,35 +1,53 @@
 /**
  * diesel: a register-based bytecode virtual machine.
  *
- * Its modules live beside this file in `src/`:
- * - `instr` encodes instructions into 32-bit words and decodes them;
- * - `value` holds what a register can hold; `text`, `numbers` and
- *   `compound` do the work of the string, integer, array and record
- *   instructions, and `json_values` turns JSON into values and back;
- * - `program` lays a program out as its sections;
- * - `load` checks a program before it runs;
- * - `bind` holds what a host gives the host operations a program declares:
- *   a closure to run inline, or a stop until the host answers;
- * - `vm` runs a loaded program, `effects` starts calls and moves frames
- *   into continuations and back for its handlers, `host_calls` makes its
- *   calls to the host, `functions` runs its function values, and `stops` holds what
- *   running gives back;
- * - `snapshot` saves a run as bytes and restores it, checked by
- *   `restore_check`, using the formats of `bytes` and the program's
- *   `fingerprint`;
- * - `call_log` records every host call a run makes and its answer;
- * - `host` keeps a run and its call log together for a host: starting a
- *   program, or calling one of its functions, and carrying a saved run on
- *   with an answer; `steps` holds what it gives back;
- * - `timers` holds the deadlines a host gives yielding calls, and
- *   `async_calls` the calls it starts and the one that collects them;
- *   `overdue` says which deadline a waiting run is answered by, and when;
- * - `replay` replays a run's call log against a changed program, moving
- *   the run to it or saying where they disagree;
- * - `assembler` turns assembly text into a program, through `asm_lexer`,
- *   `asm_reader`, `asm_handlers` and `asm_operands`, with the errors of
- *   `asm_error`;
- * - `disassembler` prints a program back as assembly text;
- * - `asm_names` says which words are names, for both;
+ * Its modules live in folders beside this file, one per stage:
+ * - `program/`: `instr` encodes instructions into 32-bit words and decodes
+ *   them; `program` lays a program out as its sections; `load` checks a
+ *   program before it runs; `fingerprint` names a program in saved runs.
+ * - `vm/`: `vm` runs a loaded program, its loop calling `execute` for each
+ *   instruction; `value` holds what a register can hold, and `numbers`,
+ *   `text` and `compound` do the work of the integer, string, array and
+ *   record instructions; `effects` starts calls and moves frames into
+ *   continuations and back for handlers; `functions` runs function values;
+ *   `stops` holds what running gives back.
+ * - `host/`: `bind` holds what a host gives the host operations a program
+ *   declares, and `callback` what a calling-back one may call the script
+ *   with; `host_calls` makes a run's calls to the host; `host` keeps a run
+ *   and its call log together, and `steps` holds what it gives back;
+ *   `timers` holds deadlines, `async_calls` started calls and their
+ *   collector, and `overdue` which deadline answers a waiting run; `replay`
+ *   replays a call log against a changed program.
+ * - `saved/`: `snapshot` saves a run as bytes and restores it, checked by
+ *   `restore_check`, in the formats of `bytes`; `call_log` records every
+ *   host call a run makes and its answer; `json_values` turns JSON into
+ *   values and back.
+ * - `asm/`: `assembler` turns assembly text into a program, through
+ *   `lexer`, `reader`, `handlers` and `operands`, with the errors of
+ *   `error`; `disassembler` prints a program back; `names` says which
+ *   words are names, for both.
  * - `runner` assembles, loads and runs a program's text in one call.
+ *
+ * The types a host uses are re-exported here, so `import diesel { Vm,
+ * Bindings, Value };` reaches them; a module's functions are reached
+ * through its own path, such as `import diesel.host.host;`.
  */
+
+public import asm.error { AsmError, AsmProblem };
+public import asm.lexer { Kind, Lexer, Token };
+public import host.async_calls { Async, AsyncError };
+public import host.bind { Binding, Bindings };
+public import host.callback { CallbackError, Script };
+public import host.host { Check };
+public import host.replay { Divergence, Replayed };
+public import host.steps { Refusal, Step, Waiting };
+public import host.timers { TimerError, Timers };
+public import program.instr { DecodeError, EncodeError, Instr };
+public import program.load { LoadError, Loaded, Problem };
+public import program.program { Clause, Function, Handler, Op, Program };
+public import runner { Failure, Outcome };
+public import saved.call_log { CallLog, LogError, LogRestoreError, Start };
+public import saved.snapshot { RestoreError };
+public import vm.stops { BindError, Call, CallError, Fault, Logged, RunError, Stop };
+public import vm.value { Field, Value };
+public import vm.vm { Vm };

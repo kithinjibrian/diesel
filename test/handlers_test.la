@@ -1,10 +1,18 @@
-import diesel.bind { Bindings };
-import diesel.load { Loaded };
+import diesel {
+    Bindings,
+    Loaded,
+    BindError,
+    Call,
+    Fault,
+    RunError,
+    Stop,
+    Timers,
+    TimerError,
+    Value,
+    Vm,
+};
+import diesel.host.timers;
 import diesel.runner;
-import diesel.stops { BindError, Call, Fault, RunError, Stop };
-import diesel.timers { Timers, TimerError };
-import diesel.value { Value };
-import diesel.vm { Vm };
 
 // Effect handlers: a handler catches an operation, holds the paused rest of
 // the computation as a continuation, and may resume it once, later, never or

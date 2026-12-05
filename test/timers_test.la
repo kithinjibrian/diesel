@@ -1,11 +1,7 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host;
-import diesel.steps { Step, Waiting, Refusal };
+import diesel { Async, Bindings, Step, Waiting, Refusal, Call, Timers, TimerError, Value };
+import diesel.host.host;
+import diesel.host.timers;
 import diesel.runner;
-import diesel.stops { Call };
-import diesel.timers { Timers, TimerError };
-import diesel.value { Value };
 
 // Deadlines: a host gives yielding calls a time limit, and answers a call
 // itself once its time is up.

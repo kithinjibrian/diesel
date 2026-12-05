@@ -1,4 +1,5 @@
-import diesel.instr { Instr, EncodeError, DecodeError };
+import diesel { Instr, EncodeError, DecodeError };
+import diesel.program.instr;
 
 // One test per instruction. Each expected word is written as hex so its
 // fields can be read straight off it: from the left, C, B, A, opcode for

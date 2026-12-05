@@ -1,10 +1,5 @@
-import diesel.async_calls { Async, AsyncError };
-import diesel.bind { Bindings };
-import diesel.host;
-import diesel.steps { Step, Waiting, Refusal };
-import diesel.stops { Call };
-import diesel.timers { Timers };
-import diesel.value { Value };
+import diesel { Async, AsyncError, Bindings, Step, Waiting, Refusal, Call, Timers, Value };
+import diesel.host.host;
 
 // Started calls: the host starts some calls' work and answers them at once
 // with a ticket, and one collector takes their answers in whatever order

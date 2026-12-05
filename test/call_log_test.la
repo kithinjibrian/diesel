@@ -1,6 +1,5 @@
-import diesel.call_log { CallLog, LogError, LogRestoreError, Start };
-import diesel.stops { Call, Logged };
-import diesel.value { Value };
+import diesel { CallLog, LogError, LogRestoreError, Start, Call, Logged, Value };
+import diesel.saved.call_log;
 
 // The call log: every host call a run made and its answer, in order, and
 // the one call waiting, if any.

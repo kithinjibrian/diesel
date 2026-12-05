@@ -1,9 +1,7 @@
-import diesel.assembler;
-import diesel.disassembler;
-import diesel.instr { Instr };
-import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function, Op };
-import diesel.value { Value };
+import diesel { Instr, LoadError, Problem, Program, Function, Op, Value };
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
+import diesel.program.instr;
 
 // Helpers.
 

@@ -1,11 +1,19 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host { Check };
-import diesel.steps { Step, Waiting, Refusal };
-import diesel.call_log { LogError };
-import diesel.runner { Outcome, Failure };
-import diesel.timers { Timers };
-import diesel.value { Value, Field };
+import diesel {
+    Async,
+    Bindings,
+    Check,
+    Step,
+    Waiting,
+    Refusal,
+    LogError,
+    Outcome,
+    Failure,
+    Timers,
+    Value,
+    Field,
+};
+import diesel.host.host;
+import diesel.saved.call_log;
 
 // The refund example, line for line (tests can't read files), with the
 // amount to approve as a parameter so a test can make another program, an

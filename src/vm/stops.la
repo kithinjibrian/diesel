@@ -1,0 +1,194 @@
+/**
+ * What running a program gives back: why it stopped, the host call it
+ * waits on, the host calls it made, or the fault that ended it.
+ *
+ * Kept apart from the machine itself, so callers import what they read
+ * without the machine's workings.
+ */
+
+import vm.value { Value };
+
+/** Where a running program stopped, and why. */
+public struct RunError {
+    /** The number of the function running. */
+    public function: i64,
+    /** The position of the instruction that faulted. */
+    public at: i64,
+    /** What went wrong. */
+    public fault: Fault,
+} with Eq
+
+/** Why an instruction couldn't do its work. */
+public enum Fault {
+    /** A result doesn't fit in a 64-bit int; holds the instruction's name. */
+    Overflow(string),
+    /** `DIV` or `MOD` by zero; holds the instruction's name. */
+    DivisionByZero(string),
+    /** An instruction that needs an int got something else; holds its name, the register and its value. */
+    NotAnInt(string, u8, Value),
+    /**
+     * A comparison got two values it can't order: not two ints, nor two
+     * strings; holds its name, and each register with its value.
+     */
+    WrongKinds(string, u8, Value, u8, Value),
+    /** A string over 1 MiB would have been made; holds the instruction's name. */
+    TooLong(string),
+    /** A `CALL` would have made more frames than the VM allows; holds the limit. */
+    CallStackOverflow(i64),
+    /** `resume` was called, but no host call is waiting for an answer. */
+    NotWaiting,
+    /** `run` was called while a host call is waiting for an answer; holds its name. */
+    StillWaiting(string),
+    /** `run` or `resume` was called after the program returned or stopped at a fault. */
+    Finished,
+    /** An instruction that needs an array got something else; holds its name, the register and its value. */
+    NotAnArray(string, u8, Value),
+    /** An instruction that needs a record got something else; holds its name, the register and its value. */
+    NotARecord(string, u8, Value),
+    /** A field's name isn't a string; holds the instruction's name, the register and its value. */
+    NotAString(string, u8, Value),
+    /** An index outside an array; holds the instruction's name, the index and the array's length. */
+    OutOfRange(string, i64, i64),
+    /** A record has no field of that name; holds the instruction's name and the field's. */
+    NoField(string, string),
+    /** An array or record would pass a limit; holds the instruction's name and which. */
+    TooBig(string, string),
+    /**
+     * A host function answered with a value that breaks a rule values
+     * keep; holds the function's name and the rule.
+     */
+    BadAnswer(string, string),
+    /** A script operation was performed, but no handler takes it; holds its name. */
+    Unhandled(string),
+    /** `RESUME` needs a continuation and got something else; holds its name, the register and its value. */
+    NotAContinuation(string, u8, Value),
+    /** A host call's arguments hold a continuation, which the host may not see; holds the operation's name. */
+    ToHost(string),
+    /** `BIND` or `APPLY` needs a function and got something else; holds its name, the register and its value. */
+    NotAFunction(string, u8, Value),
+    /**
+     * A function was bound or given a number of arguments it doesn't take;
+     * holds its name, how many it takes and how many it was given.
+     */
+    Arity(string, u16, i64),
+    /** The run can't be saved; holds why. */
+    Unsaveable(string),
+} with Eq
+
+impl Display for Fault {
+    fun show(self): string = match self {
+        .Overflow(name) => "{name} overflowed",
+        .DivisionByZero(name) => "{name} divided by zero",
+        .NotAnInt(name, r, v) => "{name} needs ints, but r{r} holds {v.kind()} {v}",
+        .WrongKinds(name, b, x, c, y) => "{name} needs two ints or two strings, but r{b} holds {x.kind()} {x} and r{c} holds {y.kind()} {y}",
+        .TooLong(name) => "{name} made a string over 1 MiB",
+        .CallStackOverflow(limit) => "more than {limit} calls deep",
+        .NotWaiting => "resumed, but no host call is waiting",
+        .StillWaiting(name) => "run again while waiting for host function \"{name}\"",
+        .Finished => "the program has already ended",
+        .NotAnArray(name, r, v) => "{name} needs an array, but r{r} holds {v.kind()} {v}",
+        .NotARecord(name, r, v) => "{name} needs a record, but r{r} holds {v.kind()} {v}",
+        .NotAString(name, r, v) => "{name} needs a field's name as a string, but r{r} holds {v.kind()} {v}",
+        .OutOfRange(name, i, n) => "{name}'s index {i} is outside an array of {n}",
+        .NoField(name, field) => "{name} found no field {field.debug()}",
+        .TooBig(name, why) => "{name} would make {why}",
+        .BadAnswer(name, why) => "host function {name} answered with {why}",
+        .Unhandled(name) => "{name} was performed, but no handler takes it",
+        .NotAContinuation(name, r, v) => "{name} needs a continuation, but r{r} holds {v.kind()} {v}",
+        .ToHost(name) => "a continuation was passed to host function {name}, but the host may not see one",
+        .Unsaveable(why) => "the run can't be saved: {why}",
+        .NotAFunction(name, r, v) => "{name} needs a function, but r{r} holds {v.kind()} {v}",
+        .Arity(name, takes, given) => "{name} takes {takes} arguments, but was given {given}",
+    };
+}
+
+impl Display for RunError {
+    fun show(self): string = "function {self.function}, instruction {self.at}: {self.fault}";
+}
+
+/** Why the VM stopped running, when it wasn't a fault. */
+public enum Stop {
+    /** The entry function returned; holds what it returned. */
+    Done(Value),
+    /** The program called a host function bound to yield, and waits for `resume` with the answer. */
+    Call(Call),
+    /** The run used up its budget of instructions; `run` carries it on. */
+    Budget,
+} with Eq
+
+/** Why a host can't start a run at the function it named. */
+public enum CallError {
+    /** The bindings don't fit the program. */
+    Binding(BindError),
+    /** No function has the name; holds it. */
+    NoFunction(string),
+    /** Not as many arguments as the function takes; holds its name, how many it takes and how many were given. */
+    Arity(string, u16, i64),
+    /** An argument breaks a rule values keep; holds the function's name and the rule. */
+    BadArgument(string, string),
+    /** What the host would call is no function; holds it. */
+    NotAFunction(Value),
+} with Eq
+
+impl Display for CallError {
+    fun show(self): string = match self {
+        .Binding(e) => "{e}",
+        .NoFunction(name) => "the program has no function named {name}",
+        .Arity(name, takes, given) => "{name} takes {takes} arguments, but was given {given}",
+        .BadArgument(name, why) => "an argument to {name} can't be a value: {why}",
+        .NotAFunction(v) => "the host can only call a function, but was given {v.kind()} {v}",
+    };
+}
+
+/** A host call the run waits on. */
+public struct Call {
+    /** How many host calls the run made before this one, inline ones included: its place among them. */
+    public seq: i64,
+    /** The operation's number in the program's operations section. */
+    public op: u16,
+    /** The function's name, so a host needn't look it up. */
+    public name: string,
+    /** The arguments, in order. */
+    public args: Value[],
+} with Eq
+
+/** A host call made and answered: what a call log keeps. */
+public struct Logged {
+    public name: string,
+    public args: Value[],
+    public answer: Value,
+    /** The lines its callbacks printed, so a run rebuilt without calling it prints them too; none for most. */
+    public printed: string[],
+} with Eq
+
+/** One function running: which, where it is, and where its registers start. */
+struct Frame {
+    /** The number of the function running. */
+    function: u16,
+    /** The position of the next instruction to run. */
+    ip: i64,
+    /** Where the function's window of registers starts in the stack. */
+    base: i64,
+    /** The caller's register waiting for this call's result; the entry's frame never uses it. */
+    result: u8,
+    /** The handler this frame runs under, when `HANDLE` called it; -1 when none. */
+    handler: i64,
+}
+
+/** Why a program and a host's bindings don't fit. */
+public enum BindError {
+    /** The program declares a host operation that nothing is bound to; holds its name. */
+    Unbound(string),
+    /** A binding names an operation the program doesn't declare; holds its name. */
+    Undeclared(string),
+    /** A binding names an operation the script handles, not the host; holds its name. */
+    NotHost(string),
+} with Eq
+
+impl Display for BindError {
+    fun show(self): string = match self {
+        .Unbound(name) => "the program calls host function {name}, but nothing is bound to it",
+        .Undeclared(name) => "host function {name} is bound, but the program doesn't declare it",
+        .NotHost(name) => "{name} is bound, but the program declares it .effect, for its own handlers",
+    };
+}

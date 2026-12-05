@@ -1,17 +1,25 @@
-import diesel.assembler;
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.disassembler;
-import diesel.host;
-import diesel.instr { Instr };
-import diesel.load { Loaded, Problem };
-import diesel.program { Program, Function };
+import diesel {
+    Async,
+    Bindings,
+    Instr,
+    Loaded,
+    Problem,
+    Program,
+    Function,
+    Fault,
+    RunError,
+    Stop,
+    Timers,
+    Value,
+    Vm,
+};
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
+import diesel.host.host;
+import diesel.program.instr;
+import diesel.program.load;
 import diesel.runner;
-import diesel.snapshot;
-import diesel.stops { Fault, RunError, Stop };
-import diesel.timers { Timers };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.saved.snapshot;
 
 // Tail calls: TCALL and TAPPLY end the running function and start another
 // in its place, so recursion can loop in constant space.

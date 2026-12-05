@@ -10,11 +10,9 @@
  * can't be read.
  */
 
-import diesel.bind { Bindings };
-import diesel.callback { Script };
+import diesel { Bindings, Script, Value, Vm };
 import diesel.runner;
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.vm.vm;
 
 fun main(args: string[], console: Console, fs: Fs): i32 {
     if args.len != 2 {

@@ -1,12 +1,8 @@
-import diesel.assembler;
-import diesel.bind { Bindings };
-import diesel.call_log { CallLog };
-import diesel.snapshot;
-import diesel.load { Loaded };
-import diesel.replay { Replayed, Divergence };
-import diesel.stops { Stop, Fault, Logged };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel { Bindings, CallLog, Loaded, Replayed, Divergence, Stop, Fault, Logged, Value, Vm };
+import diesel.asm.assembler;
+import diesel.host.replay;
+import diesel.program.load;
+import diesel.saved.snapshot;
 
 // A refund program, with parts a test can change: the amount it refunds,
 // and what comes before and after. `fee` is answered inline, the others

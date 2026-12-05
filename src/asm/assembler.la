@@ -1,0 +1,221 @@
+/**
+ * Turns assembly text into a `Program`: lexes it, reads it with the first
+ * pass, then resolves the names of functions and labels and encodes every
+ * instruction.
+ *
+ * Doesn't check what `load` checks, such as a register past its
+ * function's count: an assembled program still goes through `load`.
+ */
+
+import asm.error { AsmError, AsmProblem };
+import asm.lexer { Token };
+import asm.names;
+import asm.reader { Reading, Draft, Pending, Target };
+import asm.operands { Callee };
+import program.instr { Instr };
+import program.program { Program, Function, Handler, Clause };
+
+/** The farthest a `JMP` reaches forwards: its distance has 24 signed bits. */
+const JMP_MAX: i64 = 8_388_607;
+/** The farthest a `JMP` reaches backwards. */
+const JMP_MIN: i64 = -8_388_608;
+
+/**
+ * Returns the program an assembly text describes: its operations,
+ * handlers, functions, labels, instructions and entry.
+ *
+ * Errors: an `AsmError` for the first problem in the text, with its line
+ * and column: a character or number that can't be read, a line that
+ * isn't right in itself, a name no function, label, operation or handler
+ * has, a jump too far for its instruction, or no entry.
+ */
+public fun assemble(text: string): Result<Program, AsmError> {
+    let tokens = lexer.lex(text)?;
+    let reading = reader.first_pass(tokens)?;
+    let mut functions: Function[] = [];
+    for n in 0..reading.drafts.len {
+        functions.push(encode_function(reading, n)?);
+    }
+    let mut handlers: Handler[] = [];
+    for h of reading.declared.handlers {
+        let mut clauses: Clause[] = [];
+        for c of h.clauses {
+            clauses.push(Clause {
+                op: numbered_name(reading.declared.op_numbers, c.op, c.token, "an operation")?,
+                function: function_number(reading, c.function)?,
+            });
+        }
+        handlers.push(Handler { body: function_number(reading, h.body)?, clauses: clauses });
+    }
+    let entry = entry_of(reading)?;
+    Ok(Program {
+        constants: reading.constants,
+        functions: functions,
+        ops: reading.declared.ops,
+        handlers: handlers,
+        entry: entry,
+        names: reading.drafts.map(fun(d) = d.name),
+    })
+}
+
+/** Resolves and encodes every instruction of function `n`. */
+fun encode_function(reading: Reading, n: i64): Result<Function, AsmError> {
+    let d = reading.drafts[n];
+    let mut code: u32[] = [];
+    for at in 0..d.code.len {
+        let i = resolve(reading, d, n, at, d.code[at])?;
+        match instr.encode(i) {
+            .Ok(word) => code.push(word),
+            // `resolve` has already refused every jump too far for its
+            // instruction, the only thing `encode` can refuse.
+            .Err(_) => {
+                return Err(at_end(reading, AsmProblem.JumpTooFar(0)));
+            }
+        }
+    }
+    Ok(Function { params: d.params, registers: d.registers, code: code })
+}
+
+/** Finishes the instruction at position `at` of a function: every name it uses turned into a number. */
+fun resolve(
+    reading: Reading,
+    d: Draft,
+    n: i64,
+    at: i64,
+    p: Pending,
+): Result<Instr, AsmError> = match p {
+    .Ready(i) => Ok(i),
+    .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
+    .TailCall(a, c) => Ok(Instr.TailCall(a, function_number(reading, c)?)),
+    .Func(a, c) => Ok(Instr.Func(a, function_number(reading, c)?)),
+    .Perform(a, name, token) => Ok(
+        Instr.Perform(a, numbered_name(reading.declared.op_numbers, name, token, "an operation")?),
+    ),
+    .Handle(a, name, token) => Ok(
+        Instr.Handle(
+            a,
+            numbered_name(reading.declared.handler_numbers, name, token, "a handler")?,
+        ),
+    ),
+    .Jump(t) => {
+        let distance = distance(d, n, at, t)?;
+        if distance < JMP_MIN || distance > JMP_MAX {
+            return Err(at_target(t, AsmProblem.JumpTooFar(distance)));
+        }
+        Ok(Instr.Jmp(distance.truncate<i32>()))
+    }
+    .JumpIfFalse(a, t) => {
+        let distance = distance(d, n, at, t)?;
+        match distance.try_into<i16>() {
+            .Some(short) => Ok(Instr.JmpF(a, short)),
+            .None => Err(at_target(t, AsmProblem.JumpTooFar(distance))),
+        }
+    }
+};
+
+/**
+ * Returns how far a jump at position `at` moves. To a label, that is the
+ * label's position less the position after the jump, since distances
+ * count from the instruction after the jump.
+ */
+fun distance(d: Draft, n: i64, at: i64, t: Target): Result<i64, AsmError> = match t {
+    .Distance(n, _) => Ok(n),
+    .Label(name, token) => match d.labels.get(name) {
+        .Some(position) => Ok(position - (at + 1)),
+        .None => Err(operands.fail(token, AsmProblem.UnknownLabel(name, shown(d, n)))),
+    },
+};
+
+/** Returns the number of the function a `CALL` names. */
+fun function_number(reading: Reading, c: Callee): Result<u16, AsmError> = match c {
+    .Number(n) => Ok(n),
+    .Named(name, token) => numbered_function(reading, name, token),
+};
+
+/** Returns the number of the function called `name`, or `UnknownFunction` at `token`. */
+fun numbered_function(
+    reading: Reading,
+    name: string,
+    token: Token,
+): Result<u16, AsmError> = match reading.numbers.get(name) {
+    .Some(n) => match n.try_into<u16>() {
+        .Some(number) => Ok(number),
+        .None => Err(
+            operands.fail(token, AsmProblem.Expected("a function among the first 65536", name)),
+        ),
+    },
+    .None => Err(operands.fail(token, AsmProblem.UnknownFunction(name))),
+};
+
+/**
+ * Returns the number of the operation or handler (`what`) called `name`,
+ * or `UnknownOp` or `UnknownHandler` at `token`.
+ */
+fun numbered_name(
+    numbers: Map<string, i64>,
+    name: string,
+    token: Token,
+    what: string,
+): Result<u16, AsmError> = match numbers.get(name) {
+    .Some(n) => match n.try_into<u16>() {
+        .Some(number) => Ok(number),
+        .None => Err(
+            operands.fail(token, AsmProblem.Expected("{what} among the first 65536", name)),
+        ),
+    },
+    .None => Err(
+        operands.fail(
+            token,
+            if what == "a handler" {
+                AsmProblem.UnknownHandler(name)
+            } else {
+                AsmProblem.UnknownOp(name)
+            },
+        ),
+    ),
+};
+
+/** Returns the entry's number: the function `.entry` names, or else the one called `main`. */
+fun entry_of(reading: Reading): Result<u16, AsmError> = match reading.entry {
+    .Some((name, token)) => match names.function_number(name) {
+        .Some(n) => numbered_position(reading, n, name, token),
+        .None => numbered_function(reading, name, token),
+    },
+    .None => match reading.numbers.get("main") {
+        .Some(_) => numbered_function(reading, "main", reading.end),
+        .None => Err(at_end(reading, AsmProblem.NoEntry)),
+    },
+};
+
+/** Returns an error at the token of a jump's target. */
+fun at_target(t: Target, problem: AsmProblem): AsmError = match t {
+    .Distance(_, token) => operands.fail(token, problem),
+    .Label(_, token) => operands.fail(token, problem),
+};
+
+/** Returns an error at the end of the text, for problems with the text as a whole. */
+fun at_end(reading: Reading, problem: AsmProblem): AsmError = operands.fail(
+    reading.end,
+    problem,
+);
+
+/** Returns function `n`'s number for `.entry fN`, or `UnknownFunction` when there is no function `n`. */
+fun numbered_position(
+    reading: Reading,
+    n: i64,
+    written: string,
+    token: Token,
+): Result<u16, AsmError> {
+    if n < reading.drafts.len {
+        match n.try_into<u16>() {
+            .Some(number) => {
+                return Ok(number);
+            }
+            .None => {}
+        }
+    }
+    Err(operands.fail(token, AsmProblem.UnknownFunction(written)))
+}
+
+/** Returns how errors name function `n`: its name, or `fN` when it has none. */
+fun shown(d: Draft, n: i64): string = if d.name == "" { "f{n}" } else { d.name };

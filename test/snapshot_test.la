@@ -1,12 +1,23 @@
-import diesel.snapshot { RestoreError };
-import diesel.value { Value };
-import diesel.program { Program, Function, Op };
-import diesel.instr { Instr };
-import diesel.load { Loaded };
-import diesel.vm { Vm };
-import diesel.stops { Stop, Call, Fault, RunError, Logged };
-import diesel.bind { Bindings };
+import diesel {
+    RestoreError,
+    Value,
+    Program,
+    Function,
+    Op,
+    Instr,
+    Loaded,
+    Vm,
+    Stop,
+    Call,
+    Fault,
+    RunError,
+    Logged,
+    Bindings,
+};
+import diesel.program.instr;
+import diesel.program.load;
 import diesel.runner;
+import diesel.saved.snapshot;
 
 // Helpers.
 

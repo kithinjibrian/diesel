@@ -1,8 +1,8 @@
-import diesel.assembler;
-import diesel.disassembler;
-import diesel.instr { Instr };
-import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function };
+import diesel { Instr, LoadError, Problem, Program, Function };
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
+import diesel.program.instr;
+import diesel.program.load;
 
 // FUNC, BIND and APPLY in a program: encoded, assembled, printed back and
 // checked before anything runs.

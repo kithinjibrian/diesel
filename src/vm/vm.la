@@ -1,0 +1,419 @@
+/**
+ * Runs a loaded program: the fetch-decode-execute loop, the stack of
+ * registers and the frames.
+ *
+ * Doesn't check the program's shape: `load` has, and a `Loaded` can't
+ * hold a register, constant or jump outside the program.
+ *
+ * Never touches the outside world itself. An operation goes to the
+ * nearest handler in the script that takes it; otherwise it is a host
+ * call, which runs the closure the host bound to it, or stops the VM and
+ * hands the call to its caller, and carries on when it is given the
+ * answer.
+ */
+
+import vm.value { Value };
+import program.load { Loaded };
+import host.bind { Binding, Bindings };
+import vm.stops { RunError, Fault, Stop, Call, Logged, Frame, CallError, BindError };
+import host.host_calls { HostCalls };
+import program.instr { Instr };
+import vm.compound;
+import vm.effects { Run };
+import vm.text;
+import vm.numbers;
+import vm.execute { Machine };
+import vm.functions;
+import host.callback { Called, CallbackError };
+
+/** How many frames a VM allows unless it is told otherwise, the entry's included. */
+const FRAME_LIMIT: i64 = 10_000;
+
+/** The machine: a loaded program and everything it changes as it runs. */
+public struct Vm {
+    private program: Loaded,
+    /** What running instructions changes: the run, the host calls and the output. */
+    private m: Machine,
+    /** The most frames there may be at once, the entry's included. */
+    private frame_limit: i64,
+    /** Whether the program has returned or stopped at a fault: it can't go on. */
+    private finished: bool,
+    /** The most instructions each `run` or `resume` may run; `None` for no limit. */
+    private budget: Option<i64>,
+    /** Whether the run stopped on its budget, between host calls. */
+    private paused: bool,
+    /** How many callbacks this run is inside: 0 for a run the host started. */
+    private depth: i64,
+}
+
+impl Vm {
+    /**
+     * Returns a VM ready to run the entry function, every one of its
+     * registers `nil`, its host functions bound by `b`, allowing 10 000
+     * frames at once.
+     *
+     * Errors: a `BindError` when `b` leaves a declared host function
+     * unbound or binds one the program doesn't declare.
+     */
+    public fun new(l: Loaded, b: Bindings): Result<Self, BindError> = Vm.with_frame_limit(
+        l,
+        b,
+        FRAME_LIMIT,
+    );
+
+    /**
+     * Returns a VM as `new` does, allowing at most `limit` frames at once,
+     * the entry's included. A limit below 1 is taken as 1, since the entry
+     * needs a frame of its own.
+     */
+    public fun with_frame_limit(l: Loaded, b: Bindings, limit: i64): Result<Self, BindError> {
+        let bindings = bind.resolve(l, b)?;
+        Ok(Vm.starting(l, bindings, limit, l.entry(), []))
+    }
+
+    /**
+     * Returns a VM ready to run function `name` with `args` as its
+     * parameters, every other register `nil`: a call from the host into
+     * the script, as a run of its own. It runs, stops and saves as one
+     * from the entry does, and `Done` holds what `name` returned.
+     *
+     * Errors: a `CallError` when the bindings don't fit, no function has
+     * that name, it takes another number of arguments, or one of them
+     * breaks a rule values keep.
+     */
+    public fun calling(
+        l: Loaded,
+        b: Bindings,
+        name: string,
+        args: Value[],
+    ): Result<Self, CallError> {
+        let bindings = bind.resolve(l, b).map_err(fun(e) = CallError.Binding(e))?;
+        let f = functions.callable(l, name, args)?;
+        Ok(Vm.starting(l, bindings, FRAME_LIMIT, f, args))
+    }
+
+    /**
+     * Returns a VM ready to call function value `f` with `args`: the same
+     * as `calling` its function's name with its bound arguments first.
+     *
+     * Errors: `NotAFunction` when `f` is no function; those of `calling`.
+     */
+    public fun calling_value(
+        l: Loaded,
+        b: Bindings,
+        f: Value,
+        args: Value[],
+    ): Result<Self, CallError> {
+        let (name, all) = functions.unpacked(f, args)?;
+        Vm.calling(l, b, name, all)
+    }
+
+    /** Returns a VM ready to run function `f` with `args` in its first registers. */
+    fun starting(l: Loaded, bindings: Binding[], limit: i64, f: u16, args: Value[]): Self {
+        let mut stack = [Value.Nil; l.functions()[f].registers() as i64];
+        for k in 0..args.len {
+            stack[k] = args[k];
+        }
+        Self {
+            program: l,
+            m: Machine {
+                host: HostCalls.new(bindings),
+                run: Run {
+                    frames: [Frame { function: f, ip: 0, base: 0, result: 0, handler: -1 }],
+                    stack: stack,
+                },
+                output: [],
+                ran: 0,
+            },
+            frame_limit: if limit < 1 { 1 } else { limit },
+            finished: false,
+            budget: None,
+            paused: false,
+            depth: 0,
+        }
+    }
+
+    /**
+     * Returns a VM in a state `snapshot` has rebuilt from a saved run and
+     * checked: one the VM could have reached, and so safe to run on.
+     */
+    fun from_saved(
+        l: Loaded,
+        bindings: Binding[],
+        limit: i64,
+        frames: Frame[],
+        stack: Value[],
+        output: string[],
+        calls: i64,
+        waiting: bool,
+        inline: Logged[],
+    ): Self {
+        let mut machine = Self {
+            program: l,
+            m: Machine {
+                host: HostCalls.restored(bindings, calls, inline),
+                run: Run { frames: frames, stack: stack },
+                output: output,
+                ran: 0,
+            },
+            frame_limit: limit,
+            finished: false,
+            budget: None,
+            paused: false,
+            depth: 0,
+        };
+        if waiting {
+            // `snapshot` checked that the top frame is just after a `PERFORM`
+            // that went to the host.
+            let top = frames[frames.len - 1];
+            match l.functions()[top.function].code()[top.ip - 1] {
+                .Perform(a, h) => {
+                    let c = host_calls.call_for(l, machine.m.run, a, h, calls - 1);
+                    machine.m.host.wait(top.base + a as i64, c);
+                }
+                _ => {}
+            }
+        }
+        machine
+    }
+
+    /** Binds this VM's host functions again: for a run replay moved. */
+    fun rebind(mut self, bindings: Binding[]) {
+        self.m.host.rebind(bindings);
+    }
+
+    /** Adds an inline call answered for this VM from outside it: for replay. */
+    fun record(mut self, c: Logged) {
+        self.m.host.record(c);
+    }
+
+    /**
+     * Lets each `run` or `resume` from now on run at most `budget`
+     * instructions before it stops with `Budget`; `None` sets no limit. A
+     * budget below 1 is taken as 1, so every call makes progress.
+     */
+    public fun set_budget(mut self, budget: Option<i64>) {
+        self.budget = budget.map(fun(n) = if n < 1 { 1 } else { n });
+    }
+
+    /** Returns whether the run stopped on its budget, between host calls. */
+    fun is_paused(self): bool = self.paused;
+
+    /** Returns the host call the run waits on, if it waits on one. */
+    public fun waiting(self): Option<Call> = match self.m.host.waiting() {
+        .Some((_, c)) => Some(c),
+        .None => None,
+    };
+
+    /** Returns the stop the run waits at, if it waits: for `resume`. */
+    public fun stopped(self): Option<Stop> = self.waiting().map(fun(c) = Stop.Call(c));
+
+    /**
+     * Returns the inline calls answered since this was last asked, in
+     * order, each once: for a host to add to its call log.
+     */
+    public fun take_calls(mut self): Logged[] = self.m.host.take();
+
+    /** Returns the inline calls not yet taken, for `snapshot` to save. */
+    fun inline(self): Logged[] = self.m.host.inline();
+
+    /** Returns how many host calls the run has made, the waiting one included. */
+    fun calls(self): i64 = self.m.host.calls();
+
+    /** Returns the program this VM runs. */
+    fun program(self): Loaded = self.program;
+
+    /** Returns the frames, the running one last, for `snapshot` to save. */
+    fun frames(self): Frame[] = self.m.run.frames;
+
+    /** Returns every register of every frame, for `snapshot` to save. */
+    fun stack(self): Value[] = self.m.run.stack;
+
+    /** Returns the most frames there may be at once. */
+    fun frame_limit(self): i64 = self.frame_limit;
+
+    /** Returns whether a host call is waiting for its answer. */
+    fun is_waiting(self): bool = self.m.host.waiting().is_some();
+
+    /** Returns whether the program has returned or stopped at a fault. */
+    fun is_finished(self): bool = self.finished;
+
+    /**
+     * Runs the program until its entry function returns, it calls a host
+     * function bound to yield, or it uses up its budget. After a `Budget`
+     * stop, carries the run on where it paused.
+     *
+     * Errors: a `RunError` naming the function, the instruction and the
+     * `Fault` when an instruction can't do its work; `StillWaiting` when a
+     * host call is waiting for `resume`, which leaves the VM unchanged.
+     */
+    public fun run(mut self): Result<Stop, RunError> {
+        if self.finished {
+            return Err(self.misuse(Fault.Finished));
+        }
+        match self.m.host.waiting() {
+            .Some((_, c)) => {
+                return Err(self.misuse(Fault.StillWaiting(c.name)));
+            }
+            .None => {}
+        }
+        self.go()
+    }
+
+    /**
+     * Gives the waiting host call its answer, which lands in the register
+     * that called, and runs on as `run` does.
+     *
+     * Errors: as `run`'s; `NotWaiting` when no call is waiting, and
+     * `BadAnswer` for an answer that breaks a rule values keep, both
+     * leaving the VM unchanged. Either gives `Finished` once the program
+     * has returned or stopped at a fault.
+     */
+    public fun resume(mut self, answer: Value): Result<Stop, RunError> {
+        if self.finished {
+            return Err(self.misuse(Fault.Finished));
+        }
+        match self.m.host.waiting() {
+            .Some((at, c)) => {
+                match functions.foreign(self.program, answer) {
+                    .Some(why) => {
+                        return Err(self.misuse(Fault.BadAnswer(c.name, why)));
+                    }
+                    .None => {}
+                }
+                self.m.run.stack[at] = answer;
+                self.m.host.answered();
+            }
+            .None => {
+                return Err(self.misuse(Fault.NotWaiting));
+            }
+        }
+        self.go()
+    }
+
+    /** A host's mistake, reported at the instruction that would run next. */
+    fun misuse(self, fault: Fault): RunError {
+        let frame = self.m.run.frames[self.m.run.frames.len - 1];
+        RunError { function: frame.function as i64, at: frame.ip, fault: fault }
+    }
+
+    /** Adds lines to the output: those a replayed call's callbacks printed. */
+    fun print(mut self, lines: string[]) {
+        for line of lines {
+            self.m.output.push(line);
+        }
+    }
+
+    /** Returns what runs this run's callbacks: each a run of its own, one callback deeper. */
+    fun back(self): fun(Value, Value[], Option<i64>): Called {
+        let (l, bindings, limit, depth) = (
+            self.program,
+            self.m.host.bindings(),
+            self.frame_limit,
+            self.depth + 1,
+        );
+        fun(f, args, left) = Vm.callback(l, bindings, limit, depth, f, args, left)
+    }
+
+    /** Runs callback `f` with `args` to its end, `depth` callbacks deep, within `left` instructions. */
+    fun callback(
+        l: Loaded,
+        bindings: Binding[],
+        limit: i64,
+        depth: i64,
+        f: Value,
+        args: Value[],
+        left: Option<i64>,
+    ): Called {
+        let refused = fun(e: CallbackError): Called = Called {
+            result: Err(e),
+            printed: [],
+            ran: 0,
+        };
+        if depth > callback.MAX_NESTING {
+            return refused(CallbackError.TooDeep);
+        }
+        if left == Some(0) {
+            return refused(CallbackError.Budget);
+        }
+        let (name, all) = match functions.unpacked(f, args) {
+            .Ok(found) => found,
+            .Err(e) => {
+                return refused(CallbackError.Call(e));
+            }
+        };
+        let n = match functions.callable(l, name, all) {
+            .Ok(n) => n,
+            .Err(e) => {
+                return refused(CallbackError.Call(e));
+            }
+        };
+        let mut m = Vm.starting(l, bindings, limit, n, all);
+        m.depth = depth;
+        m.set_budget(left);
+        let result: Result<Value, CallbackError> = match m.run() {
+            .Ok(.Done(v)) => Ok(v),
+            .Ok(.Call(c)) => Err(CallbackError.Waited(c.name)),
+            .Ok(.Budget) => Err(CallbackError.Budget),
+            .Err(e) => Err(CallbackError.Fault(e)),
+        };
+        Called { result: result, printed: m.m.output, ran: m.m.ran }
+    }
+
+    /** The fetch-decode-execute loop, until the end, a yielding host call, a fault or the budget. */
+    fun go(mut self): Result<Stop, RunError> {
+        self.paused = false;
+        // Counted afresh: each `run` or `resume` gets the whole budget.
+        self.m.ran = 0;
+        let back = self.back();
+        loop {
+            match self.budget {
+                // Callbacks are given only what is left, so `ran` never passes the budget.
+                .Some(n) if self.m.ran >= n => {
+                    self.paused = true;
+                    return Ok(Stop.Budget);
+                }
+                _ => {}
+            }
+            self.m.ran += 1;
+            let top = self.m.run.frames.len - 1;
+            let frame = self.m.run.frames[top];
+            let f = self.program.functions()[frame.function];
+            let i = f.code()[frame.ip];
+            // Move on before running the instruction: a jump's distance counts
+            // from the instruction after it, and a resumed host call carries
+            // on after its own instruction.
+            self.m.run.frames[top].ip = frame.ip + 1;
+            let l = self.program;
+            let (limit, budget) = (self.frame_limit, self.budget);
+            match execute.step(l, mut self.m, limit, budget, back, i) {
+                .Ok(.Next) => {}
+                .Ok(.Done(v)) => {
+                    self.finished = true;
+                    return Ok(Stop.Done(v));
+                }
+                .Ok(.Yield(c)) => {
+                    return Ok(Stop.Call(c));
+                }
+                .Err(fault) => {
+                    self.finished = true;
+                    return Err(RunError {
+                        function: frame.function as i64,
+                        at: frame.ip,
+                        fault: fault,
+                    });
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns how many registers the stack holds: every running function's
+     * window. Each return removes the window its call added, so this can't
+     * grow with the number of calls made, only with how deep they go.
+     */
+    fun stack_len(self): i64 = self.m.run.stack.len;
+
+    /** Returns every line `PRINT` has written, including those written before a fault. */
+    public fun output(self): string[] = self.m.output;
+}

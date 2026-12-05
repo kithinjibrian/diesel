@@ -1,10 +1,6 @@
-import diesel.bind { Bindings };
-import diesel.load { Loaded };
+import diesel { Bindings, Loaded, RestoreError, Stop, Value, Vm };
 import diesel.runner;
-import diesel.snapshot { RestoreError };
-import diesel.stops { Stop };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.saved.snapshot;
 
 // Restoring checks every continuation a saved run holds, frame by frame:
 // each test changes one thing in a saved run and expects it refused.

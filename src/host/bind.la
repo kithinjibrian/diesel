@@ -1,0 +1,111 @@
+/**
+ * What a host gives a program's host operations: for each one it
+ * declares, a closure to run inline, or a promise to answer when the VM
+ * stops.
+ *
+ * Holds the host's closures but never runs them: the VM does, at the
+ * instruction that calls one.
+ */
+
+import program.load { Loaded };
+import vm.value { Value };
+import vm.stops { BindError };
+import host.callback { Script };
+
+/** How the host answers one host operation. */
+public enum Binding {
+    /**
+     * Runs this closure with the call's arguments, and puts its answer in
+     * the calling register before the next instruction: for answers ready
+     * at once. An error is answered as `Value.Err`.
+     */
+    Inline(fun(Value[]): Value),
+    /**
+     * Runs this closure inline, as `Inline` does, giving it a `Script` to
+     * call the script's function values with before it answers.
+     */
+    CallingBack(fun(Value[], Script): Value),
+    /** Stops the VM with the call, and waits for the host to `resume` it: for answers that take time. */
+    Yield,
+}
+
+/** The host's bindings, by function name. */
+public struct Bindings {
+    private map: Map<string, Binding>,
+}
+
+impl Bindings {
+    /** Returns no bindings. */
+    public fun new(): Self = Self { map: Map {} };
+
+    /** Returns these bindings with `name` run inline by `f`, replacing any binding it had. */
+    public fun inline(self, name: string, f: fun(Value[]): Value): Self {
+        let mut m = self.map;
+        m[name] = Binding.Inline(f);
+        Self { map: m }
+    }
+
+    /**
+     * Returns these bindings with `name` run inline by `f`, which may call
+     * back into the script through the `Script` it is given; replaces any
+     * binding it had.
+     */
+    public fun calling_back(self, name: string, f: fun(Value[], Script): Value): Self {
+        let mut m = self.map;
+        m[name] = Binding.CallingBack(f);
+        Self { map: m }
+    }
+
+    /** Returns these bindings with `name` stopping the VM, replacing any binding it had. */
+    public fun yielding(self, name: string): Self {
+        let mut m = self.map;
+        m[name] = Binding.Yield;
+        Self { map: m }
+    }
+
+    /** Returns the binding for `name`, if it has one. */
+    public fun get(self, name: string): Option<Binding> = self.map.get(name);
+}
+
+/**
+ * Returns each declared operation's binding, by its number in the
+ * program's operations section.
+ *
+ * Errors: `Unbound` for the first host operation with no binding;
+ * `Undeclared` for a binding naming none, so a host's misspelling is
+ * found before the program runs; `NotHost` for a binding naming an
+ * operation only the script handles.
+ */
+public fun resolve(l: Loaded, b: Bindings): Result<Binding[], BindError> {
+    let mut out: Binding[] = [];
+    for op of l.ops() {
+        match b.get(op.name) {
+            .Some(binding) if op.host => out.push(binding),
+            .Some(_) => {
+                return Err(BindError.NotHost(op.name));
+            }
+            .None if op.host => {
+                return Err(BindError.Unbound(op.name));
+            }
+            // A script operation never reaches the host, so its place is only kept.
+            .None => out.push(Binding.Yield),
+        }
+    }
+    for (name, _) of b.map {
+        if !l.ops().iter().any(fun(op) = op.name == name) {
+            return Err(BindError.Undeclared(name));
+        }
+    }
+    Ok(out)
+}
+
+/** Returns bindings that stop the VM at every host operation `l` declares: for a host that answers each itself. */
+public fun yield_all(l: Loaded): Bindings {
+    let mut b = Bindings.new();
+    for op of l.ops() {
+        if op.host {
+            b = b.yielding(op.name);
+        }
+    }
+    b
+}

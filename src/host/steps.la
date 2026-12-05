@@ -1,0 +1,84 @@
+/**
+ * What the host library's functions give back: where a run has got to
+ * (`Step`), a call waiting with the run and its log saved (`Waiting`), or
+ * why the host refused to go on (`Refusal`).
+ *
+ * Kept apart from `host`, so callers import what they read.
+ */
+
+import saved.call_log { LogError, LogRestoreError };
+import host.replay { Divergence };
+import runner { Outcome, Failure };
+import vm.stops { Call, CallError, BindError };
+import host.timers { TimerError };
+import host.async_calls { AsyncError };
+
+/** A host call that waits for its answer, with the run and its log saved. */
+public struct Waiting {
+    /** The call: its place, its function's name and its arguments. */
+    public call: Call,
+    /** The run, saved: keep it, then give it to `answer`. */
+    public run: u8[],
+    /** The call log, saved: keep it before the run. */
+    public log: u8[],
+    /** The lines printed since the run started or was restored. */
+    public printed: string[],
+    /** Why the saved run couldn't be read, when it was rebuilt from its log; empty otherwise. */
+    public rebuilt: string,
+    /** When the call's timer answers it, in seconds since 1970; -1 when it has none. */
+    public due: i64,
+    /** The started calls not yet answered, in order; answer one by its number. */
+    public pending: Call[],
+} with Eq
+
+/** Why a host refused to go on; nothing changed, and there is nothing to save. */
+public enum Refusal {
+    /** The answer can't be recorded: the call isn't the one waiting. */
+    Log(LogError),
+    /** The saved call log can't be restored. */
+    LogRestoring(LogRestoreError),
+    /** The program didn't assemble or load. */
+    Failed(Failure),
+    /** The bindings don't fit the program. */
+    Binding(BindError),
+    /** The run's past doesn't fit the program. */
+    Diverged(Divergence),
+    /** The answer breaks a rule values keep; holds which. */
+    BadAnswer(string),
+    /** The deadlines don't fit the program or its bindings. */
+    Timer(TimerError),
+    /** The started calls and collector don't fit the program, its bindings or its deadlines. */
+    Async(AsyncError),
+    /** The run waits on the collector, and the call answered isn't a started one in flight; holds its number. */
+    NotStarted(i64),
+    /** The run reached a wait it can't be saved at, such as one holding a continuation; holds why. */
+    Unsaveable(string),
+    /** The program can't start at the function the host called. */
+    Call(CallError),
+} with Eq
+
+impl Display for Refusal {
+    fun show(self): string = match self {
+        .Log(e) => "{e}",
+        .LogRestoring(e) => "{e}",
+        .Failed(f) => "{f}",
+        .Binding(e) => "{e}",
+        .Diverged(d) => "this run doesn't fit the program {d}",
+        .BadAnswer(why) => "the answer can't be a value: {why}",
+        .Timer(e) => "{e}",
+        .Async(e) => "{e}",
+        .NotStarted(seq) => "call {seq} isn't a started call waiting for its answer",
+        .Unsaveable(why) => "the run waits, but can't be saved: {why}",
+        .Call(e) => "{e}",
+    };
+}
+
+/** Where a run has got to. */
+public enum Step {
+    /** A host call waits for its answer. */
+    Waiting(Waiting),
+    /** The run returned or failed; nothing is saved. */
+    Ended(Outcome),
+    /** The host refused to go on. */
+    Refused(Refusal),
+} with Eq

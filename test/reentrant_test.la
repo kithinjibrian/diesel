@@ -1,16 +1,21 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.call_log;
-import diesel.replay;
-import diesel.callback { Script, CallbackError };
-import diesel.host;
-import diesel.load { Loaded };
+import diesel {
+    Async,
+    Bindings,
+    Script,
+    CallbackError,
+    Loaded,
+    Step,
+    Waiting,
+    CallError,
+    Stop,
+    Timers,
+    Value,
+    Vm,
+};
+import diesel.host.host;
+import diesel.host.replay;
 import diesel.runner;
-import diesel.steps { Step, Waiting };
-import diesel.stops { CallError, Stop };
-import diesel.timers { Timers };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.saved.call_log;
 
 // Reentrant calls: an inline host function calls back into the script
 // before it answers, each callback a run of its own.

@@ -14,8 +14,8 @@
  * 2 for wrong arguments or a file that can't be read.
  */
 
-import diesel.assembler;
-import diesel.disassembler;
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
 import diesel.runner;
 
 const USAGE: string = "usage: run.la [--disassemble | --budget N] FILE";

@@ -1,10 +1,7 @@
-import diesel.bind { Bindings };
-import diesel.call_log { CallLog, LogRestoreError };
+import diesel { Bindings, CallLog, LogRestoreError, RestoreError, Stop, Logged, Value, Vm };
 import diesel.runner;
-import diesel.snapshot { RestoreError };
-import diesel.stops { Stop, Logged };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel.saved.call_log;
+import diesel.saved.snapshot;
 
 // Saving a run that holds function values: they are saved and restored,
 // and a restored one is checked against the program.

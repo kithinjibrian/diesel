@@ -2,6 +2,15 @@
 
 What each finished piece of work changed, newest first.
 
+## The modules live in a folder per stage
+
+- `src/` is grouped into `program/`, `vm/`, `host/`, `saved/` and `asm/`; the `asm_` prefix is
+  gone inside `asm/` (`asm_lexer` is `asm.lexer`).
+- The public types are re-exported from the package: `import diesel { Vm, Bindings, Value };`.
+- A module's functions are reached through its new path: `import diesel.host.host;`,
+  `import diesel.saved.snapshot;`, `import diesel.program.instr;`. Old paths such as
+  `diesel.vm { Vm }` no longer exist.
+
 ## A tail call replaces the frame that makes it, so recursion can loop in constant space
 
 - `TCALL rA, name` and `TAPPLY rA, n` end the running function and call another in its place;

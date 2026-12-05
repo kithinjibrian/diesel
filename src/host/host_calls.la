@@ -1,0 +1,153 @@
+/**
+ * A VM's calls to its host: how each host operation is answered, the call
+ * waiting for its answer, how many calls the run has made, and the inline
+ * calls answered since a host last took them.
+ *
+ * Works on the run loop's frames and registers, which it is lent and only
+ * reads; the VM puts an answer where it belongs.
+ */
+
+import host.bind { Binding };
+import vm.effects { Run };
+import program.load { Loaded };
+import vm.stops { Fault, Call, Logged };
+import vm.value { Value, holds_continuation };
+import vm.functions;
+import host.callback { Script, Called };
+
+/** What a host call gives the run: an answer now, or a wait for one. */
+enum Answered {
+    /**
+     * A closure answered it; the answer goes in the register that called,
+     * after the lines its callbacks printed, and the instructions they ran
+     * count against the run's budget.
+     */
+    Now(Value, string[], i64),
+    /** It is bound to yield: the run stops until the host answers this call. */
+    Later(Call),
+}
+
+/** A run's host calls. */
+struct HostCalls {
+    /** How each host operation is answered, by its number in the operations section. */
+    private bindings: Binding[],
+    /**
+     * Where in the stack the register waiting for an answer is, and the
+     * call it waits on; `None` when nothing is waiting.
+     */
+    private waiting: Option<(i64, Call)>,
+    /** How many host calls the run has made, inline ones and the waiting one included. */
+    private calls: i64,
+    /** Inline calls answered since `take` last gave them out, in order. */
+    private inline: Logged[],
+}
+
+impl HostCalls {
+    /** Returns a run's host calls before it has made any. */
+    fun new(bindings: Binding[]): Self = HostCalls.restored(bindings, 0, []);
+
+    /** Returns host calls as a saved run left them, nothing waiting yet. */
+    fun restored(bindings: Binding[], calls: i64, inline: Logged[]): Self = Self {
+        bindings: bindings,
+        waiting: None,
+        calls: calls,
+        inline: inline,
+    };
+
+    /** Binds the host operations again: for a run replay moved. */
+    fun rebind(mut self, bindings: Binding[]) {
+        self.bindings = bindings;
+    }
+
+    /** Adds an inline call answered from outside the VM: for replay. */
+    fun record(mut self, c: Logged) {
+        self.inline.push(c);
+    }
+
+    /** Returns the stack place of the register waiting, and the call, if one waits. */
+    fun waiting(self): Option<(i64, Call)> = self.waiting;
+
+    /** Records that the register at stack place `at` waits for call `c`. */
+    fun wait(mut self, at: i64, c: Call) {
+        self.waiting = Some((at, c));
+    }
+
+    /** Records that the waiting call has its answer. */
+    fun answered(mut self) {
+        self.waiting = None;
+    }
+
+    /** Returns the inline calls not yet taken, and forgets them. */
+    fun take(mut self): Logged[] {
+        let out = self.inline;
+        self.inline = [];
+        out
+    }
+
+    /** Returns the inline calls not yet taken. */
+    fun inline(self): Logged[] = self.inline;
+
+    /** Returns how each host operation is answered, by its number. */
+    fun bindings(self): Binding[] = self.bindings;
+
+    /** Returns how many host calls the run has made, the waiting one included. */
+    fun calls(self): i64 = self.calls;
+
+    /**
+     * Calls host operation `h` of program `l` with the running function's
+     * registers `a` onwards: runs its closure and gives the answer, or,
+     * bound to yield, remembers that `a` waits and gives the call. A
+     * closure bound with `calling_back` calls back through `back`, within
+     * `left` instructions in all.
+     *
+     * Errors: `ToHost` when the arguments hold a continuation; `BadAnswer`
+     * when a closure answers with a value that breaks a rule values keep,
+     * or a function value the program can't run.
+     */
+    fun call(
+        mut self,
+        l: Loaded,
+        run: Run,
+        a: u8,
+        h: u16,
+        back: fun(Value, Value[], Option<i64>): Called,
+        left: Option<i64>,
+    ): Result<Answered, Fault> {
+        let c = call_for(l, run, a, h, self.calls);
+        if c.args.iter().any(fun(v) = holds_continuation(v)) {
+            return Err(Fault.ToHost(c.name));
+        }
+        self.calls += 1;
+        let (answer, printed, ran) = match self.bindings[h] {
+            .Inline(f) => (f(c.args), [], 0),
+            .CallingBack(f) => {
+                let script = Script.new(back, left);
+                let answer = f(c.args, script);
+                (answer, script.printed(), script.ran())
+            }
+            .Yield => {
+                let base = run.frames[run.frames.len - 1].base;
+                self.waiting = Some((base + a as i64, c));
+                return Ok(Answered.Later(c));
+            }
+        };
+        match functions.foreign(l, answer) {
+            .Some(why) => Err(Fault.BadAnswer(c.name, why)),
+            .None => {
+                self.inline.push(Logged {
+                    name: c.name,
+                    args: c.args,
+                    answer: answer,
+                    printed: printed,
+                });
+                Ok(Answered.Now(answer, printed, ran))
+            }
+        }
+    }
+}
+
+/** Builds call `seq` of host operation `op` of `l`, with the arguments in the running function's `a` onwards. */
+fun call_for(l: Loaded, run: Run, a: u8, op: u16, seq: i64): Call {
+    let declared = l.ops()[op];
+    Call { seq: seq, op: op, name: declared.name, args: effects.args(run, a, declared.params) }
+}

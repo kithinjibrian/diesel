@@ -1,39 +1,39 @@
-import diesel.asm_names;
+import diesel.asm.names;
 
 @test
 fun names_are_letters_digits_and_underscores() {
-    assert(asm_names.is_name("fact"));
-    assert(asm_names.is_name("is_even"));
-    assert(asm_names.is_name("_loop2"));
-    assert(asm_names.is_name("L4"));
-    assert(asm_names.is_name("main"));
+    assert(names.is_name("fact"));
+    assert(names.is_name("is_even"));
+    assert(names.is_name("_loop2"));
+    assert(names.is_name("L4"));
+    assert(names.is_name("main"));
 }
 
 @test
 fun a_name_cant_be_empty_start_with_a_digit_or_hold_other_characters() {
-    assert(!asm_names.is_name(""));
-    assert(!asm_names.is_name("2fast"));
-    assert(!asm_names.is_name("two words"));
-    assert(!asm_names.is_name("a-b"));
+    assert(!names.is_name(""));
+    assert(!names.is_name("2fast"));
+    assert(!names.is_name("two words"));
+    assert(!names.is_name("a-b"));
 }
 
 @test
 fun a_name_cant_be_shaped_like_an_operand_or_a_value() {
-    assert(!asm_names.is_name("r1"));
-    assert(!asm_names.is_name("f0"));
-    assert(!asm_names.is_name("k12"));
-    assert(!asm_names.is_name("true"));
-    assert(!asm_names.is_name("nil"));
+    assert(!names.is_name("r1"));
+    assert(!names.is_name("f0"));
+    assert(!names.is_name("k12"));
+    assert(!names.is_name("true"));
+    assert(!names.is_name("nil"));
     // A letter and digits only is an operand; anything more is a name.
-    assert(asm_names.is_name("r1x"));
-    assert(asm_names.is_name("f"));
-    assert(asm_names.is_name("rate"));
+    assert(names.is_name("r1x"));
+    assert(names.is_name("f"));
+    assert(names.is_name("rate"));
 }
 
 @test
 fun function_numbers_are_f_and_digits() {
-    assert_eq(asm_names.function_number("f3"), Some(3));
-    assert_eq(asm_names.function_number("f"), None);
-    assert_eq(asm_names.function_number("r3"), None);
-    assert_eq(asm_names.function_number("f-3"), None);
+    assert_eq(names.function_number("f3"), Some(3));
+    assert_eq(names.function_number("f"), None);
+    assert_eq(names.function_number("r3"), None);
+    assert_eq(names.function_number("f-3"), None);
 }

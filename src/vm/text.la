@@ -1,0 +1,96 @@
+/**
+ * The work of the string and comparison instructions: joining, measuring,
+ * turning a value into text, ordering and comparing two values, and the
+ * tests that give a bool. Each answer is the same on every machine:
+ * lengths count characters, order is byte order, and no string may pass
+ * 1 MiB.
+ *
+ * Takes the registers' values and gives back a value or the `Fault` the
+ * instruction stops at; the run loop names the instruction.
+ */
+
+import program.instr { Instr };
+import vm.stops { Fault };
+import vm.value { Value, MAX_STRING_BYTES };
+
+/** The longest a string may be, in bytes: 1 MiB. */
+public const MAX_BYTES: i64 = MAX_STRING_BYTES;
+
+/**
+ * Runs a string, comparison or test instruction on the registers in
+ * `stack` from `base`, writing its answer; does nothing for any other.
+ */
+fun step(i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
+    let at = fun(r: u8): i64 = base + r as i64;
+    let (a, v) = match i {
+        .Eq(a, b, c) => (a, Value.Bool(stack[at(b)] == stack[at(c)])),
+        .Lt(a, b, c) => (a, Value.Bool(before("LT", b, stack[at(b)], c, stack[at(c)], false)?)),
+        .Le(a, b, c) => (a, Value.Bool(before("LE", b, stack[at(b)], c, stack[at(c)], true)?)),
+        .Concat(a, b, c) => (a, concat("CONCAT", b, stack[at(b)], c, stack[at(c)])?),
+        .Len(a, b) => (a, length("LEN", b, stack[at(b)])?),
+        .Str(a, b) => (a, to_text("STR", stack[at(b)])?),
+        .Not(a, b) => (a, Value.Bool(stack[at(b)].is_false())),
+        .IsErr(a, b) => (a, Value.Bool(match stack[at(b)] {
+            .Err(_) => true,
+            _ => false,
+        })),
+        _ => {
+            return Ok(());
+        }
+    };
+    stack[at(a)] = v;
+    Ok(())
+}
+
+/** Returns two strings joined, for the instruction `name`. */
+fun concat(name: string, b: u8, x: Value, c: u8, y: Value): Result<Value, Fault> = match (x, y) {
+    (.Str(s), .Str(t)) => checked(name, s + t),
+    _ => Err(Fault.WrongKinds(name, b, x, c, y)),
+};
+
+/** Returns how many characters a string holds, elements an array, or fields a record. */
+fun length(name: string, b: u8, x: Value): Result<Value, Fault> = match x {
+    .Str(s) => Ok(Value.Int(s.chars().count())),
+    .Arr(items) => Ok(Value.Int(items.len)),
+    .Rec(fields) => Ok(Value.Int(fields.len)),
+    _ => Err(Fault.WrongKinds(name, b, x, b, x)),
+};
+
+/** Returns a value's text, as `PRINT` writes it. */
+fun to_text(name: string, x: Value): Result<Value, Fault> = checked(name, "{x}");
+
+/**
+ * Returns whether `x` comes before `y` (or is equal, when `or_equal`): two
+ * ints by number, two strings byte by byte.
+ */
+fun before(name: string, b: u8, x: Value, c: u8, y: Value, or_equal: bool): Result<bool, Fault> {
+    let order = match (x, y) {
+        (.Int(m), .Int(n)) => if m < n { -1 } else if m == n { 0 } else { 1 },
+        (.Str(s), .Str(t)) => bytewise(s, t),
+        _ => {
+            return Err(Fault.WrongKinds(name, b, x, c, y));
+        }
+    };
+    Ok(order < 0 || or_equal && order == 0)
+}
+
+/** Returns -1, 0 or 1 as `s` comes before, equals or comes after `t`, byte by byte. */
+fun bytewise(s: string, t: string): i64 {
+    let a = s.to_bytes();
+    let b = t.to_bytes();
+    let n = if a.len < b.len { a.len } else { b.len };
+    for i in 0..n {
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 };
+        }
+    }
+    if a.len < b.len { -1 } else if a.len == b.len { 0 } else { 1 }
+}
+
+/** Returns a string as a value, or `TooLong` when it passes 1 MiB. */
+fun checked(name: string, s: string): Result<Value, Fault> {
+    if s.len > MAX_BYTES {
+        return Err(Fault.TooLong(name));
+    }
+    Ok(Value.Str(s))
+}

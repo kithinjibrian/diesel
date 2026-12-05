@@ -1,8 +1,15 @@
-import diesel.runner { Outcome, Failure };
-import diesel.asm_error { AsmError, AsmProblem };
-import diesel.load { LoadError, Problem };
-import diesel.stops { RunError, Fault };
-import diesel.value { Value };
+import diesel {
+    Outcome,
+    Failure,
+    AsmError,
+    AsmProblem,
+    LoadError,
+    Problem,
+    RunError,
+    Fault,
+    Value,
+};
+import diesel.runner;
 
 /** Runs the lines of a program's text. */
 fun run(lines: string[]): Outcome = runner.run_text(lines.join("\n"));

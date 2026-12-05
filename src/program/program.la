@@ -1,0 +1,73 @@
+/**
+ * A program as its sections: the constants it uses, its functions, the
+ * operations it may perform, its handlers, and the function that runs
+ * first.
+ *
+ * Doesn't check that a program makes sense: anyone can build one, right
+ * or wrong, and `load` decides whether it can run.
+ */
+
+import vm.value { Value };
+
+/** One function: how many parameters and registers it has, and its code. */
+public struct Function {
+    /** How many arguments a call passes; they arrive in registers 0 onwards. */
+    public params: u16,
+    /** How many registers the function's window holds, at most 256. */
+    public registers: u16,
+    /** One 32-bit word per instruction. */
+    public code: u32[],
+} with Eq
+
+/**
+ * An operation the program may perform: its name and how many arguments
+ * it takes. A handler in the script may take it; one the host provides
+ * goes to the host when none does.
+ */
+public struct Op {
+    /** How a handler or the host knows which operation is performed: required, unique, and writable as text. */
+    public name: string,
+    /** How many arguments a `PERFORM` passes. */
+    public params: u16,
+    /** Whether the host handles it when no handler in the script does; if not, that is a fault. */
+    public host: bool,
+} with Eq
+
+/** A handler: the function `HANDLE` runs under it, and the operations it takes. */
+public struct Handler {
+    /** The function `HANDLE` calls. */
+    public body: u16,
+    /** What it does with each operation it takes, at most one clause per operation. */
+    public clauses: Clause[],
+} with Eq
+
+/**
+ * One operation a handler takes, and the function that takes it: given
+ * the operation's arguments, then the paused rest of the computation.
+ */
+public struct Clause {
+    /** The operation's number in the operations section. */
+    public op: u16,
+    /** The number of the function that runs when it is performed. */
+    public function: u16,
+} with Eq
+
+/** A whole program: its sections. */
+public struct Program {
+    /** Every constant the program uses; `LOADK` names one by its position. */
+    public constants: Value[],
+    /** Every function; `CALL` and `FUNC` name one by its position. */
+    public functions: Function[],
+    /** Every operation the program may perform; `PERFORM` names one by its position. */
+    public ops: Op[],
+    /** Every handler; `HANDLE` names one by its position. */
+    public handlers: Handler[],
+    /** The position of the function that runs first. */
+    public entry: u16,
+    /**
+     * Each function's name, by its position, for people reading the
+     * program. Running ignores it; a function past the end of the list, or
+     * with an empty name, has none.
+     */
+    public names: string[],
+} with Eq

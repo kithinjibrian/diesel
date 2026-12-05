@@ -1,10 +1,6 @@
-import diesel.bind { Bindings };
-import diesel.load { Loaded };
-import diesel.runner { Failure };
-import diesel.snapshot;
-import diesel.stops { Fault, RunError, Stop };
-import diesel.value { Value };
-import diesel.vm { Vm };
+import diesel { Bindings, Loaded, Failure, Fault, RunError, Stop, Value, Vm };
+import diesel.runner;
+import diesel.saved.snapshot;
 
 // Budgets: a host lets each run or resume take at most so many
 // instructions, and the run pauses when they are used up.

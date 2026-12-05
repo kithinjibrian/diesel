@@ -1,8 +1,7 @@
-import diesel.fingerprint;
-import diesel.load;
-import diesel.value { Value };
-import diesel.program { Program, Function, Op };
-import diesel.instr { Instr };
+import diesel { Value, Program, Function, Op, Instr };
+import diesel.program.fingerprint;
+import diesel.program.instr;
+import diesel.program.load;
 
 fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
     params: params,

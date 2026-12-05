@@ -1,10 +1,6 @@
-import diesel.value { Value };
-import diesel.program { Program, Function };
-import diesel.instr { Instr };
-import diesel.load { Loaded };
-import diesel.vm { Vm };
-import diesel.bind { Bindings };
-import diesel.stops { RunError, Fault, Stop };
+import diesel { Value, Program, Function, Instr, Loaded, Vm, Bindings, RunError, Fault, Stop };
+import diesel.program.instr;
+import diesel.program.load;
 
 // Helpers. Function 0 is always the entry.
 

@@ -1,11 +1,11 @@
-import diesel.asm_lexer { Token, Kind, Lexer };
-import diesel.asm_error { AsmError, AsmProblem };
+import diesel { Token, Kind, Lexer, AsmError, AsmProblem };
+import diesel.asm.lexer;
 
 /** Returns the kinds of a text's tokens, without their positions; the test fails if it doesn't lex. */
-fun kinds(text: string): Kind[] = asm_lexer.lex(text).unwrap().map(fun(t) = t.kind);
+fun kinds(text: string): Kind[] = lexer.lex(text).unwrap().map(fun(t) = t.kind);
 
 /** Returns the error lexing a text gives; the test fails if it lexes. */
-fun error_of(text: string): AsmError = match asm_lexer.lex(text) {
+fun error_of(text: string): AsmError = match lexer.lex(text) {
     .Ok(_) => panic("the text lexed, but it should have been refused"),
     .Err(e) => e,
 };
@@ -48,7 +48,7 @@ fun names_may_hold_digits_and_underscores() {
 
 @test
 fun each_token_knows_where_it_starts() {
-    let tokens = asm_lexer.lex("RETNIL\n    JMPF   r2, recurse").unwrap();
+    let tokens = lexer.lex("RETNIL\n    JMPF   r2, recurse").unwrap();
     assert_eq(tokens[0], Token { kind: name("RETNIL"), line: 1, column: 1 });
     assert_eq(tokens[1], Token { kind: Kind.Newline, line: 1, column: 7 });
     assert_eq(tokens[2], Token { kind: name("JMPF"), line: 2, column: 5 });

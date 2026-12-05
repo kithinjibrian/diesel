@@ -1,8 +1,7 @@
-import diesel.runner { Outcome, Failure };
-import diesel.assembler;
-import diesel.load;
-import diesel.asm_error { AsmError, AsmProblem };
-import diesel.value { Value };
+import diesel { Outcome, Failure, AsmError, AsmProblem, Value };
+import diesel.asm.assembler;
+import diesel.program.load;
+import diesel.runner;
 
 // The example programs in `examples/`, line for line: tests can't read
 // files, so each text is held here too. Change one, change the other.

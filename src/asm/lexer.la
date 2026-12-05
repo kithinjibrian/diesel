@@ -1,0 +1,340 @@
+/**
+ * Turns assembly text into tokens: names, directives, numbers, strings,
+ * commas, colons and line ends, each with where it starts.
+ *
+ * Doesn't know what any name means: a mnemonic, a register, `true` and a
+ * function's name are all just names here. The assembler decides.
+ */
+
+import asm.error { AsmError, AsmProblem };
+
+/** What a token is. */
+public enum Kind {
+    /** Letters, digits and `_`, not starting with a digit. */
+    Name(string),
+    /** `.` followed by a name; holds the name without the dot. */
+    Directive(string),
+    /** Digits, maybe with a sign before them; holds the value, and whether a sign was written. */
+    Int(i64, bool),
+    /** `"…"` on one line, with `\"`, `\\`, `\n` and `\t`; holds the text the escapes stand for. */
+    Str(string),
+    /** `,` */
+    Comma,
+    /** `:` */
+    Colon,
+    /** The end of a line. */
+    Newline,
+} with Eq
+
+impl Display for Kind {
+    fun show(self): string = match self {
+        .Name(name) => "the name \"{name}\"",
+        .Directive(name) => "the directive .{name}",
+        .Int(n, _) => "the number {n}",
+        .Str(s) => "the string \"{s}\"",
+        .Comma => "a comma",
+        .Colon => "a colon",
+        .Newline => "the end of the line",
+    };
+}
+
+/** A token, and where it starts. */
+public struct Token {
+    /** What the token is. */
+    public kind: Kind,
+    /** The line it starts on, counted from 1. */
+    public line: i64,
+    /** The column it starts at, counted from 1 in characters. */
+    public column: i64,
+} with Eq
+
+/**
+ * Returns the tokens of a text, in order. The last token is always a
+ * `Newline`, whether or not the text ends with one, so every line ends
+ * the same way.
+ *
+ * Errors: `UnexpectedCharacter` for a character no token starts with, or
+ * a sign with no digits after it; `NumberTooBig` for digits that don't
+ * fit in a 64-bit int.
+ */
+public fun lex(text: string): Result<Token[], AsmError> {
+    let mut tokens: Token[] = [];
+    for read of Lexer.new(text) {
+        tokens.push(read?);
+    }
+    Ok(tokens)
+}
+
+/**
+ * Reads a text's tokens one at a time, as an iterator: each `next` gives
+ * the next token, or the error that stops the text being read. After an
+ * error, or after the last token, it gives `None`.
+ */
+public struct Lexer {
+    /** The whole text, one character at a time. */
+    private chars: char[],
+    /** The position of the next character to read. */
+    private at: i64,
+    /** The line of the next character, counted from 1. */
+    private line: i64,
+    /** The column of the next character, counted from 1. */
+    private column: i64,
+    /** The kind of the last token given out, if any has been. */
+    private last: Option<Kind>,
+    /** Whether the text is finished with, at its end or at an error. */
+    private done: bool,
+}
+
+impl Iter<Result<Token, AsmError>> for Lexer {
+    fun next(mut self): Option<Result<Token, AsmError>> {
+        if self.done {
+            return None;
+        }
+        loop {
+            let line = self.line;
+            let column = self.column;
+            match self.peek() {
+                .None => {
+                    self.done = true;
+                    // Every line ends with a Newline, the last one included, even
+                    // when the text doesn't end with a line break.
+                    if ended_line(self.last) {
+                        return None;
+                    }
+                    return Some(Ok(self.give(Kind.Newline, line, column)));
+                }
+                .Some(c) => {
+                    match self.token(c) {
+                        .Ok(.Some(kind)) => {
+                            return Some(Ok(self.give(kind, line, column)));
+                        }
+                        .Ok(.None) => {}
+                        .Err(e) => {
+                            self.done = true;
+                            return Some(Err(e));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Lexer {
+    /** Returns a lexer at the start of a text. */
+    public fun new(text: string): Self = Self {
+        chars: text.chars().collect(),
+        at: 0,
+        line: 1,
+        column: 1,
+        last: None,
+        done: false,
+    };
+
+    /**
+     * Reads whatever starts with `c`, the next character: the kind of
+     * token it starts, or `None` for something skipped, such as a space or
+     * a comment.
+     */
+    fun token(mut self, c: char): Result<Option<Kind>, AsmError> {
+        let line = self.line;
+        let column = self.column;
+        if c == ' ' || c == '\t' || c == '\r' {
+            self.advance();
+            return Ok(None);
+        }
+        if c == ';' {
+            self.skip_comment();
+            return Ok(None);
+        }
+        if c == '\n' {
+            self.advance();
+            self.line += 1;
+            self.column = 1;
+            return Ok(Some(Kind.Newline));
+        }
+        if c == ',' {
+            self.advance();
+            return Ok(Some(Kind.Comma));
+        }
+        if c == ':' {
+            self.advance();
+            return Ok(Some(Kind.Colon));
+        }
+        if c == '.' {
+            self.advance();
+            let name = self.word();
+            if name == "" {
+                return Err(AsmError {
+                    line: line,
+                    column: column,
+                    problem: AsmProblem.UnexpectedCharacter(c),
+                });
+            }
+            return Ok(Some(Kind.Directive(name)));
+        }
+        if starts_name(c) {
+            return Ok(Some(Kind.Name(self.word())));
+        }
+        if c == '"' {
+            return Ok(Some(self.quoted(line, column)?));
+        }
+        if c.is_digit() || c == '+' || c == '-' {
+            return Ok(Some(self.number(c, line, column)?));
+        }
+        Err(AsmError { line: line, column: column, problem: AsmProblem.UnexpectedCharacter(c) })
+    }
+
+    /** Returns a token that starts at `line` and `column`, and remembers its kind as the last given. */
+    fun give(mut self, kind: Kind, line: i64, column: i64): Token {
+        self.last = Some(kind);
+        Token { kind: kind, line: line, column: column }
+    }
+
+    /**
+     * Reads a string literal, from its opening quote at `line` and
+     * `column` to its closing one, turning escapes into what they stand for.
+     *
+     * Errors: `UnterminatedString` when the line or text ends first;
+     * `UnknownEscape` for a backslash before anything but `"`, `\`, `n`
+     * or `t`.
+     */
+    fun quoted(mut self, line: i64, column: i64): Result<Kind, AsmError> {
+        self.advance();
+        let mut text = "";
+        loop {
+            let c = match self.peek() {
+                .Some(c) if c != '\n' => c,
+                _ => {
+                    return Err(AsmError {
+                        line: line,
+                        column: column,
+                        problem: AsmProblem.UnterminatedString,
+                    });
+                }
+            };
+            let at = self.column;
+            self.advance();
+            if c == '"' {
+                return Ok(Kind.Str(text));
+            }
+            if c != '\\' {
+                text = text + "{c}";
+                continue;
+            }
+            let escaped = match self.peek() {
+                .Some(e) if e == '"' => "\"",
+                .Some(e) if e == '\\' => "\\",
+                .Some(e) if e == 'n' => "\n",
+                .Some(e) if e == 't' => "\t",
+                _ => {
+                    return Err(AsmError {
+                        line: line,
+                        column: at,
+                        problem: AsmProblem.UnknownEscape,
+                    });
+                }
+            };
+            self.advance();
+            text = text + escaped;
+        }
+    }
+
+    /** Skips a comment: everything up to the end of the line, but not the line's end itself. */
+    fun skip_comment(mut self) {
+        loop {
+            match self.peek() {
+                .Some(c) if c != '\n' => self.advance(),
+                _ => {
+                    break;
+                }
+            }
+        }
+    }
+
+    /** Reads letters, digits and `_` for as long as they last, and returns them. */
+    fun word(mut self): string {
+        let mut text = "";
+        loop {
+            match self.peek() {
+                .Some(c) if in_name(c) => {
+                    text = text + "{c}";
+                    self.advance();
+                }
+                _ => {
+                    break;
+                }
+            }
+        }
+        text
+    }
+
+    /**
+     * Reads a number that starts with `first`: a sign or a digit, then
+     * digits.
+     *
+     * Errors: `UnexpectedCharacter` for a sign with no digits after it;
+     * `NumberTooBig` for digits that don't fit in a 64-bit int.
+     */
+    fun number(mut self, first: char, line: i64, column: i64): Result<Kind, AsmError> {
+        let signed = first == '+' || first == '-';
+        if signed {
+            self.advance();
+        }
+        let mut digits = "";
+        loop {
+            match self.peek() {
+                .Some(c) if c.is_digit() => {
+                    digits = digits + "{c}";
+                    self.advance();
+                }
+                _ => {
+                    break;
+                }
+            }
+        }
+        if digits == "" {
+            return Err(AsmError {
+                line: line,
+                column: column,
+                problem: AsmProblem.UnexpectedCharacter(first),
+            });
+        }
+        // The sign goes into the text parsed, not onto the value after, so the
+        // smallest int, whose positive value doesn't fit, still parses.
+        let written = if first == '-' { "-" + digits } else { digits };
+        match parse_i64(written) {
+            .Some(n) => Ok(Kind.Int(n, signed)),
+            .None => Err(AsmError {
+                line: line,
+                column: column,
+                problem: AsmProblem.NumberTooBig(written),
+            }),
+        }
+    }
+
+    /** Returns the next character without reading it, or `None` at the end of the text. */
+    fun peek(self): Option<char> = if self.at < self.chars.len {
+        Some(self.chars[self.at])
+    } else {
+        None
+    };
+
+    /** Moves past the next character. */
+    fun advance(mut self) {
+        self.at += 1;
+        self.column += 1;
+    }
+}
+
+/** Returns whether a name can start with `c`: a letter or `_`. */
+fun starts_name(c: char): bool = c.is_alphabetic() || c == '_';
+
+/** Returns whether `c` can be part of a name: a letter, a digit or `_`. */
+fun in_name(c: char): bool = starts_name(c) || c.is_digit();
+
+/** Returns whether the last token given out ended a line, so the text's last line is already ended. */
+fun ended_line(last: Option<Kind>): bool = match last {
+    .Some(.Newline) => true,
+    _ => false,
+};

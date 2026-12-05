@@ -1,0 +1,117 @@
+/**
+ * Which timer's answer a waiting run gets, and when: the deadline of the
+ * call it waits on and, while that is the collector, of every started
+ * call in flight, the earliest first.
+ *
+ * Reads only the call log and the host's deadlines, so every recovery
+ * finds the same deadlines.
+ */
+
+import host.async_calls { Async };
+import saved.call_log { CallLog };
+import host.timers { Timers };
+import vm.value { Value };
+
+/** A deadline a waiting call can be answered by. */
+struct Deadline {
+    /** When it passes; `None` when it can't be read, which passes it at once. */
+    at: Option<i64>,
+    /** Whose it is: the waiting call's number, or a started call's in flight. */
+    seq: i64,
+    /** What the waiting call is answered when it passes. */
+    answer: Value,
+}
+
+/** Returns the place of the log's waiting call, -1 when none waits. */
+fun next_of(log: CallLog): i64 = match log.waiting {
+    .Some(c) => c.seq,
+    .None => -1,
+};
+
+/** Returns whether the log's waiting call is the collector. */
+fun collecting(a: Async, log: CallLog): bool = match log.waiting {
+    .Some(c) => a.is_collector(c.name),
+    .None => false,
+};
+
+/**
+ * Returns the earliest deadline the log's waiting call can be answered
+ * by: its own, or, while it is the collector, a started call's in flight,
+ * whose timer's answer it gets as `{ticket, value}`. A deadline that can't
+ * be read comes first; ties go to the lower call number.
+ */
+fun earliest(log: CallLog, t: Timers, a: Async): Option<Deadline> {
+    let c = log.waiting?;
+    let mut all: Deadline[] = [];
+    match deadline(t, c.name, c.args, log.waiting_since, c.seq, false) {
+        .Some(d) => all.push(d),
+        .None => {}
+    }
+    if a.is_collector(c.name) {
+        for seq of a.flying(log) {
+            let started = log.calls[seq];
+            match deadline(t, started.name, started.args, log.began[seq], seq, true) {
+                .Some(d) => all.push(d),
+                .None => {}
+            }
+        }
+    }
+    let mut best: Option<Deadline> = None;
+    for d of all {
+        best = match best {
+            .Some(b) if !sooner(d, b) => Some(b),
+            _ => Some(d),
+        };
+    }
+    best
+}
+
+/**
+ * Returns the deadline of call `seq` of `name` with `args`, started at
+ * `since`, if it has one; `ticketed` wraps its answer for the collector.
+ */
+fun deadline(
+    t: Timers,
+    name: string,
+    args: Value[],
+    since: i64,
+    seq: i64,
+    ticketed: bool,
+): Option<Deadline> {
+    let (at, v) = match t.due_of(name, args, since)? {
+        .Ok(due) => (Some(due), t.get(name)?.answer),
+        .Err(why) => (None, Value.Err(why)),
+    };
+    let answer = if ticketed { async_calls.collected(seq, v) } else { v };
+    Some(Deadline { at: at, seq: seq, answer: answer })
+}
+
+/** Returns whether `d` comes before `e`: unreadable first, then by time, then by call number. */
+fun sooner(d: Deadline, e: Deadline): bool = match (d.at, e.at) {
+    (.None, .Some(_)) => true,
+    (.Some(_), .None) => false,
+    (.Some(x), .Some(y)) if x != y => x < y,
+    _ => d.seq < e.seq,
+};
+
+/** Returns the earliest deadline of the log's waiting call if it has passed at `now`. */
+fun timed_out(log: CallLog, t: Timers, a: Async, now: i64): Option<Deadline> = match earliest(
+    log,
+    t,
+    a,
+) {
+    .Some(d) if passed(d, now) => Some(d),
+    _ => None,
+};
+
+/** Returns whether deadline `d` has passed at `now`. */
+fun passed(d: Deadline, now: i64): bool = match d.at {
+    .Some(at) => now >= at,
+    .None => true,
+};
+
+/** Returns when the log's waiting call's earliest deadline passes, -1 for none or one that can't be read. */
+fun due(log: CallLog, t: Timers, a: Async): i64 = match earliest(log, t, a) {
+    .Some(d) => d.at.unwrap_or(-1),
+    .None => -1,
+};

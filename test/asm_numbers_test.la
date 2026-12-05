@@ -1,7 +1,6 @@
-import diesel.assembler;
-import diesel.asm_error { AsmError, AsmProblem };
-import diesel.instr { Instr };
-import diesel.program { Program };
+import diesel { AsmError, AsmProblem, Instr, Program };
+import diesel.asm.assembler;
+import diesel.program.instr;
 
 // Decision 14: `fN` names function N in a `.function` line, an `.entry`
 // line and a CALL.

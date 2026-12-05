@@ -1,13 +1,19 @@
-import diesel.async_calls { Async };
-import diesel.bind { Bindings };
-import diesel.host;
-import diesel.load { Loaded };
+import diesel {
+    Async,
+    Bindings,
+    Loaded,
+    Step,
+    Waiting,
+    CallError,
+    Fault,
+    RunError,
+    Stop,
+    Timers,
+    Value,
+    Vm,
+};
+import diesel.host.host;
 import diesel.runner;
-import diesel.steps { Step, Waiting };
-import diesel.stops { CallError, Fault, RunError, Stop };
-import diesel.timers { Timers };
-import diesel.value { Value };
-import diesel.vm { Vm };
 
 // Callbacks: a script hands the host a function value, and the host calls
 // it later, as a run of its own.

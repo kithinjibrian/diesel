@@ -1,18 +1,14 @@
-import diesel.async_calls { Async };
-import diesel.assembler;
-import diesel.bytes;
-import diesel.disassembler;
-import diesel.host;
-import diesel.steps;
-import diesel.bind;
-import diesel.call_log;
-import diesel.load { Loaded };
-import diesel.runner { Outcome };
-import diesel.snapshot;
-import diesel.stops { Stop, Fault };
-import diesel.timers { Timers };
-import diesel.value { Value, Field };
-import diesel.vm { Vm };
+import diesel { Async, Loaded, Outcome, Stop, Fault, Timers, Value, Field, Vm };
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
+import diesel.host.bind;
+import diesel.host.host;
+import diesel.host.steps;
+import diesel.program.load;
+import diesel.runner;
+import diesel.saved.bytes;
+import diesel.saved.call_log;
+import diesel.saved.snapshot;
 
 // Arrays and records: values found by position and by name, never
 // changed in place.

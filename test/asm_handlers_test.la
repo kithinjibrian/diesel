@@ -1,8 +1,7 @@
-import diesel.assembler;
-import diesel.disassembler;
-import diesel.asm_error { AsmError, AsmProblem };
-import diesel.instr { Instr };
-import diesel.program { Program, Op, Handler, Clause };
+import diesel { AsmError, AsmProblem, Instr, Program, Op, Handler, Clause };
+import diesel.asm.assembler;
+import diesel.asm.disassembler;
+import diesel.program.instr;
 
 // Handlers in assembly text: `.effect`, `.host`, `.handler` and `.on`
 // lines, and the `PERFORM`, `HANDLE` and `RESUME` instructions, read by the

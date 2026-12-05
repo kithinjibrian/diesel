@@ -9,13 +9,13 @@
  * or `host` instead.
  */
 
-import asm_error { AsmError };
-import assembler;
-import load { Loaded, LoadError };
-import value { Value };
-import vm { Vm };
-import bind;
-import stops { RunError, Stop };
+import asm.error { AsmError };
+import asm.assembler;
+import program.load { Loaded, LoadError };
+import vm.value { Value };
+import vm.vm { Vm };
+import host.bind;
+import vm.stops { RunError, Stop };
 
 /** Which stage refused a program, and why. */
 public enum Failure {
