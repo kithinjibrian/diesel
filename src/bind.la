@@ -1,0 +1,99 @@
+/**
+ * What a host gives a program's host functions: for each one it declares,
+ * a closure to run inline, or a promise to answer when the VM stops.
+ *
+ * Holds the host's closures but never runs them: the VM does, at the
+ * instruction that calls one.
+ */
+
+import load { Loaded };
+import value { Value };
+
+/** How the host answers one host function. */
+public enum Binding {
+    /**
+     * Runs this closure with the call's arguments, and puts its answer in
+     * the calling register before the next instruction: for answers ready
+     * at once. An error is answered as `Value.Err`.
+     */
+    Inline(fun(Value[]): Value),
+    /** Stops the VM with the call, and waits for the host to `resume` it: for answers that take time. */
+    Yield,
+}
+
+/** The host's bindings, by function name. */
+public struct Bindings {
+    private map: Map<string, Binding>,
+}
+
+impl Bindings {
+    /** Returns no bindings. */
+    public fun new(): Self = Self { map: Map {} };
+
+    /** Returns these bindings with `name` run inline by `f`, replacing any binding it had. */
+    public fun inline(self, name: string, f: fun(Value[]): Value): Self {
+        let mut m = self.map;
+        m[name] = Binding.Inline(f);
+        Self { map: m }
+    }
+
+    /** Returns these bindings with `name` stopping the VM, replacing any binding it had. */
+    public fun yielding(self, name: string): Self {
+        let mut m = self.map;
+        m[name] = Binding.Yield;
+        Self { map: m }
+    }
+
+    /** Returns the binding for `name`, if it has one. */
+    public fun get(self, name: string): Option<Binding> = self.map.get(name);
+}
+
+/** Why a program and a host's bindings don't fit. */
+public enum BindError {
+    /** The program declares a host function that nothing is bound to; holds its name. */
+    Unbound(string),
+    /** A binding names a function the program doesn't declare; holds its name. */
+    Undeclared(string),
+} with Eq
+
+impl Display for BindError {
+    fun show(self): string = match self {
+        .Unbound(name) => "the program calls host function {name}, but nothing is bound to it",
+        .Undeclared(name) => "host function {name} is bound, but the program doesn't declare it",
+    };
+}
+
+/**
+ * Returns each declared host function's binding, by its number in the
+ * program's hosts section.
+ *
+ * Errors: `Unbound` for the first declared function with no binding;
+ * `Undeclared` for a binding naming none, so a host's misspelling is
+ * found before the program runs.
+ */
+public fun resolve(l: Loaded, b: Bindings): Result<Binding[], BindError> {
+    let mut out: Binding[] = [];
+    for h of l.hosts() {
+        match b.get(h.name) {
+            .Some(binding) => out.push(binding),
+            .None => {
+                return Err(BindError.Unbound(h.name));
+            }
+        }
+    }
+    for (name, _) of b.map {
+        if !l.hosts().iter().any(fun(h) = h.name == name) {
+            return Err(BindError.Undeclared(name));
+        }
+    }
+    Ok(out)
+}
+
+/** Returns bindings that stop the VM at every function `l` declares: for a host that answers each itself. */
+public fun yield_all(l: Loaded): Bindings {
+    let mut b = Bindings.new();
+    for h of l.hosts() {
+        b = b.yielding(h.name);
+    }
+    b
+}

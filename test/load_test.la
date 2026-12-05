@@ -1,5 +1,5 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect, EffectKind, Doubt };
+import diesel.program { Program, Function, Host };
 import diesel.instr { Instr, DecodeError };
 import diesel.load { LoadError, Problem };
 
@@ -17,7 +17,7 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun with_functions(functions: Function[]): Program = Program {
     constants: [],
     functions: functions,
-    effects: [],
+    hosts: [],
     entry: 0,
     names: [],
 };
@@ -34,7 +34,7 @@ fun square_program(): Program {
     Program {
         constants: [Value.Int(5)],
         functions: [main, square],
-        effects: [],
+        hosts: [],
         entry: 0,
         names: [],
     }
@@ -216,7 +216,7 @@ fun values_print_as_print_will_write_them() {
 @test
 fun a_program_holds_its_sections() {
     let f = Function { params: 1, registers: 2, code: [0x00000113] };
-    let p = Program { constants: [Value.Int(5)], functions: [f], effects: [], entry: 0, names: [] };
+    let p = Program { constants: [Value.Int(5)], functions: [f], hosts: [], entry: 0, names: [] };
     assert_eq(p.functions[0].registers, 2);
     assert_eq(p.constants[0], Value.Int(5));
 }
@@ -237,78 +237,40 @@ fun values_name_their_kind() {
     assert_eq(Value.Nil.kind(), "nil");
 }
 
-// Effects.
+// Host functions.
 
-/** A program whose entry is function 0, asking for the given effects. */
-fun with_effects(effects: Effect[], functions: Function[]): Program = Program {
-    effects: effects,
+/** A program whose entry is function 0, declaring the given host functions. */
+fun with_hosts(hosts: Host[], functions: Function[]): Program = Program {
+    hosts: hosts,
     ..with_functions(functions),
 };
 
-fun approve(): Effect = Effect {
-    name: "approve",
-    params: 1,
-    kind: EffectKind.Change,
-    doubt: Doubt.Ask,
-    timeout: 0,
-    keys: 0,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
-    compensate: "",
-    identity: [],
-};
+fun approve(): Host = Host { name: "approve", params: 1 };
+
+/** The problem loading a program with these host functions and an empty entry gives. */
+fun host_problem(hosts: Host[]): LoadError = error_of(
+    with_hosts(hosts, [function(0, 1, [Instr.RetNil])]),
+);
 
 @test
-fun a_program_with_effects_loads_and_keeps_them() {
-    let main = function(0, 2, [Instr.Effect(0, 0), Instr.RetNil]);
-    let p = with_effects(
-        [
-            approve(),
-            Effect {
-                name: "now",
-                params: 0,
-                kind: EffectKind.Change,
-                doubt: Doubt.Ask,
-                timeout: 0,
-                keys: 0,
-                fresh: [],
-                untrusted: false,
-                vouches: false,
-                trusted: false,
-                compensate: "",
-                identity: [],
-            },
-        ],
-        [main],
-    );
-    assert_eq(load.load(p).unwrap().effects(), p.effects);
+fun a_program_with_host_functions_loads_and_keeps_them() {
+    let main = function(0, 2, [Instr.CallH(0, 1), Instr.IsErr(1, 0), Instr.RetNil]);
+    let p = with_hosts([approve(), Host { name: "fetch", params: 0 }], [main]);
+    assert_eq(load.load(p).unwrap().hosts(), p.hosts);
 }
 
 @test
-fun an_effect_that_doesnt_exist_is_refused() {
-    let p = with_effects([approve()], [function(0, 2, [Instr.Effect(0, 1), Instr.RetNil])]);
-    assert_eq(error_of(p), LoadError { function: 0, at: Some(0), problem: Problem.NoEffect(1) });
+fun a_host_function_that_doesnt_exist_is_refused() {
+    let p = with_hosts([approve()], [function(0, 2, [Instr.CallH(0, 1), Instr.RetNil])]);
+    let e = error_of(p);
+    assert_eq(e, LoadError { function: 0, at: Some(0), problem: Problem.NoHost(1) });
+    assert_eq("{e.problem}", "host function h1 doesn't exist");
 }
 
 @test
-fun effect_arguments_past_the_window_are_refused() {
-    let three = Effect {
-        name: "quote",
-        params: 3,
-        kind: EffectKind.Change,
-        doubt: Doubt.Ask,
-        timeout: 0,
-        keys: 0,
-        fresh: [],
-        untrusted: false,
-        vouches: false,
-        trusted: false,
-        compensate: "",
-        identity: [],
-    };
-    let p = with_effects([three], [function(0, 4, [Instr.Effect(2, 0), Instr.RetNil])]);
+fun host_arguments_past_the_window_are_refused() {
+    let three = Host { name: "three", params: 3 };
+    let p = with_hosts([three], [function(0, 4, [Instr.CallH(2, 0), Instr.RetNil])]);
     assert_eq(error_of(p), LoadError {
         function: 0,
         at: Some(0),
@@ -317,136 +279,35 @@ fun effect_arguments_past_the_window_are_refused() {
 }
 
 @test
-fun an_effect_with_no_name_is_refused() {
-    let p = with_effects(
-        [
-            approve(),
-            Effect {
-                name: "",
-                params: 0,
-                kind: EffectKind.Change,
-                doubt: Doubt.Ask,
-                timeout: 0,
-                keys: 0,
-                fresh: [],
-                untrusted: false,
-                vouches: false,
-                trusted: false,
-                compensate: "",
-                identity: [],
-            },
-        ],
-        [function(0, 1, [Instr.RetNil])],
-    );
-    let e = error_of(p);
-    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.EffectUnnamed(1) });
-    assert_eq("{e}", "effect e1 has no name");
+fun a_host_function_with_no_name_is_refused() {
+    let e = host_problem([approve(), Host { name: "", params: 0 }]);
+    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.HostUnnamed(1) });
+    assert_eq("{e}", "host function h1 has no name");
 }
 
 @test
-fun two_effects_with_one_name_are_refused() {
-    let p = with_effects([approve(), approve()], [function(0, 1, [Instr.RetNil])]);
-    let e = error_of(p);
+fun two_host_functions_with_one_name_are_refused() {
+    let e = host_problem([approve(), approve()]);
     assert_eq(e, LoadError {
         function: -1,
         at: None,
-        problem: Problem.EffectNamedTwice("approve"),
+        problem: Problem.HostNamedTwice("approve"),
     });
-    assert_eq("{e}", "two effects are named \"approve\"");
+    assert_eq("{e}", "two host functions are named \"approve\"");
 }
 
 @test
-fun effects_are_checked_before_the_entry() {
-    let p = Program {
-        entry: 9,
-        ..with_effects(
-            [
-                Effect {
-                    name: "",
-                    params: 0,
-                    kind: EffectKind.Change,
-                    doubt: Doubt.Ask,
-                    timeout: 0,
-                    keys: 0,
-                    fresh: [],
-                    untrusted: false,
-                    vouches: false,
-                    trusted: false,
-                    compensate: "",
-                    identity: [],
-                },
-            ],
-            [],
-        ),
-    };
-    assert_eq(error_of(p).problem, Problem.EffectUnnamed(0));
-}
-
-// Effect declarations: kinds and identity.
-
-/** An effect of a kind, with an identity. */
-fun declared(name: string, params: u16, kind: EffectKind, identity: u16[]): Effect = Effect {
-    name: name,
-    params: params,
-    kind: kind,
-    doubt: Doubt.Ask,
-    timeout: 0,
-    keys: 0,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
-    compensate: "",
-    identity: identity,
-};
-
-/** The problem loading a program with these effects and an empty entry gives. */
-fun effect_problem(effects: Effect[]): LoadError = error_of(
-    with_effects(effects, [function(0, 1, [Instr.RetNil])]),
-);
-
-@test
-fun all_four_kinds_load() {
-    let p = with_effects(
-        [
-            declared("quote", 1, EffectKind.Read, []),
-            declared("status", 2, EffectKind.Set, [0]),
-            declared("refund", 2, EffectKind.Change, [0]),
-            declared("email", 2, EffectKind.Irreversible, [1, 0]),
-        ],
-        [function(0, 1, [Instr.RetNil])],
+fun a_host_name_the_text_cant_write_is_refused() {
+    let e = host_problem([Host { name: "payments.refund", params: 1 }]);
+    assert_eq(e.problem, Problem.BadHostName("payments.refund"));
+    assert_eq(
+        "{e}",
+        "\"payments.refund\" can't be a host function's name: it must be writable as text",
     );
-    assert(load.load(p).is_ok());
 }
 
 @test
-fun an_effect_name_the_text_cant_write_is_refused() {
-    let e = effect_problem([declared("payments.refund", 1, EffectKind.Change, [])]);
-    assert_eq(e, LoadError {
-        function: -1,
-        at: None,
-        problem: Problem.BadEffectName("payments.refund"),
-    });
-    assert_eq("{e}", "\"payments.refund\" can't be an effect's name: it must be writable as text");
-}
-
-@test
-fun an_identity_past_the_parameters_is_refused() {
-    let e = effect_problem([declared("refund", 2, EffectKind.Change, [2])]);
-    assert_eq(e.problem, Problem.IdentityOutside("refund", 2));
-    assert_eq("{e}", "effect refund takes no argument 2 for its identity");
-}
-
-@test
-fun an_identity_position_named_twice_is_refused() {
-    let e = effect_problem([declared("email", 2, EffectKind.Irreversible, [0, 1, 0])]);
-    assert_eq(e.problem, Problem.IdentityTwice("email", 0));
-    assert_eq("{e}", "effect email names argument 0 twice in its identity");
-}
-
-@test
-fun a_read_with_an_identity_is_refused() {
-    let e = effect_problem([declared("quote", 1, EffectKind.Read, [0])]);
-    assert_eq(e.problem, Problem.ReadWithIdentity("quote"));
-    assert_eq("{e}", "effect quote is a read, which needs no identity");
+fun host_functions_are_checked_before_the_entry() {
+    let p = Program { entry: 9, ..with_hosts([Host { name: "", params: 0 }], []) };
+    assert_eq(error_of(p).problem, Problem.HostUnnamed(0));
 }

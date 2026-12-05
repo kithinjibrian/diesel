@@ -1,8 +1,8 @@
 /**
  * The work of the array and record instructions: building, reading and
  * changing them. A change never touches the value it was given: it gives
- * back a new one, so a value already recorded in the journal stays as it
- * was. Records keep their fields sorted by name, so records with the same
+ * back a new one, so a value already recorded in the call log stays as
+ * it was. Records keep their fields sorted by name, so records with the same
  * fields are equal however they were built.
  *
  * Takes the registers' values and gives back a value or the `Fault` the

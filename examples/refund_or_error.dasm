@@ -1,0 +1,22 @@
+; Refunds order 8812, and says so whether the payment went through or
+; failed; then emails the customer, printing whatever the email answers.
+;   lughac run examples/host.la -- start examples/refund_or_error.dasm r
+;   lughac run examples/host.la -- answer examples/refund_or_error.dasm r 0 error "card expired"
+
+.host refund 2
+.host email 2
+
+.function main 0 4
+    LOADK   r0, 8812
+    LOADK   r1, 400
+    CALLH   r0, refund
+    ISERR   r2, r0              ; did it fail?
+    JMPF    r2, refunded
+    PRINT   r0                  ; error: and the reason
+    RETNIL
+refunded:
+    LOADK   r0, "ann@example.com"
+    LOADK   r1, "Refunded $400"
+    CALLH   r0, email
+    PRINT   r0                  ; true, or error: and the reason
+    RETNIL

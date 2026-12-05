@@ -8,8 +8,8 @@
  */
 
 import value { Value };
-import program { Program, Function, Effect, EffectKind };
-import load_effects;
+import asm_names { is_name };
+import program { Program, Function, Host };
 import fingerprint;
 import text;
 import instr { Instr, DecodeError };
@@ -21,7 +21,7 @@ const MAX_REGISTERS: u16 = 256;
 public struct Loaded {
     private constants: Value[],
     private functions: LoadedFunction[],
-    private effects: Effect[],
+    private hosts: Host[],
     private entry: u16,
     private fingerprint: u8[],
 } with Eq
@@ -43,8 +43,8 @@ impl Loaded {
     /** Returns the number of the function that runs first. */
     fun entry(self): u16 = self.entry;
 
-    /** Returns the effects the program may ask for, in their numbered order. */
-    public fun effects(self): Effect[] = self.effects;
+    /** Returns the host functions the program may call, in their numbered order. */
+    public fun hosts(self): Host[] = self.hosts;
 
     /** Returns the program's fingerprint, which names it in saved runs. */
     public fun fingerprint(self): u8[] = self.fingerprint;
@@ -91,52 +91,20 @@ public enum Problem {
     JumpOutside(i64),
     /** A `CALL` names a function that doesn't exist; holds its number. */
     NoFunction(u16),
-    /** A `CALL`'s or `EFFECT`'s arguments run past the window; holds `A` and how many. */
+    /** A `CALL`'s or `CALLH`'s arguments run past the window; holds `A` and how many. */
     ArgumentsOutside(u8, u16),
     /** A string constant longer than 1 MiB; holds its number. */
     ConstantTooLong(u16),
-    /** An `EFFECT` names an effect that doesn't exist; holds its number. */
-    NoEffect(u16),
-    /** A `GATHER` asks an effect that isn't a `read`; holds its name. */
-    GatherNotRead(string),
-    /** An effect has an empty name; holds its number. */
-    EffectUnnamed(i64),
-    /** Two effects share a name; holds it. */
-    EffectNamedTwice(string),
-    /** An effect's name can't be written as text; holds it. */
-    BadEffectName(string),
-    /** An identity position past the effect's parameters; holds the effect's name and the position. */
-    IdentityOutside(string, u16),
-    /** An identity position named twice; holds the effect's name and the position. */
-    IdentityTwice(string, u16),
-    /** A `read` effect with an identity, which a read never needs; holds its name. */
-    ReadWithIdentity(string),
-    /** A doubt policy on an effect that isn't irreversible, which is sent again instead; holds its name. */
-    DoubtOnKeyed(string),
-    /** A timeout on an effect that isn't a read, which may have happened when it "times out"; holds its name. */
-    TimeoutOnWrite(string),
-    /** A key lifetime on an effect that isn't a `set` or `change`; holds its name. */
-    KeysOnUnkeyed(string),
-    /** A key lifetime that is neither positive, unknown (0) nor for ever (-1): the effect, and it. */
-    BadKeys(string, i64),
-    /** A `fresh` clause names an effect that doesn't exist: the effect, and the name. */
-    FreshUnknown(string, string),
-    /** An effect's `fresh` clause names the effect itself. */
-    FreshSelf(string),
-    /** Two `fresh` clauses of one effect name the same effect, or both are catch-alls. */
-    FreshTwice(string, string),
-    /** An effect both `untrusted` and `vouches`: its answers can't be both outside text and its own. */
-    VouchesForUntrusted(string),
-    /** A `read` declares a compensation, though it never needs one; holds its name. */
-    CompensateOnRead(string),
-    /** A compensation names an effect that doesn't exist: the effect, and the name. */
-    CompensateUnknown(string, string),
-    /** An effect names itself as its compensation. */
-    CompensateSelf(string),
-    /** A compensation is a `read`, which changes nothing: the effect, and the compensation. */
-    CompensateIsRead(string, string),
-    /** A compensation doesn't take the effect's arguments and its answer: the effect, and the compensation. */
-    CompensateArity(string, string),
+    /** A `CALLH` names a host function that doesn't exist; holds its number. */
+    NoHost(u16),
+    /** A host function has an empty name; holds its number. */
+    HostUnnamed(i64),
+    /** Two host functions share a name; holds it. */
+    HostNamedTwice(string),
+    /** A host function's name can't be written as text; holds it. */
+    BadHostName(string),
+    /** More host functions than `CALLH` can name; holds how many. */
+    TooManyHosts(i64),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -154,31 +122,11 @@ impl Display for Problem {
         .NoFunction(f) => "function f{f} doesn't exist",
         .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
         .ConstantTooLong(k) => "constant k{k} is a string over 1 MiB",
-        .NoEffect(e) => "effect e{e} doesn't exist",
-        .GatherNotRead(name) => "GATHER asks {name}, which isn't a read: only reads are asked in groups",
-        .EffectUnnamed(e) => "effect e{e} has no name",
-        .EffectNamedTwice(name) => "two effects are named \"{name}\"",
-        .BadEffectName(name) => "\"{name}\" can't be an effect's name: it must be writable as text",
-        .IdentityOutside(name, p) => "effect {name} takes no argument {p} for its identity",
-        .IdentityTwice(name, p) => "effect {name} names argument {p} twice in its identity",
-        .ReadWithIdentity(name) => "effect {name} is a read, which needs no identity",
-        .DoubtOnKeyed(name) => "effect {name} isn't irreversible, so it is sent again when in doubt and takes no doubt policy",
-        .TimeoutOnWrite(name) => "effect {name} isn't a read, so it can't time out: a write that times out may have happened",
-        .KeysOnUnkeyed(name) => "effect {name} isn't a set or a change, so it has no key to remember",
-        .BadKeys(name, keys) => "effect {name} has a key lifetime of {keys}, which is neither seconds, unknown nor for ever",
-        .FreshUnknown(name, named) => "effect {name} rests on effect {named}, which doesn't exist",
-        .FreshSelf(name) => "effect {name} can't rest on itself",
-        .VouchesForUntrusted(name) => "effect {name} can't both be untrusted and vouch for its answers",
-        .CompensateOnRead(name) => "effect {name} is a read, which needs no compensation",
-        .CompensateUnknown(name, other) => "effect {name}'s compensation {other} isn't declared",
-        .CompensateSelf(name) => "effect {name} can't compensate itself",
-        .CompensateIsRead(name, other) => "effect {name}'s compensation {other} is a read, which changes nothing",
-        .CompensateArity(name, other) => "effect {name}'s compensation {other} must take its arguments and then its answer",
-        .FreshTwice(name, named) => if named == "" {
-            "effect {name} has two catch-all fresh clauses"
-        } else {
-            "effect {name} has two fresh clauses for {named}"
-        },
+        .NoHost(h) => "host function h{h} doesn't exist",
+        .HostUnnamed(h) => "host function h{h} has no name",
+        .HostNamedTwice(name) => "two host functions are named \"{name}\"",
+        .BadHostName(name) => "\"{name}\" can't be a host function's name: it must be writable as text",
+        .TooManyHosts(n) => "{n} host functions, but CALLH can name at most 65536",
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -186,7 +134,7 @@ impl Display for Problem {
 impl Display for LoadError {
     fun show(self): string = match self.at {
         .Some(at) => "function {self.function}, instruction {at}: {self.problem}",
-        // A problem with the effects section belongs to no function.
+        // A problem with the hosts or constants sections belongs to no function.
         .None => if self.function < 0 {
             "{self.problem}"
         } else {
@@ -198,12 +146,12 @@ impl Display for LoadError {
 /**
  * Checks a program and gives it back ready to run.
  *
- * Errors: a `LoadError` for the first problem found, checking the effects,
+ * Errors: a `LoadError` for the first problem found, checking the hosts,
  * then the entry, then each function in order, then each instruction in
  * order.
  */
 public fun load(p: Program): Result<Loaded, LoadError> {
-    match load_effects.check(p.effects) {
+    match check_hosts(p.hosts) {
         .Ok(_) => {}
         .Err(problem) => {
             return Err(LoadError { function: -1, at: None, problem: problem });
@@ -239,10 +187,34 @@ public fun load(p: Program): Result<Loaded, LoadError> {
     Ok(Loaded {
         constants: p.constants,
         functions: functions,
-        effects: p.effects,
+        hosts: p.hosts,
         entry: p.entry,
         fingerprint: fingerprint.fingerprint(p),
     })
+}
+
+/**
+ * Checks the hosts section: as many functions as `CALLH` can name, each
+ * with a name, unique and writable as text, since a host binds them by name.
+ */
+private fun check_hosts(hosts: Host[]): Result<(), Problem> {
+    if hosts.len > 65_536 {
+        return Err(Problem.TooManyHosts(hosts.len));
+    }
+    let mut seen: Set<string> = Set {};
+    for n in 0..hosts.len {
+        let h = hosts[n];
+        if h.name == "" {
+            return Err(Problem.HostUnnamed(n));
+        }
+        if !is_name(h.name) {
+            return Err(Problem.BadHostName(h.name));
+        }
+        if !seen.insert(h.name) {
+            return Err(Problem.HostNamedTwice(h.name));
+        }
+    }
+    Ok(())
 }
 
 /** Checks function `n` of a program and decodes its code. */
@@ -306,22 +278,15 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
             }
             Ok(())
         }
-        .Effect(a, e) | .Gather(a, e) => {
-            if e as i64 >= p.effects.len {
-                return Err(Problem.NoEffect(e));
+        .CallH(a, h) => {
+            if h as i64 >= p.hosts.len {
+                return Err(Problem.NoHost(h));
             }
-            let effect = p.effects[e];
-            match i {
-                // A group's arguments sit inside the array in `rA`; only waits and lookups gather.
-                .Gather(_, _) if effect.kind != EffectKind.Read => Err(
-                    Problem.GatherNotRead(effect.name),
-                ),
-                .Gather(_, _) => Ok(()),
-                _ if a as i64 + effect.params as i64 > f.registers as i64 => Err(
-                    Problem.ArgumentsOutside(a, effect.params),
-                ),
-                _ => Ok(()),
+            let n = p.hosts[h].params;
+            if a as i64 + n as i64 > f.registers as i64 {
+                return Err(Problem.ArgumentsOutside(a, n));
             }
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -369,11 +334,11 @@ private fun registers(i: Instr): u8[] = match i {
     .Call(a, _) => [a],
     .Ret(a) => [a],
     .RetNil => [],
-    .Effect(a, _) | .Gather(a, _) => [a],
+    .CallH(a, _) => [a],
     .Concat(a, b, c) => [a, b, c],
     .Len(a, b) => [a, b],
     .Str(a, b) => [a, b],
-    .Refused(a, b) => [a, b],
+    .IsErr(a, b) => [a, b],
     .NewArr(a) | .NewRec(a) => [a],
     .Append(a, b) => [a, b],
     .GetI(a, b, c) | .SetI(a, b, c) | .SetF(a, b, c) | .GetF(a, b, c) | .HasF(a, b, c) => [a, b, c],

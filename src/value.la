@@ -4,7 +4,7 @@
  * Doesn't do arithmetic or comparisons on them: that's the run loop.
  */
 
-/** A value in a register: an int, a bool, a string, a refusal, nil, an array or a record. */
+/** A value in a register: an int, a bool, a string, an error, nil, an array or a record. */
 public enum Value {
     /** A 64-bit whole number. Instructions say whether to read it as signed. */
     Int(i64),
@@ -12,8 +12,8 @@ public enum Value {
     Bool(bool),
     /** UTF-8 text, at most 1 MiB. */
     Str(string),
-    /** An effect that was certainly not done; holds the reason. */
-    Refused(string),
+    /** A failure, such as a host call that couldn't be answered; holds why. Counts as false. */
+    Err(string),
     /** No value: what a fresh register holds, and what a function returning nothing gives back. */
     Nil,
     /** Values found by position, from 0. Never changed: changing one makes a new array. */
@@ -62,30 +62,88 @@ fun inner(v: Value): string = match v {
     .Int(n) => "{n}",
     .Bool(b) => "{b}",
     .Str(s) => s.debug(),
-    .Refused(why) => "refused: {why}",
+    .Err(why) => "error: {why}",
     .Nil => "nil",
     .Arr(items) => "[" + items.map(fun(x) = inner(x)).join(", ") + "]",
     .Rec(fields) => "{{" + fields.map(fun(f) = "{f.name}: {inner(f.value)}").join(", ") + "}}",
 };
 
 impl Value {
-    /** Returns whether the value counts as false in a test: only `false` and `nil` do, not `0`. */
+    /**
+     * Returns whether the value counts as false in a test: only `false`,
+     * `nil` and an error do, not `0`.
+     */
     public fun is_false(self): bool = match self {
-        .Bool(false) | .Nil => true,
+        .Bool(false) | .Nil | .Err(_) => true,
         _ => false,
     };
 
     /**
      * Returns the name of the value's kind, for messages: `int`, `bool`,
-     * `string`, `refusal`, `nil`, `array` or `record`.
+     * `string`, `error`, `nil`, `array` or `record`.
      */
     public fun kind(self): string = match self {
         .Int(_) => "int",
         .Bool(_) => "bool",
         .Str(_) => "string",
-        .Refused(_) => "refusal",
+        .Err(_) => "error",
         .Nil => "nil",
         .Arr(_) => "array",
         .Rec(_) => "record",
     };
+}
+
+/** The longest string a value may hold, in bytes: 1 MiB. */
+const MAX_STRING_BYTES: i64 = 1_048_576;
+
+/**
+ * Returns which rule a value from outside breaks, if it breaks one: the
+ * rules every value a program makes keeps. A host's answer is checked
+ * with it, since a host's closure can build any value at all.
+ */
+fun broken(v: Value): Option<string> = broken_at(v, 0);
+
+fun broken_at(v: Value, depth: i64): Option<string> {
+    match v {
+        .Str(s) | .Err(s) if s.len > MAX_STRING_BYTES => Some("a string over 1 MiB"),
+        .Arr(items) => {
+            if depth >= MAX_DEPTH {
+                return Some("values nested over {MAX_DEPTH} deep");
+            }
+            if items.len > MAX_ITEMS {
+                return Some("an array of over {MAX_ITEMS} elements");
+            }
+            for x of items {
+                match broken_at(x, depth + 1) {
+                    .Some(why) => {
+                        return Some(why);
+                    }
+                    .None => {}
+                }
+            }
+            None
+        }
+        .Rec(fields) => {
+            if depth >= MAX_DEPTH {
+                return Some("values nested over {MAX_DEPTH} deep");
+            }
+            if fields.len > MAX_FIELDS {
+                return Some("a record of over {MAX_FIELDS} fields");
+            }
+            for k in 0..fields.len {
+                // Sorted and each name once, or equal records wouldn't be equal.
+                if k > 0 && fields[k - 1].name >= fields[k].name {
+                    return Some("a record whose fields are out of order or named twice");
+                }
+                match broken_at(fields[k].value, depth + 1) {
+                    .Some(why) => {
+                        return Some(why);
+                    }
+                    .None => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }

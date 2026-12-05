@@ -59,7 +59,7 @@ fun converted(j: json.Value, depth: i64): Result<Value, string> = match j {
     }
 };
 
-/** Returns a value as JSON text; a refusal is `{"refused": REASON}`. */
+/** Returns a value as JSON text; an error is `{"error": REASON}`. */
 public fun to_json(v: Value): string = json.stringify(json_of(v)).unwrap_or("null");
 
 fun json_of(v: Value): json.Value = match v {
@@ -67,7 +67,7 @@ fun json_of(v: Value): json.Value = match v {
     .Bool(b) => json.Value.Bool(b),
     .Int(n) => json.Value.Integer(n),
     .Str(s) => json.Value.Text(s),
-    .Refused(why) => json.Value.Object(Map { "refused": json.Value.Text(why) }),
+    .Err(why) => json.Value.Object(Map { "error": json.Value.Text(why) }),
     .Arr(items) => json.Value.Array(items.map(fun(x) = json_of(x))),
     .Rec(fields) => {
         let mut members: Map<string, json.Value> = Map {};

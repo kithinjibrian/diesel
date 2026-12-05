@@ -1,7 +1,9 @@
 /**
  * Saves a run as bytes and restores it. A saved run names its program by
  * fingerprint, and holds the frames, registers and printed lines of a run
- * that hasn't started or is waiting for an effect.
+ * that hasn't started or is waiting for a host call, and the inline calls
+ * the host hasn't yet taken. It holds the names of host functions, never
+ * their closures: whoever restores a run binds them again.
  *
  * Trusts no byte: `restore` accepts only bytes that describe a state the VM
  * could have reached with that exact program, so a restored run can't read
@@ -14,13 +16,13 @@ import load { Loaded };
 import value { Value };
 import vm { Vm };
 import text;
-import stops { Fault, Frame };
-import gather;
+import stops { Fault, Frame, Logged };
+import bind { Binding, Bindings, BindError };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -43,6 +45,8 @@ public enum RestoreError {
     BadText,
     /** The bytes read well, but no run of the program could be in that state; holds why. */
     Impossible(string),
+    /** The bindings given don't fit the program. */
+    Binding(BindError),
 } with Eq
 
 impl Display for RestoreError {
@@ -55,12 +59,13 @@ impl Display for RestoreError {
         .BadTag(what, tag) => "{what} has the unknown tag {tag}",
         .BadText => "a printed line isn't UTF-8",
         .Impossible(why) => "the VM can't be in this state: {why}",
+        .Binding(e) => "{e}",
     };
 }
 
 /**
- * Returns a run as bytes: one that hasn't started, or one waiting for an
- * effect.
+ * Returns a run as bytes: one that hasn't started, or one waiting for a
+ * host call.
  *
  * Errors: `Finished` when the program has returned or stopped at a fault,
  * since such a run can't go on.
@@ -76,7 +81,17 @@ public fun save(machine: Vm): Result<u8[], Fault> {
     }
     out.push(if machine.is_waiting() { WAITING } else { NOT_STARTED });
     put_i64(mut out, machine.frame_limit());
-    put_i64(mut out, machine.asked());
+    put_i64(mut out, machine.calls());
+    let inline = machine.inline();
+    put_len(mut out, inline.len);
+    for c of inline {
+        put_text(mut out, c.name);
+        put_len(mut out, c.args.len);
+        for v of c.args {
+            put_value(mut out, v);
+        }
+        put_value(mut out, c.answer);
+    }
     let frames = machine.frames();
     put_len(mut out, frames.len);
     for f of frames {
@@ -99,12 +114,15 @@ public fun save(machine: Vm): Result<u8[], Fault> {
 }
 
 /**
- * Returns the run saved in `saved`, ready to carry on with `program`.
+ * Returns the run saved in `saved`, ready to carry on with `program`, its
+ * host functions bound by `b`.
  *
- * Errors: a `RestoreError` for bytes that aren't a saved run of this
- * program, or that describe a state no run of it could be in.
+ * Errors: `Binding` when `b` doesn't fit the program; another
+ * `RestoreError` for bytes that aren't a saved run of this program, or
+ * that describe a state no run of it could be in.
  */
-public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
+public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, RestoreError> {
+    let bindings = bind.resolve(program, b).map_err(fun(e) = RestoreError.Binding(e))?;
     let mut r = Reader.new(saved);
     if read(r.take(4))? != MAGIC.to_bytes() {
         return Err(RestoreError.NotASnapshot);
@@ -121,7 +139,16 @@ public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
         return Err(RestoreError.BadTag("the run's state", state));
     }
     let limit = read(r.int())?;
-    let asked = read(r.int())?;
+    let calls = read(r.int())?;
+    let mut inline: Logged[] = [];
+    for _ in 0..read(r.len())? {
+        let name = read(r.text())?;
+        let mut args: Value[] = [];
+        for _ in 0..read(r.len())? {
+            args.push(read(r.value())?);
+        }
+        inline.push(Logged { name: name, args: args, answer: read(r.value())? });
+    }
     let mut frames: Frame[] = [];
     for _ in 0..read(r.len())? {
         let function = read(r.short())?;
@@ -141,8 +168,40 @@ public fun restore(program: Loaded, saved: u8[]): Result<Vm, RestoreError> {
     if r.left() > 0 {
         return Err(RestoreError.TrailingBytes(r.left()));
     }
-    check(program, state, limit, asked, frames, stack, output)?;
-    Ok(Vm.from_saved(program, limit, frames, stack, output, asked, state == WAITING))
+    let saved_run = Saved {
+        waiting: state == WAITING,
+        limit: limit,
+        calls: calls,
+        inline: inline,
+        frames: frames,
+        stack: stack,
+        output: output,
+    };
+    check(program, bindings, saved_run)?;
+    Ok(
+        Vm.from_saved(
+            program,
+            bindings,
+            limit,
+            frames,
+            stack,
+            output,
+            calls,
+            state == WAITING,
+            inline,
+        ),
+    )
+}
+
+/** A run's parts as read from its bytes, before they are checked. */
+struct Saved {
+    waiting: bool,
+    limit: i64,
+    calls: i64,
+    inline: Logged[],
+    frames: Frame[],
+    stack: Value[],
+    output: string[],
 }
 
 /** A reading error, as a restore error. */
@@ -155,15 +214,8 @@ fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
 };
 
 /** Checks that a run's parts describe a state the VM could have reached with `program`. */
-fun check(
-    program: Loaded,
-    state: u8,
-    limit: i64,
-    asked: i64,
-    frames: Frame[],
-    stack: Value[],
-    output: string[],
-): Result<(), RestoreError> {
+fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), RestoreError> {
+    let (limit, frames, stack) = (s.limit, s.frames, s.stack);
     let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
     if limit < 1 {
         return Err(impossible("its frame limit is below 1"));
@@ -188,7 +240,7 @@ fun check(
     }
     for v of stack {
         match v {
-            .Str(t) if t.len > text.MAX_BYTES => {
+            .Str(t) | .Err(t) if t.len > text.MAX_BYTES => {
                 return Err(impossible("a register holds a string over 1 MiB"));
             }
             _ => {}
@@ -209,9 +261,10 @@ fun check(
             );
         }
     }
+    check_inline(program, s)?;
     let top = frames[frames.len - 1];
-    if state == NOT_STARTED {
-        let fresh = frames.len == 1 && top.ip == 0 && output.len == 0 && asked == 0 && stack.iter().all(
+    if !s.waiting {
+        let fresh = frames.len == 1 && top.ip == 0 && s.output.len == 0 && s.calls == 0 && stack.iter().all(
             fun(v) = v == Value.Nil,
         );
         if !fresh {
@@ -223,23 +276,37 @@ fun check(
         }
         return Ok(());
     }
-    if asked < 1 {
-        return Err(impossible("a waiting run must have asked at least one effect"));
+    if s.calls < s.inline.len + 1 {
+        return Err(impossible("a waiting run has made fewer calls than it holds"));
     }
     match before(program, top) {
-        .Some(.Effect(_, _)) => Ok(()),
-        // Its register holds the asks until they are answered, so the group
-        // is rebuilt from it: they must be asks the instruction could make.
-        .Some(.Gather(a, e)) => match gather.asks(
-            program.effects()[e],
-            a,
-            stack[top.base + a as i64],
-        ) {
-            .Ok(lists) if lists.len > 0 && lists.len <= asked => Ok(()),
-            _ => Err(impossible("a run waiting at a GATHER doesn't hold asks it could have made")),
+        .Some(.CallH(_, h)) => match bindings[h] {
+            .Yield => Ok(()),
+            // The new bindings decide: a run can't wait on a function now answered inline.
+            .Inline(_) => Err(
+                impossible("the run waits on {program.hosts()[h].name}, which is now bound inline"),
+            ),
         },
-        _ => Err(impossible("a waiting run isn't just after an EFFECT or a GATHER")),
+        _ => Err(impossible("a waiting run isn't just after a CALLH")),
     }
+}
+
+/** Checks that each untaken inline call names a host function, with its number of arguments. */
+fun check_inline(program: Loaded, s: Saved): Result<(), RestoreError> {
+    if s.inline.len > s.calls {
+        return Err(RestoreError.Impossible("it holds more inline calls than it has made"));
+    }
+    for c of s.inline {
+        let fits = program.hosts().iter().any(
+            fun(h) = h.name == c.name && h.params as i64 == c.args.len,
+        );
+        if !fits {
+            return Err(
+                RestoreError.Impossible("it holds a call of {c.name} the program can't make"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /** Returns the instruction just before a frame's `ip`: the one it is paused after, if there is one. */

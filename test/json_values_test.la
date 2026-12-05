@@ -28,7 +28,7 @@ fun values_go_out_as_json_and_come_back() {
         field("tags", Value.Arr([Value.Str("a"), Value.Nil])),
     ]);
     assert_eq(json_values.from_json(json_values.to_json(v)), Ok(v));
-    assert_eq(json_values.to_json(Value.Refused("no")), "{{\"refused\":\"no\"}}");
+    assert_eq(json_values.to_json(Value.Err("no")), "{{\"error\":\"no\"}}");
 }
 
 @test

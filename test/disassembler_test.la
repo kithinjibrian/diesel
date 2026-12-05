@@ -2,7 +2,7 @@ import diesel.assembler;
 import diesel.disassembler;
 import diesel.instr { Instr };
 import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function, Effect, EffectKind, Doubt };
+import diesel.program { Program, Function, Host };
 import diesel.value { Value };
 
 // Helpers.
@@ -219,7 +219,7 @@ fun functions_without_names_print_by_number() {
     let p = Program {
         constants: [Value.Int(5)],
         functions: [main, other],
-        effects: [],
+        hosts: [],
         entry: 0,
         names: [],
     };
@@ -244,7 +244,7 @@ fun names_the_text_cant_use_print_by_number() {
     let p = Program {
         constants: [],
         functions: [f, f, f, f, f],
-        effects: [],
+        hosts: [],
         entry: 0,
         names: ["main", "", "r1", "two words", "main"],
     };
@@ -264,7 +264,7 @@ fun a_program_with_unusable_names_still_assembles_back_to_its_meaning() {
     let p = Program {
         constants: [],
         functions: [f, f],
-        effects: [],
+        hosts: [],
         entry: 1,
         names: ["x y", "main"],
     };
@@ -321,7 +321,7 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
     let p = Program {
         constants: [],
         functions: [function(0, 1, [Instr.RetNil])],
-        effects: [],
+        hosts: [],
         entry: 3,
         names: [],
     };
@@ -331,33 +331,25 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
     );
 }
 
-// Effects.
+// Host functions.
 
 @test
-fun an_effect_prints_by_name() {
-    let main = function(0, 2, [Instr.Effect(1, 0), Instr.RetNil]);
+fun a_host_call_prints_by_name_after_its_declaration() {
+    let main = function(0, 2, [Instr.CallH(1, 0), Instr.IsErr(0, 1), Instr.RetNil]);
     let p = Program {
         constants: [],
         functions: [main],
-        effects: [
-            Effect {
-                name: "approve",
-                params: 1,
-                kind: EffectKind.Change,
-                doubt: Doubt.Ask,
-                timeout: 0,
-                keys: 0,
-                fresh: [],
-                untrusted: false,
-                vouches: false,
-                trusted: false,
-                compensate: "",
-                identity: [],
-            },
-        ],
+        hosts: [Host { name: "approve", params: 1 }],
         entry: 0,
         names: ["main"],
     };
-    assert(lines_of(p).iter().any(fun(l) = l == "    EFFECT   r1, approve"));
+    assert_eq(lines_of(p), [
+        ".host approve 1",
+        "",
+        ".function main 0 2",
+        "    CALLH    r1, approve",
+        "    ISERR    r0, r1",
+        "    RETNIL",
+    ]);
     assert(round_trips(p));
 }

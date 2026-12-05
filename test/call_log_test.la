@@ -1,0 +1,111 @@
+import diesel.call_log { CallLog, LogError, LogRestoreError };
+import diesel.stops { Call, Logged };
+import diesel.value { Value };
+
+// The call log: every host call a run made and its answer, in order, and
+// the one call waiting, if any.
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun str(s: string): Value = Value.Str(s);
+
+fun fetch(seq: i64): Call = Call { seq: seq, host: 1, name: "fetch", args: [str("rate")] };
+
+/** A log with an inline call answered, a yielding call answered, and one waiting. */
+fun sample(): CallLog {
+    let mut log = CallLog.new();
+    log.add(Logged { name: "square", args: [int(4)], answer: int(16) });
+    log.wait(fetch(1)).unwrap();
+    log.answer(1, Value.Err("offline")).unwrap();
+    log.wait(fetch(2)).unwrap();
+    log
+}
+
+@test
+fun calls_are_kept_in_order_with_their_answers() {
+    let log = sample();
+    assert_eq(log.calls, [
+        Logged { name: "square", args: [int(4)], answer: int(16) },
+        Logged { name: "fetch", args: [str("rate")], answer: Value.Err("offline") },
+    ]);
+    assert_eq(log.waiting, Some(fetch(2)));
+}
+
+@test
+fun only_the_waiting_call_can_be_answered_and_only_once() {
+    let mut log = sample();
+    assert_eq(log.answer(1, int(0)), Err(LogError.AlreadyAnswered(1, 2)));
+    assert_eq(log.answer(5, int(0)), Err(LogError.NotWaiting(5, 2)));
+    log.answer(2, int(3)).unwrap();
+    assert_eq(log.answer(2, int(3)), Err(LogError.AlreadyAnswered(2, -1)));
+}
+
+@test
+fun a_call_waits_only_at_the_next_place() {
+    let mut log = sample();
+    // One call waits already.
+    assert_eq(log.wait(fetch(3)), Err(LogError.Gap(3, 2)));
+    log.answer(2, int(3)).unwrap();
+    assert_eq(log.wait(fetch(7)), Err(LogError.Gap(7, 3)));
+    log.wait(fetch(3)).unwrap();
+}
+
+@test
+fun log_errors_read_as_sentences() {
+    assert_eq("{LogError.AlreadyAnswered(1, 2)}", "call 1 was answered already; call 2 waits");
+    assert_eq("{LogError.AlreadyAnswered(1, -1)}", "call 1 was answered already; no call waits");
+    assert_eq("{LogError.NotWaiting(5, 2)}", "call 5 doesn't wait; call 2 does");
+    assert_eq("{LogError.Gap(7, 3)}", "the run is at call 7, but the log is at call 3");
+}
+
+@test
+fun a_log_saves_and_restores() {
+    let log = sample();
+    assert_eq(call_log.restore(log.save()), Ok(log));
+    let empty = CallLog.new();
+    assert_eq(call_log.restore(empty.save()), Ok(empty));
+}
+
+@test
+fun bytes_that_arent_a_log_are_refused() {
+    let b = sample().save();
+    let mut wrong = b;
+    wrong[0] = 0;
+    assert_eq(call_log.restore(wrong), Err(LogRestoreError.NotALog));
+    let mut version = b;
+    version[4] = 99;
+    assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(99)));
+    let mut long = b;
+    long.push(1);
+    assert_eq(call_log.restore(long), Err(LogRestoreError.TrailingBytes(1)));
+    for n in 0..b.len {
+        let mut cut: u8[] = [];
+        for k in 0..n {
+            cut.push(b[k]);
+        }
+        let e = call_log.restore(cut);
+        assert(e == Err(LogRestoreError.Truncated) || e == Err(LogRestoreError.NotALog));
+    }
+}
+
+@test
+fun a_waiting_call_out_of_place_is_refused() {
+    // A log whose waiting call isn't at the next place can't have been written by a run.
+    let mut log = CallLog.new();
+    log.wait(fetch(0)).unwrap();
+    let mut b = log.save();
+    // With no calls answered, the waiting call's place starts at byte 10: after
+    // the magic and version (5), the count of calls (4) and the tag that says
+    // one waits (1). It is little-endian, so byte 10 is its lowest.
+    b[10] = 4;
+    assert_eq(
+        call_log.restore(b),
+        Err(LogRestoreError.Impossible("the waiting call isn't the next one")),
+    );
+}
+
+@test
+fun restore_errors_read_as_sentences() {
+    assert_eq("{LogRestoreError.NotALog}", "these bytes aren't a saved call log");
+    assert_eq("{LogRestoreError.Truncated}", "the call log ends too soon");
+}

@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## A script calls functions its host provides, inline or by stopping
+
+- A program declares the functions its host provides with `.host NAME N` and calls them with
+  `CALLH rA, NAME`. The host binds each when it makes the VM: a closure answered within the
+  instruction, or a stop that hands the call over until `resume`. Every declared function must be
+  bound, and every binding declared.
+- Errors are values: a host answers a failure with `Value.Err`, which prints as `error: why`,
+  counts as false to `JMPF` and `NOT`, and is found with `ISERR`.
+- Every call and its answer goes in the call log (`call_log`), inline calls included through
+  `Vm.take_calls`. Replay answers every call from the log and calls no closure for a call it holds.
+  Snapshots save host functions by name; the host binds them again on restore.
+- The example host answers `VALUE` or `error REASON`, and keeps `RUN.log` and `RUN.run`.
+- Gone: effect declarations and their kinds, keys and doubt, the journal, `GATHER`, `REFUSED`,
+  timeouts and `tick`. Old saved runs and journals no longer load.
+
 ## diesel's rules for Temporal: declared effects, keyed and retried by kind
 
 - `diesel_temporal`, a Python library for Temporal workflows. Every effect is declared once with

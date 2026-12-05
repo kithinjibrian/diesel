@@ -2,20 +2,20 @@
 ; A run of refund.dasm paused at or before the refund fits this version:
 ;   lughac run examples/host.la -- check examples/refund_then_email.dasm RUN
 
-.effect approve 1 change
-.effect refund 2 change identity 0
-.effect email 1 irreversible
+.host approve 1
+.host refund 2
+.host email 1
 
 .function main 0 3
     LOADK   r0, 400
-    EFFECT  r0, approve        ; r0 = approve(400)
+    CALLH   r0, approve        ; r0 = approve(400)
     JMPF    r0, declined
     LOADK   r1, 8812
     LOADK   r2, 400
-    EFFECT  r1, refund         ; r1 = refund(8812, 400): one per order
+    CALLH   r1, refund         ; r1 = refund(8812, 400)
     PRINT   r1
     LOADK   r1, 8812
-    EFFECT  r1, email          ; tell the customer, at most once
+    CALLH   r1, email          ; tell the customer
     RETNIL
 declined:
     PRINT   r0

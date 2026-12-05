@@ -1,6 +1,6 @@
 import diesel.assembler;
 import diesel.disassembler;
-import diesel.journal { Journal, Begin };
+import diesel.bind;
 import diesel.load;
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.runner { Outcome, Failure };
@@ -9,6 +9,7 @@ import diesel.value { Value };
 import diesel.vm { Vm };
 import diesel.snapshot;
 import diesel.fingerprint;
+import diesel.call_log { CallLog };
 
 // Text as a value: strings in programs, in assembly text, and saved.
 
@@ -33,7 +34,7 @@ fun str(s: string): Value = Value.Str(s);
 @test
 fun a_program_builds_a_message_and_sends_it() {
     let lines = [
-        ".effect email 2 irreversible identity 0",
+        ".host email 2",
         ".function main 0 4",
         "    LOADK   r0, 400",
         "    STR     r1, r0",
@@ -42,22 +43,17 @@ fun a_program_builds_a_message_and_sends_it() {
         "    PRINT   r2",
         "    LOADK   r0, \"ann@example.com\"",
         "    MOVE    r1, r2",
-        "    EFFECT  r0, email",
+        "    CALLH   r0, email",
         "    RETNIL",
     ];
-    let mut m = Vm.new(load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap());
-    let r = match m.run() {
-        .Ok(.Yield(r)) => r,
+    let l = load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap();
+    let mut m = Vm.new(l, bind.yield_all(l)).unwrap();
+    let c = match m.run() {
+        .Ok(.Call(c)) => c,
         other => panic("expected the email, got {other.debug()}"),
     };
     assert_eq(m.output(), ["Refunded $400"]);
-    assert_eq(r.args, [str("ann@example.com"), str("Refunded $400")]);
-    assert_eq(r.identity, [str("ann@example.com")]);
-    let mut j = Journal.new("r");
-    match j.begin(r, 0).unwrap() {
-        .Perform(i) => assert_eq(i.key, "email/ann@example.com"),
-        other => panic("expected Perform, got {other.debug()}"),
-    }
+    assert_eq(c.args, [str("ann@example.com"), str("Refunded $400")]);
 }
 
 @test
@@ -207,26 +203,27 @@ fun strings_print_back_with_their_escapes() {
 // Saved.
 
 @test
-fun strings_survive_saving_a_run_and_a_journal() {
+fun strings_survive_saving_a_run_and_its_call_log() {
     let lines = [
-        ".effect send 1 change",
+        ".host send 1",
         ".function main 0 2",
         "    LOADK r0, \"héllo\"",
         "    LOADK r1, \"kept\"",
-        "    EFFECT r0, send",
+        "    CALLH r0, send",
         "    CONCAT r0, r1, r0",
         "    RET r0",
     ];
     let l = load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap();
-    let mut m = Vm.new(l);
-    let r = match m.run() {
-        .Ok(.Yield(r)) => r,
-        other => panic("expected an effect, got {other.debug()}"),
+    let mut m = Vm.new(l, bind.yield_all(l)).unwrap();
+    let c = match m.run() {
+        .Ok(.Call(c)) => c,
+        other => panic("expected a call, got {other.debug()}"),
     };
-    let mut j = Journal.new("r");
-    let _ = j.begin(r, 0).unwrap();
-    assert_eq(journal.restore(j.save()), Ok(j));
-    let mut again = snapshot.restore(l, snapshot.save(m).unwrap()).unwrap();
+    let mut log = CallLog.new();
+    log.wait(c).unwrap();
+    log.answer(0, str("héllo!")).unwrap();
+    assert_eq(call_log.restore(log.save()), Ok(log));
+    let mut again = snapshot.restore(l, bind.yield_all(l), snapshot.save(m).unwrap()).unwrap();
     assert_eq(again.resume(str("!")), Ok(Stop.Done(str("kept!"))));
 }
 

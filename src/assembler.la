@@ -40,7 +40,7 @@ public fun assemble(text: string): Result<Program, AsmError> {
     Ok(Program {
         constants: reading.constants,
         functions: functions,
-        effects: reading.effects,
+        hosts: reading.hosts,
         entry: entry,
         names: reading.drafts.map(fun(d) = d.name),
     })
@@ -74,19 +74,17 @@ fun resolve(
 ): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
-    .Effect(a, name, token, gathers) => match reading.effect_numbers.get(name) {
-        .Some(e) => match e.try_into<u16>() {
-            .Some(number) => Ok(
-                if gathers { Instr.Gather(a, number) } else { Instr.Effect(a, number) },
-            ),
+    .CallH(a, name, token) => match reading.host_numbers.get(name) {
+        .Some(h) => match h.try_into<u16>() {
+            .Some(number) => Ok(Instr.CallH(a, number)),
             .None => Err(
                 asm_operands.fail(
                     token,
-                    AsmProblem.Expected("an effect among the first 65536", name),
+                    AsmProblem.Expected("a host function among the first 65536", name),
                 ),
             ),
         },
-        .None => Err(asm_operands.fail(token, AsmProblem.UnknownEffect(name))),
+        .None => Err(asm_operands.fail(token, AsmProblem.UnknownHost(name))),
     },
     .Jump(t) => {
         let distance = distance(d, n, at, t)?;

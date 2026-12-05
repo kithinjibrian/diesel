@@ -4,9 +4,9 @@
  *
  * Takes no capabilities: it neither reads files nor prints. A program
  * that does those, such as the runner in `examples/`, calls `run_text`
- * and decides what to show. It performs no effects: a program that asks
- * for one fails with `Unanswered`. A host that answers effects uses
- * `host` instead.
+ * and decides what to show. It answers no host calls: a program that
+ * makes one fails with `Unanswered`. A host that answers calls uses `vm`
+ * or `host` instead.
  */
 
 import asm_error { AsmError };
@@ -14,6 +14,7 @@ import assembler;
 import load { Loaded, LoadError };
 import value { Value };
 import vm { Vm };
+import bind;
 import stops { RunError, Stop };
 
 /** Which stage refused a program, and why. */
@@ -24,7 +25,7 @@ public enum Failure {
     Loading(LoadError),
     /** The program stopped at a fault while running. */
     Running(RunError),
-    /** The program asked for an effect; holds its name. The runner performs none. */
+    /** The program called a host function; holds its name. The runner answers none. */
     Unanswered(string),
 } with Eq
 
@@ -33,7 +34,7 @@ impl Display for Failure {
         .Assembly(e) => "{e}",
         .Loading(e) => "{e}",
         .Running(e) => "{e}",
-        .Unanswered(name) => "the program asked for effect \"{name}\", and this runner performs none",
+        .Unanswered(name) => "the program called host function \"{name}\", and this runner answers none",
     };
 }
 
@@ -58,11 +59,11 @@ public struct Outcome {
 public fun run_text(text: string): Outcome = match prepared(text) {
     .Err(failure) => Outcome { output: [], result: Err(failure) },
     .Ok(loaded) => {
-        let mut machine = Vm.new(loaded);
+        // Every declared function yields, so binding can't fail.
+        let mut machine = Vm.new(loaded, bind.yield_all(loaded)).unwrap();
         let result: Result<Value, Failure> = match machine.run() {
             .Ok(.Done(v)) => Ok(v),
-            .Ok(.Yield(r)) => Err(Failure.Unanswered(r.name)),
-            .Ok(.YieldGroup(rs)) => Err(Failure.Unanswered(rs[0].name)),
+            .Ok(.Call(c)) => Err(Failure.Unanswered(c.name)),
             .Err(e) => Err(Failure.Running(e)),
         };
         Outcome { output: machine.output(), result: result }

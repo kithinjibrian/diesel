@@ -1,0 +1,190 @@
+import diesel.bind { Bindings, BindError };
+import diesel.load { Loaded };
+import diesel.runner;
+import diesel.stops { Call, Fault, Logged, Stop };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Host calls: a program declares the functions its host provides and calls
+// them with CALLH; the host binds each to run inline or to stop the VM.
+
+fun loaded(lines: string[]): Loaded = runner.prepared(lines.join("\n")).unwrap();
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun str(s: string): Value = Value.Str(s);
+
+/** Squares its one argument, or answers an error for anything but an int. */
+fun square(args: Value[]): Value = match args[0] {
+    .Int(n) => Value.Int(n * n),
+    other => Value.Err("can't square {other.kind()}"),
+};
+
+/** sqrt-like inline, then a fetch that stops: the objective's program. */
+fun objective(): string[] = [
+    ".host square 1",
+    ".host fetch 1",
+    ".function main 0 2",
+    "    LOADK   r0, 4",
+    "    CALLH   r0, square",
+    "    PRINT   r0",
+    "    LOADK   r0, \"https://example.com/rate\"",
+    "    CALLH   r0, fetch",
+    "    ISERR   r1, r0",
+    "    JMPF    r1, ok",
+    "    PRINT   r0",
+    "    RETNIL",
+    "ok:",
+    "    PRINT   r0",
+    "    RETNIL",
+];
+
+fun bound(): Bindings = Bindings.new().inline("square", square).yielding("fetch");
+
+fun call_of(s: Stop): Call = match s {
+    .Call(c) => c,
+    other => panic("expected a call, got {other.debug()}"),
+};
+
+@test
+fun an_inline_call_answers_within_the_instruction_and_a_yielding_one_stops() {
+    let mut m = Vm.new(loaded(objective()), bound()).unwrap();
+    let c = call_of(m.run().unwrap());
+    assert_eq(c.name, "fetch");
+    assert_eq(c.args, [str("https://example.com/rate")]);
+    // The inline call before it counts: it was call 0.
+    assert_eq(c.seq, 1);
+    assert_eq(m.output(), ["16"]);
+    assert_eq(m.resume(Value.Err("offline")), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["16", "error: offline"]);
+}
+
+@test
+fun a_yielding_call_resumes_with_its_answer() {
+    let mut m = Vm.new(loaded(objective()), bound()).unwrap();
+    let _ = m.run();
+    assert_eq(m.resume(str("1.08")), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["16", "1.08"]);
+}
+
+@test
+fun take_calls_gives_each_inline_call_once() {
+    let mut m = Vm.new(loaded(objective()), bound()).unwrap();
+    let _ = m.run();
+    assert_eq(m.take_calls(), [Logged { name: "square", args: [int(4)], answer: int(16) }]);
+    assert_eq(m.take_calls(), []);
+}
+
+@test
+fun an_inline_error_lands_as_an_error() {
+    let lines = [
+        ".host square 1",
+        ".function main 0 1",
+        "    LOADK   r0, \"four\"",
+        "    CALLH   r0, square",
+        "    RET     r0",
+    ];
+    let mut m = Vm.new(loaded(lines), Bindings.new().inline("square", square)).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Err("can't square string"))));
+}
+
+@test
+fun an_error_is_false_to_jmpf_and_found_by_iserr() {
+    let lines = [
+        ".host fail 0",
+        ".function main 0 2",
+        "    CALLH   r0, fail",
+        "    ISERR   r1, r0",
+        "    PRINT   r1",
+        "    JMPF    r0, skipped",
+        "    PRINT   r0",
+        "skipped:",
+        "    STR     r1, r0",
+        "    RET     r1",
+    ];
+    let fail = fun(args: Value[]): Value = Value.Err("no");
+    let mut m = Vm.new(loaded(lines), Bindings.new().inline("fail", fail)).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(str("error: no"))));
+    assert_eq(m.output(), ["true"]);
+}
+
+@test
+fun iserr_is_false_for_anything_else() {
+    let lines = [
+        ".function main 0 2",
+        "    LOADK   r0, 0",
+        "    ISERR   r1, r0",
+        "    RET     r1",
+    ];
+    let mut m = Vm.new(loaded(lines), Bindings.new()).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Bool(false))));
+}
+
+@test
+fun a_declared_function_left_unbound_is_refused() {
+    match Vm.new(loaded(objective()), Bindings.new().yielding("fetch")) {
+        .Err(e) => assert_eq(e, BindError.Unbound("square")),
+        .Ok(_) => panic("expected Unbound"),
+    }
+}
+
+@test
+fun a_binding_for_an_undeclared_function_is_refused() {
+    match Vm.new(loaded(objective()), bound().yielding("fecth")) {
+        .Err(e) => assert_eq(e, BindError.Undeclared("fecth")),
+        .Ok(_) => panic("expected Undeclared"),
+    }
+}
+
+@test
+fun bind_errors_read_as_sentences() {
+    assert_eq(
+        "{BindError.Unbound("square")}",
+        "the program calls host function square, but nothing is bound to it",
+    );
+    assert_eq(
+        "{BindError.Undeclared("fecth")}",
+        "host function fecth is bound, but the program doesn't declare it",
+    );
+}
+
+@test
+fun yield_all_binds_every_declared_function_to_stop() {
+    let l = loaded(objective());
+    let mut m = Vm.new(l, bind.yield_all(l)).unwrap();
+    let c = call_of(m.run().unwrap());
+    assert_eq((c.seq, c.name, c.args), (0, "square", [int(4)]));
+    let next = call_of(m.resume(int(16)).unwrap());
+    assert_eq((next.seq, next.name), (1, "fetch"));
+    assert_eq(m.take_calls(), []);
+}
+
+@test
+fun resume_with_nothing_waiting_or_after_the_end_is_refused() {
+    let mut m = Vm.new(loaded(objective()), bound()).unwrap();
+    match m.resume(int(1)) {
+        .Err(e) => assert_eq(e.fault, Fault.NotWaiting),
+        .Ok(s) => panic("expected NotWaiting, got {s.debug()}"),
+    }
+    let _ = m.run();
+    let _ = m.resume(int(1));
+    match m.resume(int(1)) {
+        .Err(e) => assert_eq(e.fault, Fault.Finished),
+        .Ok(s) => panic("expected Finished, got {s.debug()}"),
+    }
+}
+
+@test
+fun a_call_passes_every_argument_in_order() {
+    let lines = [
+        ".host pair 2",
+        ".function main 0 2",
+        "    LOADK   r0, 7",
+        "    LOADK   r1, \"x\"",
+        "    CALLH   r0, pair",
+        "    RET     r0",
+    ];
+    let pair = fun(args: Value[]): Value = Value.Arr(args);
+    let mut m = Vm.new(loaded(lines), Bindings.new().inline("pair", pair)).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Arr([int(7), str("x")]))));
+}

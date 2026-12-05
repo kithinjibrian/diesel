@@ -9,14 +9,13 @@
 import asm_names;
 import instr { Instr };
 import load { LoadError };
-import program { Program, Doubt, KEYS_FOREVER };
+import program { Program };
 import value { Value };
 
 /**
  * Returns a program as assembly text: an `.entry` line when the entry
- * isn't `main`, a `.effect` line for each effect, then each function with
- * its instructions, and a label
- * `LN:` before every instruction a jump lands on.
+ * isn't `main`, a `.host` line for each host function, then each function
+ * with its instructions, and a label `LN:` before every instruction a jump lands on.
  *
  * Errors: the `LoadError` of a program `load` refuses.
  */
@@ -31,41 +30,15 @@ public fun disassemble(p: Program): Result<string, LoadError> {
     if entry != "main" {
         text = text + ".entry {entry}\n\n";
     }
-    let effects = loaded.effects();
-    // Effects belong to the program, so they print together, before any function.
-    for e of effects {
-        // `ask` is what an effect says nothing about, so only `skip` is written.
-        let doubt = if e.doubt == Doubt.Skip { " doubt skip" } else { "" };
-        let identity = if e.identity.len == 0 {
-            ""
-        } else {
-            " identity " + e.identity.map(fun(p) = "{p}").join(" ")
-        };
-        let timeout = if e.timeout > 0 { " timeout " + duration(e.timeout) } else { "" };
-        let keys = if e.keys > 0 {
-            " keys " + duration(e.keys)
-        } else if e.keys == KEYS_FOREVER {
-            " keys forever"
-        } else {
-            ""
-        };
-        let mut fresh = "";
-        for f of e.fresh {
-            let named = if f.effect == "" { "" } else { f.effect + " " };
-            fresh = fresh + " fresh " + named + duration(f.within);
-        }
-        let trust = (if e.untrusted { " untrusted" } else { "" }) + (if e.vouches {
-            " vouches"
-        } else {
-            ""
-        }) + (if e.trusted { " trusted" } else { "" });
-        let undo = if e.compensate == "" { "" } else { " compensate " + e.compensate };
-        text = text + ".effect {e.name} {e.params} {e.kind}{doubt}{timeout}{keys}{fresh}{trust}{undo}{identity}\n";
+    let hosts = loaded.hosts();
+    // Host functions belong to the program, so they print together, before any function.
+    for h of hosts {
+        text = text + ".host {h.name} {h.params}\n";
     }
-    if effects.len > 0 {
+    if hosts.len > 0 {
         text = text + "\n";
     }
-    let effect_names = effects.map(fun(e) = e.name);
+    let host_names = hosts.map(fun(h) = h.name);
     for n in 0..functions.len {
         if n > 0 {
             text = text + "\n";
@@ -78,7 +51,7 @@ public fun disassemble(p: Program): Result<string, LoadError> {
             if landings.has(at) {
                 text = text + "L{at}:\n";
             }
-            text = text + line(code[at], at, constants, names, effect_names) + "\n";
+            text = text + line(code[at], at, constants, names, host_names) + "\n";
         }
     }
     Ok(text)
@@ -130,7 +103,7 @@ fun line(
     at: i64,
     constants: Value[],
     names: string[],
-    effects: string[],
+    hosts: string[],
 ): string = match i {
     .Move(a, b) => op("MOVE", [reg(a), reg(b)]),
     .LoadK(a, k) => op("LOADK", [reg(a), constant(constants[k])]),
@@ -152,12 +125,11 @@ fun line(
     .Call(a, f) => op("CALL", [reg(a), names[f]]),
     .Ret(a) => op("RET", [reg(a)]),
     .RetNil => op("RETNIL", []),
-    .Effect(a, e) => op("EFFECT", [reg(a), effects[e]]),
-    .Gather(a, e) => op("GATHER", [reg(a), effects[e]]),
+    .CallH(a, h) => op("CALLH", [reg(a), hosts[h]]),
     .Concat(a, b, c) => op("CONCAT", [reg(a), reg(b), reg(c)]),
     .Len(a, b) => op("LEN", [reg(a), reg(b)]),
     .Str(a, b) => op("STR", [reg(a), reg(b)]),
-    .Refused(a, b) => op("REFUSED", [reg(a), reg(b)]),
+    .IsErr(a, b) => op("ISERR", [reg(a), reg(b)]),
     .NewArr(a) => op("NEWARR", [reg(a)]),
     .Append(a, b) => op("APPEND", [reg(a), reg(b)]),
     .GetI(a, b, c) => op("GETI", [reg(a), reg(b), reg(c)]),
@@ -196,17 +168,6 @@ fun constant(v: Value): string = match v {
     }
     _ => "{v}",
 };
-
-/** Returns seconds in the largest unit that divides them: `3 days`, `90 minutes`. */
-fun duration(seconds: i64): string {
-    let units = [(86_400, "days"), (3_600, "hours"), (60, "minutes")];
-    for (size, name) of units {
-        if seconds % size == 0 {
-            return "{seconds / size} {name}";
-        }
-    }
-    "{seconds} seconds"
-}
 
 /** Returns a register as the text writes it. */
 fun reg(r: u8): string = "r{r}";

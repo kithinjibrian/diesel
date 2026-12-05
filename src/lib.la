@@ -7,21 +7,19 @@
  *   `compound` do the work of the string, integer, array and record
  *   instructions, and `json_values` turns JSON into values and back;
  * - `program` lays a program out as its sections;
- * - `load` checks a program before it runs, with `load_effects` checking
- *   its effect declarations;
- * - `vm` runs a loaded program, `stops` holds what running gives back, and
- *   `gather` builds the group of asks a `GATHER` makes;
+ * - `load` checks a program before it runs;
+ * - `bind` holds what a host gives the host functions a program declares:
+ *   a closure to run inline, or a stop until the host answers;
+ * - `vm` runs a loaded program, and `stops` holds what running gives back;
  * - `snapshot` saves a run as bytes and restores it, checked, using the
  *   formats of `bytes` and the program's `fingerprint`;
- * - `journal` records a run's effects before and after they are performed,
- *   and says what a host may do after a crash; `journal_bytes` saves it;
- * - `host` keeps a run and its journal together for a host: starting a
- *   program, and carrying a saved run on with an answer; `host_group`
- *   keeps a group's asks in the journal until every one is answered;
- * - `replay` replays a run's journal against a changed program, moving the
- *   run to it or saying where they disagree;
+ * - `call_log` records every host call a run makes and its answer;
+ * - `host` keeps a run and its call log together for a host: starting a
+ *   program, and carrying a saved run on with an answer;
+ * - `replay` replays a run's call log against a changed program, moving
+ *   the run to it or saying where they disagree;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
- *   `asm_reader`, `asm_effect_line` and `asm_operands`, with the errors of
+ *   `asm_reader` and `asm_operands`, with the errors of
  *   `asm_error`;
  * - `disassembler` prints a program back as assembly text;
  * - `asm_names` says which words are names, for both;

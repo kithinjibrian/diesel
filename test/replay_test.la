@@ -1,20 +1,23 @@
 import diesel.assembler;
-import diesel.journal { Journal, Begin, EntryState, Reply };
+import diesel.bind { Bindings };
+import diesel.call_log { CallLog };
 import diesel.snapshot;
 import diesel.load { Loaded };
 import diesel.replay { Replayed, Divergence };
-import diesel.stops { Stop, Fault };
+import diesel.stops { Stop, Fault, Logged };
 import diesel.value { Value };
 import diesel.vm { Vm };
 
-// A refund program, with parts a test can change: the amount it approves,
-// the amount it refunds, and what comes before and after.
+// A refund program, with parts a test can change: the amount it refunds,
+// and what comes before and after. `fee` is answered inline, the others
+// by the host.
 fun refund_text(before: string[], refund: string, after: string[]): string {
     let mut lines = [
-        ".effect approve 1 change",
-        ".effect refund 2 change identity 0",
-        ".effect email 1 irreversible",
-        ".effect check 1 read",
+        ".host approve 1",
+        ".host refund 2",
+        ".host email 1",
+        ".host check 1",
+        ".host fee 1",
         ".function main 0 3",
     ];
     for l of before {
@@ -22,11 +25,12 @@ fun refund_text(before: string[], refund: string, after: string[]): string {
     }
     for l of [
         "    LOADK  r0, 400",
-        "    EFFECT r0, approve",
+        "    CALLH  r0, fee",
+        "    CALLH  r0, approve",
         "    JMPF   r0, done",
         "    LOADK  r1, 8812",
         "    LOADK  r2, " + refund,
-        "    EFFECT r1, refund",
+        "    CALLH  r1, refund",
     ] {
         lines.push(l);
     }
@@ -42,35 +46,49 @@ fun original(): string = refund_text([], "400", []);
 
 fun loaded(text: string): Loaded = load.load(assembler.assemble(text).unwrap()).unwrap();
 
+/** Takes 1 off its argument: the fee, answered inline. */
+fun fee(args: Value[]): Value = match args[0] {
+    .Int(n) => Value.Int(n - 1),
+    _ => Value.Err("not an int"),
+};
+
+/** Fails the test if it is called: for checking that replay calls no closure. */
+fun never(args: Value[]): Value = panic("replay called a closure for a call the log holds");
+
+fun bound_with(f: fun(Value[]): Value): Bindings = Bindings.new().yielding("approve").yielding(
+    "refund",
+).yielding("email").yielding("check").inline("fee", f);
+
+fun bound(): Bindings = bound_with(fee);
+
 /**
- * Runs `text` with a journal, answering `answers.len` effects with those
- * values, and returns the run and its journal, the run waiting at the next
- * effect, which is recorded but not answered.
+ * Runs `text`, answering `answers.len` yielding calls with those values,
+ * and returns the run and its log, the run waiting at the next call.
  */
-fun paused(text: string, answers: Value[]): (Vm, Journal) {
-    let mut m = Vm.new(loaded(text));
-    let mut j = Journal.new("refund");
+fun paused(text: string, answers: Value[]): (Vm, CallLog) {
+    let mut m = Vm.new(loaded(text), bound()).unwrap();
+    let mut log = CallLog.new();
     let mut s = m.run();
     for a of answers {
-        let r = match s {
-            .Ok(.Yield(r)) => r,
-            other => panic("expected an effect, got {other.debug()}"),
+        let c = match s {
+            .Ok(.Call(c)) => c,
+            other => panic("expected a call, got {other.debug()}"),
         };
-        match j.begin(r, 0).unwrap() {
-            .Perform(i) => {
-                let _ = j.finish(i.seq, Reply.Done(a), 0).unwrap();
-            }
-            other => panic("expected Perform, got {other.debug()}"),
+        for l of m.take_calls() {
+            log.add(l);
         }
+        log.wait(c).unwrap();
+        log.answer(c.seq, a).unwrap();
         s = m.resume(a);
     }
+    for l of m.take_calls() {
+        log.add(l);
+    }
     match s {
-        .Ok(.Yield(r)) => {
-            let _ = j.begin(r, 0).unwrap();
-        }
+        .Ok(.Call(c)) => log.wait(c).unwrap(),
         _ => {}
     }
-    (m, j)
+    (m, log)
 }
 
 fun moved(r: Replayed): Vm = match r {
@@ -88,111 +106,144 @@ fun divergence(r: Replayed): Divergence = match r {
 fun yes(): Value = Value.Bool(true);
 
 @test
-fun replaying_a_runs_own_program_gives_back_the_same_run() {
-    let (m, j) = paused(original(), [yes()]);
-    let again = moved(replay.replay(loaded(original()), j));
-    assert_eq(snapshot.save(again), snapshot.save(m));
+fun replaying_a_runs_own_program_gives_back_the_same_run_calling_no_closure() {
+    let (m, log) = paused(original(), [yes()]);
+    let mut again = moved(replay.replay(loaded(original()), bound_with(never), log));
+    let mut kept = m;
+    // Both took their inline calls already: one from the log, one by the host.
+    let _ = kept.take_calls();
+    assert_eq(again.take_calls(), []);
+    assert_eq(snapshot.save(again), snapshot.save(kept));
+}
+
+@test
+fun a_moved_run_is_bound_with_the_hosts_bindings() {
+    let (_, log) = paused(original(), [yes()]);
+    let mut m = moved(replay.replay(loaded(original()), bound(), log));
+    assert_eq(m.resume(Value.Str("paid")), Ok(Stop.Done(Value.Nil)));
 }
 
 @test
 fun code_changed_after_the_runs_point_moves_it() {
-    let (_, j) = paused(original(), [yes()]);
-    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    EFFECT r1, email"]);
-    let m = moved(replay.replay(loaded(changed), j));
-    assert_eq(m.request().unwrap().name, "refund");
-    assert_eq(m.request().unwrap().seq, 1);
+    let (_, log) = paused(original(), [yes()]);
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    CALLH  r1, email"]);
+    let c = moved(replay.replay(loaded(changed), bound(), log)).waiting().unwrap();
+    assert_eq((c.name, c.seq), ("refund", 2));
 }
 
 @test
-fun an_argument_changed_at_the_waiting_effect_diverges() {
-    let (_, j) = paused(original(), [yes()]);
-    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), j));
-    assert_eq(d.seq, 1);
-    assert_eq(d.recorded.unwrap().args, [Value.Int(8812), Value.Int(400)]);
-    assert_eq(d.asked.unwrap().args, [Value.Int(8812), Value.Int(40)]);
+fun an_argument_changed_at_the_waiting_call_diverges() {
+    let (_, log) = paused(original(), [yes()]);
+    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), bound(), log));
+    assert_eq(d.seq, 2);
+    assert_eq(d.recorded, Some(("refund", [Value.Int(8812), Value.Int(400)])));
+    assert_eq(d.made.unwrap().args, [Value.Int(8812), Value.Int(40)]);
     assert_eq(
         "{d}",
-        "at effect 1: the run recorded refund(8812, 400), the new program asks refund(8812, 40)",
+        "at call 2: the run called refund(8812, 400), the new program calls refund(8812, 40)",
     );
 }
 
 @test
-fun an_argument_changed_at_an_answered_effect_diverges() {
-    let (_, j) = paused(original(), [yes(), yes()]);
-    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), j));
-    assert_eq(d.seq, 1);
-    assert_eq(j.entries[1].state, EntryState.Done(yes()));
+fun an_argument_changed_at_an_answered_call_diverges() {
+    let (_, log) = paused(original(), [yes(), yes()]);
+    let d = divergence(replay.replay(loaded(refund_text([], "40", [])), bound(), log));
+    assert_eq(d.seq, 2);
 }
 
 @test
-fun an_effect_inserted_before_the_runs_point_diverges() {
-    let (_, j) = paused(original(), [yes()]);
-    let inserted = refund_text(["    LOADK  r0, 1", "    EFFECT r0, check"], "400", []);
-    let d = divergence(replay.replay(loaded(inserted), j));
+fun a_call_inserted_before_the_runs_point_diverges() {
+    let (_, log) = paused(original(), [yes()]);
+    let inserted = refund_text(["    LOADK  r0, 1", "    CALLH  r0, check"], "400", []);
+    let d = divergence(replay.replay(loaded(inserted), bound(), log));
     assert_eq(d.seq, 0);
-    assert_eq(d.asked.unwrap().name, "check");
-    assert_eq(d.recorded.unwrap().effect, "approve");
+    assert_eq(d.made.unwrap().name, "check");
+    assert_eq(d.recorded, Some(("fee", [Value.Int(400)])));
 }
 
 @test
-fun an_effect_removed_diverges() {
-    let (_, j) = paused(original(), [yes(), yes()]);
-    // No refund at all: the program ends where the run recorded a refund.
+fun a_call_removed_diverges() {
+    let (_, log) = paused(original(), [yes(), yes()]);
+    // No refund at all: the program ends where the run called refund.
     let removed = [
-        ".effect approve 1 change",
-        ".effect refund 2 change identity 0",
+        ".host approve 1",
+        ".host fee 1",
         ".function main 0 1",
         "    LOADK  r0, 400",
-        "    EFFECT r0, approve",
+        "    CALLH  r0, fee",
+        "    CALLH  r0, approve",
         "    RETNIL",
     ].join("\n");
-    let d = divergence(replay.replay(loaded(removed), j));
-    assert_eq(d.seq, 1);
-    assert(d.asked.is_none());
+    let b = Bindings.new().yielding("approve").inline("fee", fee);
+    let d = divergence(replay.replay(loaded(removed), b, log));
+    assert_eq(d.seq, 2);
+    assert(d.made.is_none());
     assert_eq(
         "{d}",
-        "at effect 1: the run recorded refund(8812, 400), but the new program ends before asking it",
+        "at call 2: the run called refund(8812, 400), but the new program ends before calling it",
     );
 }
 
 @test
 fun new_code_that_faults_during_replay_diverges() {
-    let (_, j) = paused(original(), [yes()]);
+    let (_, log) = paused(original(), [yes()]);
     let faulty = refund_text(["    LOADBOOL r0, true", "    ADD r0, r0, r0"], "400", []);
-    let d = divergence(replay.replay(loaded(faulty), j));
+    let d = divergence(replay.replay(loaded(faulty), bound(), log));
     assert_eq(d.seq, 0);
     assert_eq(d.fault.unwrap().fault, Fault.NotAnInt("ADD", 0, Value.Bool(true)));
 }
 
 @test
-fun a_journal_ending_in_an_answered_effect_moves_to_the_next_new_one() {
-    let (_, j) = paused(original(), [yes()]);
-    // Answer the refund, as a host would, before the run asked anything else.
-    let mut answered = j;
-    let _ = answered.finish(1, Reply.Done(yes()), 0).unwrap();
-    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    EFFECT r1, email"]);
-    let m = moved(replay.replay(loaded(changed), answered));
-    assert_eq(m.request().unwrap().name, "email");
-    assert_eq(m.request().unwrap().seq, 2);
+fun a_log_ending_in_an_answered_call_moves_to_the_next_new_one() {
+    let (_, log) = paused(original(), [yes()]);
+    // Answer the refund, as a host would, before the run made another call.
+    let mut answered = log;
+    answered.answer(2, yes()).unwrap();
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    CALLH  r1, email"]);
+    let c = moved(replay.replay(loaded(changed), bound(), answered)).waiting().unwrap();
+    assert_eq((c.name, c.seq), ("email", 3));
+}
+
+@test
+fun an_inline_call_past_the_log_is_made_and_handed_over() {
+    let (_, log) = paused(original(), [yes()]);
+    let mut answered = log;
+    answered.answer(2, yes()).unwrap();
+    let changed = refund_text([], "400", [
+        "    LOADK  r1, 7",
+        "    CALLH  r1, fee",
+        "    RET    r1",
+    ]);
+    match replay.replay(loaded(changed), bound(), answered) {
+        .Ended(m, v) => {
+            assert_eq(v, Value.Int(6));
+            let mut done = m;
+            assert_eq(
+                done.take_calls(),
+                [Logged { name: "fee", args: [Value.Int(7)], answer: Value.Int(6) }],
+            );
+        }
+        _ => panic("expected the run to end"),
+    }
 }
 
 @test
 fun a_program_that_ends_with_history_left_diverges() {
-    let (_, j) = paused(original(), [yes()]);
-    let ends = ".effect approve 1 change\n.function main 0 1\n    RETNIL";
-    let d = divergence(replay.replay(loaded(ends), j));
+    let (_, log) = paused(original(), [yes()]);
+    let ends = ".host approve 1\n.function main 0 1\n    RETNIL";
+    let d = divergence(replay.replay(loaded(ends), Bindings.new().yielding("approve"), log));
     assert_eq(d.seq, 0);
 }
 
 @test
-fun a_run_whose_every_effect_was_answered_ends_on_replay() {
-    let (_, j) = paused(original(), [yes()]);
-    let mut done = j;
-    let _ = done.finish(1, Reply.Done(yes()), 0).unwrap();
-    match replay.replay(loaded(original()), done) {
+fun a_run_whose_every_call_was_answered_ends_on_replay() {
+    let (_, log) = paused(original(), [yes()]);
+    let mut done = log;
+    done.answer(2, yes()).unwrap();
+    match replay.replay(loaded(original()), bound(), done) {
         .Ended(m, v) => {
             assert_eq(v, Value.Nil);
-            assert(m.request().is_none());
+            assert(m.waiting().is_none());
         }
         _ => panic("expected the run to end"),
     }

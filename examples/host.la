@@ -1,67 +1,48 @@
 /**
- * An example host: runs a diesel program one effect at a time, keeping
- * the run and a journal of its effects in files between effects, so no
- * process is alive while it waits, and no effect is repeated.
+ * An example host: runs a diesel program one host call at a time, keeping
+ * the run and its call log in files between calls, so no process is alive
+ * while it waits, and no call is answered twice.
  *
  *     lughac run examples/host.la -- start PROGRAM RUN
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ VALUE
- *     lughac run examples/host.la -- answer PROGRAM RUN SEQ refused REASON
- *     lughac run examples/host.la -- answer PROGRAM RUN SEQ unknown
+ *     lughac run examples/host.la -- answer PROGRAM RUN SEQ error REASON
  *     lughac run examples/host.la -- check PROGRAM RUN
- *     lughac run examples/host.la -- tick PROGRAM RUN
  *
- * `start` runs the program until an effect waits, records it in the
- * journal, saves the journal in `RUN.journal` and then the run in
- * `RUN.run`, and exits. `answer` gives effect SEQ what the world replied:
- * done, with VALUE (true, false, nil, an integer, "text", or JSON for a
- * record or an array); `refused` with a reason; or `unknown`, which leaves
- * a keyed effect waiting to be sent again with the same key and an
- * irreversible one to its doubt policy. It then carries on the same way;
- * answering an effect twice is refused. When the run ends, both files are
- * removed. `tick` lets time pass: a wait past its deadline times out and
- * the run goes on.
+ * Every host function the program declares yields: a person answers each
+ * call. `start` runs the program until a call waits, saves the call log in
+ * `RUN.log` and then the run in `RUN.run`, and exits. `answer` gives call
+ * SEQ its answer: VALUE (true, false, nil, an integer, "text", or JSON for
+ * a record or an array), or `error` with a reason, which the program sees
+ * as an error value. It then carries on the same way; answering a call
+ * twice is refused. When the run ends, both files are removed.
  *
- * The time is the system clock's, in seconds since 1970, or the value of
- * DIESEL_NOW when it is set, so a demonstration can skip days. If PROGRAM
- * has changed since the run was saved, `answer` moves the run to it by
- * replaying its journal, and refuses when the run's past doesn't fit;
- * `check` says which, and changes nothing. A run file that can't be read
- * is rebuilt from the journal the same way.
+ * If PROGRAM has changed since the run was saved, `answer` moves the run
+ * to it by replaying its call log, and refuses when the run's past
+ * doesn't fit; `check` says which, and changes nothing. A run file that
+ * can't be read is rebuilt from the log the same way.
  *
  * Each file is written aside and renamed into place, so a reader never
  * sees half of one; one host at a time may work on a run.
  *
- * The host performs nothing itself: a person answers each effect. Exits 0
- * when an effect waits or the run returned; 1 when a stage refused the
- * run or an answer; 2 for wrong arguments, an answer that isn't a value,
- * or a file that can't be read or written.
+ * Exits 0 when a call waits or the run returned; 1 when a stage refused
+ * the run or an answer; 2 for wrong arguments, an answer that isn't a
+ * value, or a file that can't be read or written.
  */
 
+import diesel.bind { Bindings };
 import diesel.host { Step, Waiting, Check };
-import diesel.journal { Reply };
 import diesel.runner { Outcome };
 import diesel.json_values;
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | error REASON) | check PROGRAM RUN";
 
-fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
-    let now = match env.get("DIESEL_NOW") {
-        .Some(t) => match parse_i64(t) {
-            .Some(n) => n,
-            .None => {
-                console.eprintln("DIESEL_NOW must be seconds since 1970");
-                return 2;
-            }
-        },
-        .None => clock.now_ms() / 1000,
-    };
+fun main(args: string[], console: Console, fs: Fs): i32 {
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
     let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
     let checking = args.len == 4 && args[1] == "check";
-    let ticking = args.len == 4 && args[1] == "tick";
-    if !starting && !answering && !checking && !ticking {
+    if !starting && !answering && !checking {
         console.eprintln(USAGE);
         return 2;
     }
@@ -74,66 +55,62 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             return 2;
         }
     };
-    let saved_journal = dir.read_bytes("{run}.journal").ok();
+    // A person answers every call, so every declared function yields. A text
+    // that doesn't load gets no bindings, and the host reports why it failed.
+    let b = match runner.prepared(text) {
+        .Ok(l) => bind.yield_all(l),
+        .Err(_) => Bindings.new(),
+    };
+    let saved_log = dir.read_bytes("{run}.log").ok();
     if starting {
-        if saved_journal.is_some() {
+        if saved_log.is_some() {
             console.eprintln("{run}: a run of that name exists already");
             return 1;
         }
-        return keep(console, dir, program, run, host.start(text, run, now));
+        return keep(console, dir, program, run, host.start(text, b));
     }
-    let log = match saved_journal {
-        .Some(j) => j,
+    let log = match saved_log {
+        .Some(l) => l,
         .None => {
             console.eprintln("{run}: there is no run of that name");
             return 1;
         }
     };
     if checking {
-        return check(console, text, run, log);
+        return check(console, text, b, run, log);
     }
-    // A missing or unreadable run file is rebuilt from the journal.
+    // A missing or unreadable run file is rebuilt from the log.
     let saved_run = dir.read_bytes("{run}.run").unwrap_or([]);
-    let step = if ticking {
-        host.tick(text, saved_run, log, now)
+    let given = if args.len == 7 && args[5] == "error" {
+        Some(Value.Err(args[6]))
+    } else if args.len == 6 {
+        value_of(args[5])
     } else {
-        let reply = if args.len == 7 && args[5] == "refused" {
-            Some(Reply.NotDone(args[6]))
-        } else if args.len == 6 && args[5] == "unknown" {
-            Some(Reply.Unknown)
-        } else if args.len == 6 {
-            value_of(args[5]).map(fun(v) = Reply.Done(v))
-        } else {
-            None
-        };
-        let (seq, given) = match (parse_i64(args[4]), reply) {
-            (.Some(s), .Some(r)) => (s, r),
-            _ => {
-                console.eprintln(
-                    "answer needs an effect's number and a reply: a value (true, false, nil, an integer, \"text\", or JSON for a record or an array), refused REASON, or unknown",
-                );
-                return 2;
-            }
-        };
-        if host.late(log, seq, now) {
-            console.println("effect {seq} came after its deadline; the run took it as timed out");
-        }
-        host.answer(text, saved_run, log, seq, given, now)
+        None
     };
-    keep(console, dir, program, run, step)
+    let (seq, answer) = match (parse_i64(args[4]), given) {
+        (.Some(s), .Some(v)) => (s, v),
+        _ => {
+            console.eprintln(
+                "answer needs a call's number and an answer: a value (true, false, nil, an integer, \"text\", or JSON for a record or an array), or error REASON",
+            );
+            return 2;
+        }
+    };
+    keep(console, dir, program, run, host.answer(text, b, saved_run, log, seq, answer))
 }
 
 /**
- * Saves what a step leaves to keep, the journal before the run, so the
- * journal is never behind it; removes both when the run has ended. Then
+ * Saves what a step leaves to keep, the log before the run, so the log
+ * is never behind it; removes both when the run has ended. Then
  * reports the step.
  */
 fun keep(console: Console, dir: Dir, program: string, run: string, step: Step): i32 {
     let ok = match step {
-        .Waiting(w) => put(dir, "{run}.journal", w.journal) && put(dir, "{run}.run", w.run),
+        .Waiting(w) => put(dir, "{run}.log", w.log) && put(dir, "{run}.run", w.run),
         .Ended(_) => {
             let _ = dir.remove_file("{run}.run");
-            dir.remove_file("{run}.journal").is_ok()
+            dir.remove_file("{run}.log").is_ok()
         }
         .Refused(_) => true,
     };
@@ -159,13 +136,13 @@ fun report(console: Console, program: string, run: string, step: Step): i32 {
         .Waiting(w) => {
             if w.rebuilt != "" {
                 console.println(
-                    "the saved run couldn't be read ({w.rebuilt}); rebuilt from its journal",
+                    "the saved run couldn't be read ({w.rebuilt}); rebuilt from its call log",
                 );
             }
             for line of w.printed {
                 console.println(line);
             }
-            console.println("{waits(w)}; saved to {run}.journal and {run}.run");
+            console.println("{waits(w)}; saved to {run}.log and {run}.run");
             0
         }
         .Ended(outcome) => {
@@ -191,10 +168,10 @@ fun report(console: Console, program: string, run: string, step: Step): i32 {
 }
 
 /** Says whether a run's past fits the program, changing nothing. */
-fun check(console: Console, text: string, run: string, log: u8[]): i32 {
-    match host.check(text, log) {
+fun check(console: Console, text: string, b: Bindings, run: string, log: u8[]): i32 {
+    match host.check(text, b, log) {
         .Fits(seq) => {
-            let where = if seq < 0 { "and ends" } else { "with effect {seq} waiting" };
+            let where = if seq < 0 { "and ends" } else { "with call {seq} waiting" };
             console.println("{run} fits the new program: it moves to it, {where}");
             0
         }
@@ -209,20 +186,10 @@ fun check(console: Console, text: string, run: string, log: u8[]): i32 {
     }
 }
 
-/**
- * Returns what waits, as `effect 0 waits: name(arg, arg), key K`, one line
- * per effect of a group, noting a doubt.
- */
+/** Returns what waits, as `call 0 waits: name(arg, arg)`. */
 fun waits(w: Waiting): string {
-    let doubt = if w.in_doubt {
-        " (in doubt: it may have happened; check before answering)"
-    } else {
-        ""
-    };
-    w.intents.map(fun(i) {
-        let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
-        "effect {i.seq} waits: {call}, key {i.key}{doubt}"
-    }).join("\n")
+    let c = w.call;
+    "call {c.seq} waits: {c.name}(" + c.args.map(fun(v) = "{v}").join(", ") + ")"
 }
 
 /**

@@ -218,8 +218,9 @@ fun every_instruction_survives_encode_then_decode() {
         Instr.Call(2, 1),
         Instr.Ret(1),
         Instr.RetNil,
-        Instr.Effect(4, 2),
-        Instr.Effect(255, 65535),
+        Instr.CallH(4, 2),
+        Instr.CallH(255, 65535),
+        Instr.IsErr(1, 2),
     ];
     for i of all {
         let word = instr.encode(i).unwrap();

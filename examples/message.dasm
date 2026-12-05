@@ -1,7 +1,7 @@
 ; Builds "Refunded $400", prints it, and asks to email it to the customer.
-; The runner performs no effects, so it prints the line and stops at the email.
+; The runner answers no host calls, so it prints the line and stops at the email.
 
-.effect email 2 irreversible identity 0
+.host email 2
 
 .function main 0 4
     LOADK   r0, 400
@@ -11,5 +11,5 @@
     PRINT   r2
     LOADK   r0, "ann@example.com"
     MOVE    r1, r2
-    EFFECT  r0, email              ; email("ann@example.com", "Refunded $400")
+    CALLH   r0, email              ; email("ann@example.com", "Refunded $400")
     RETNIL

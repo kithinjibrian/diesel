@@ -5,27 +5,25 @@
  * Doesn't check the program's shape: `load` has, and a `Loaded` can't
  * hold a register, constant or jump outside the program.
  *
- * Never touches the outside world. When a program asks for an effect, the
- * VM stops and hands the request to its caller, and carries on when it is
- * given the answer.
+ * Never touches the outside world itself. A host call runs the closure
+ * the host bound to it, or stops the VM and hands the call to its caller,
+ * and carries on when it is given the answer.
  */
 
-import value { Value };
+import value { Value, broken };
 import load { Loaded };
-import program { EffectKind };
-import stops { RunError, Fault, Stop, Request, Frame };
+import bind { Binding, Bindings, BindError };
+import stops { RunError, Fault, Stop, Call, Logged, Frame };
 import instr { Instr };
 import compound;
-import gather;
 import text;
 import numbers;
 
-/** What running one instruction leads to: the next one, the end, or a wait for an effect. */
+/** What running one instruction leads to: the next one, the end, or a wait for a host call. */
 enum Step {
     Next,
     Done(Value),
-    Yield(Request),
-    YieldGroup(Request[]),
+    Yield(Call),
 }
 
 /** How many frames a VM allows unless it is told otherwise, the entry's included. */
@@ -34,6 +32,8 @@ const FRAME_LIMIT: i64 = 10_000;
 /** The machine: a loaded program and everything it changes as it runs. */
 public struct Vm {
     private program: Loaded,
+    /** How each host function is answered, by its number in the hosts section. */
+    private bindings: Binding[],
     /** Every frame's registers, one window after another. */
     private stack: Value[],
     /** The functions running, the one running now last. */
@@ -43,13 +43,14 @@ public struct Vm {
     /** The most frames there may be at once, the entry's included. */
     private frame_limit: i64,
     /**
-     * Where in the stack the register waiting for an answer is, the
-     * requests it waits on, and whether they are a group from `GATHER`,
-     * answered as one array; `None` when nothing is waiting.
+     * Where in the stack the register waiting for an answer is, and the
+     * call it waits on; `None` when nothing is waiting.
      */
-    private waiting: Option<(i64, Request[], bool)>,
-    /** How many effects the run has asked, the waiting one included. */
-    private asked: i64,
+    private waiting: Option<(i64, Call)>,
+    /** How many host calls the run has made, inline ones and the waiting one included. */
+    private calls: i64,
+    /** Inline calls answered since `take_calls` last gave them out, in order. */
+    private inline: Logged[],
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
 }
@@ -57,27 +58,38 @@ public struct Vm {
 impl Vm {
     /**
      * Returns a VM ready to run the entry function, every one of its
-     * registers `nil`, allowing 10 000 frames at once.
+     * registers `nil`, its host functions bound by `b`, allowing 10 000
+     * frames at once.
+     *
+     * Errors: a `BindError` when `b` leaves a declared host function
+     * unbound or binds one the program doesn't declare.
      */
-    public fun new(l: Loaded): Self = Vm.with_frame_limit(l, FRAME_LIMIT);
+    public fun new(l: Loaded, b: Bindings): Result<Self, BindError> = Vm.with_frame_limit(
+        l,
+        b,
+        FRAME_LIMIT,
+    );
 
     /**
-     * Returns a VM ready to run the entry function, allowing at most
-     * `limit` frames at once, the entry's included. A limit below 1 is
-     * taken as 1, since the entry needs a frame of its own.
+     * Returns a VM as `new` does, allowing at most `limit` frames at once,
+     * the entry's included. A limit below 1 is taken as 1, since the entry
+     * needs a frame of its own.
      */
-    public fun with_frame_limit(l: Loaded, limit: i64): Self {
+    public fun with_frame_limit(l: Loaded, b: Bindings, limit: i64): Result<Self, BindError> {
+        let bindings = bind.resolve(l, b)?;
         let entry = l.functions()[l.entry()];
-        Self {
+        Ok(Self {
             program: l,
+            bindings: bindings,
             stack: [Value.Nil; entry.registers() as i64],
             frames: [Frame { function: l.entry(), ip: 0, base: 0, result: 0 }],
             output: [],
             frame_limit: if limit < 1 { 1 } else { limit },
             waiting: None,
-            asked: 0,
+            calls: 0,
+            inline: [],
             finished: false,
-        }
+        })
     }
 
     /**
@@ -86,37 +98,34 @@ impl Vm {
      */
     fun from_saved(
         l: Loaded,
+        bindings: Binding[],
         limit: i64,
         frames: Frame[],
         stack: Value[],
         output: string[],
-        asked: i64,
+        calls: i64,
         waiting: bool,
+        inline: Logged[],
     ): Self {
         let mut machine = Self {
             program: l,
+            bindings: bindings,
             stack: stack,
             frames: frames,
             output: output,
             frame_limit: limit,
             waiting: None,
-            asked: asked,
+            calls: calls,
+            inline: inline,
             finished: false,
         };
         if waiting {
-            // `snapshot` checked that the top frame is just after an `EFFECT`,
-            // or a `GATHER` whose register still holds its asks, as it does
-            // until they are answered.
+            // `snapshot` checked that the top frame is just after a `CALLH`.
             let top = frames[frames.len - 1];
             match l.functions()[top.function].code()[top.ip - 1] {
-                .Effect(a, e) => {
-                    let r = machine.request_for(a, e, asked - 1);
-                    machine.waiting = Some((top.base + a as i64, [r], false));
-                }
-                .Gather(a, e) => {
-                    let n = machine.group_for(a, e, 0).map(fun(rs) = rs.len).unwrap_or(0);
-                    let rs = machine.group_for(a, e, asked - n).unwrap_or([]);
-                    machine.waiting = Some((top.base + a as i64, rs, true));
+                .CallH(a, h) => {
+                    let c = machine.call_for(a, h, calls - 1);
+                    machine.waiting = Some((top.base + a as i64, c));
                 }
                 _ => {}
             }
@@ -124,27 +133,40 @@ impl Vm {
         machine
     }
 
-    /** Returns the request the run waits on, if it waits on one: a group's first. */
-    public fun request(self): Option<Request> = match self.waiting {
-        .Some((_, rs, _)) => Some(rs[0]),
+    /** Binds this VM's host functions again: for a run replay moved. */
+    fun rebind(mut self, bindings: Binding[]) {
+        self.bindings = bindings;
+    }
+
+    /** Adds an inline call answered for this VM from outside it: for replay. */
+    fun record(mut self, c: Logged) {
+        self.inline.push(c);
+    }
+
+    /** Returns the host call the run waits on, if it waits on one. */
+    public fun waiting(self): Option<Call> = match self.waiting {
+        .Some((_, c)) => Some(c),
         .None => None,
     };
 
-    /** Returns every request the run waits on: one, a group's, or none. */
-    public fun requests(self): Request[] = match self.waiting {
-        .Some((_, rs, _)) => rs,
-        .None => [],
-    };
+    /** Returns the stop the run waits at, if it waits: for `resume`. */
+    public fun stopped(self): Option<Stop> = self.waiting().map(fun(c) = Stop.Call(c));
 
-    /** Returns the stop the run waits at, if it waits: for `resume`, or for `resume_all`. */
-    public fun stopped(self): Option<Stop> = match self.waiting {
-        .Some((_, rs, true)) => Some(Stop.YieldGroup(rs)),
-        .Some((_, rs, false)) => Some(Stop.Yield(rs[0])),
-        .None => None,
-    };
+    /**
+     * Returns the inline calls answered since this was last asked, in
+     * order, each once: for a host to add to its call log.
+     */
+    public fun take_calls(mut self): Logged[] {
+        let out = self.inline;
+        self.inline = [];
+        out
+    }
 
-    /** Returns how many effects the run has asked, the waiting one included. */
-    fun asked(self): i64 = self.asked;
+    /** Returns the inline calls not yet taken, for `snapshot` to save. */
+    fun inline(self): Logged[] = self.inline;
+
+    /** Returns how many host calls the run has made, the waiting one included. */
+    fun calls(self): i64 = self.calls;
 
     /** Returns the program this VM runs. */
     fun program(self): Loaded = self.program;
@@ -158,27 +180,27 @@ impl Vm {
     /** Returns the most frames there may be at once. */
     fun frame_limit(self): i64 = self.frame_limit;
 
-    /** Returns whether an effect is waiting for its answer. */
+    /** Returns whether a host call is waiting for its answer. */
     fun is_waiting(self): bool = self.waiting.is_some();
 
     /** Returns whether the program has returned or stopped at a fault. */
     fun is_finished(self): bool = self.finished;
 
     /**
-     * Runs the program until its entry function returns or it asks for an
-     * effect.
+     * Runs the program until its entry function returns or it calls a host
+     * function bound to yield.
      *
      * Errors: a `RunError` naming the function, the instruction and the
-     * `Fault` when an instruction can't do its work; `StillWaiting` when an
-     * effect is waiting for `resume`, which leaves the VM unchanged.
+     * `Fault` when an instruction can't do its work; `StillWaiting` when a
+     * host call is waiting for `resume`, which leaves the VM unchanged.
      */
     public fun run(mut self): Result<Stop, RunError> {
         if self.finished {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((_, rs, _)) => {
-                return Err(self.misuse(Fault.StillWaiting(rs[0].name)));
+            .Some((_, c)) => {
+                return Err(self.misuse(Fault.StillWaiting(c.name)));
             }
             .None => {}
         }
@@ -186,59 +208,30 @@ impl Vm {
     }
 
     /**
-     * Gives the waiting effect its answer, which lands in the register that
-     * asked, and runs on as `run` does.
+     * Gives the waiting host call its answer, which lands in the register
+     * that called, and runs on as `run` does.
      *
-     * Errors: as `run`'s, and `NotWaiting` when no single effect is
-     * waiting, which leaves the VM unchanged. Either gives `Finished` once
-     * the program has returned or stopped at a fault.
+     * Errors: as `run`'s; `NotWaiting` when no call is waiting, and
+     * `BadAnswer` for an answer that breaks a rule values keep, both
+     * leaving the VM unchanged. Either gives `Finished` once the program
+     * has returned or stopped at a fault.
      */
     public fun resume(mut self, answer: Value): Result<Stop, RunError> {
         if self.finished {
             return Err(self.misuse(Fault.Finished));
         }
         match self.waiting {
-            .Some((at, _, false)) => {
+            .Some((at, c)) => {
+                match broken(answer) {
+                    .Some(why) => {
+                        return Err(self.misuse(Fault.BadAnswer(c.name, why)));
+                    }
+                    .None => {}
+                }
                 self.stack[at] = answer;
                 self.waiting = None;
             }
-            _ => {
-                return Err(self.misuse(Fault.NotWaiting));
-            }
-        }
-        self.go()
-    }
-
-    /**
-     * Gives a waiting group its answers, in the order asked; they land in
-     * the register that asked as one array, and the run goes on as `run`.
-     *
-     * Errors: as `resume`'s, `NotWaiting` when no group waits, and
-     * `WrongAnswers` for the wrong number of answers, both leaving the VM
-     * unchanged; `TooBig` ends the run when the array would nest too deep.
-     */
-    public fun resume_all(mut self, answers: Value[]): Result<Stop, RunError> {
-        if self.finished {
-            return Err(self.misuse(Fault.Finished));
-        }
-        match self.waiting {
-            .Some((at, rs, true)) => {
-                if answers.len != rs.len {
-                    return Err(self.misuse(Fault.WrongAnswers(rs.len, answers.len)));
-                }
-                let v = Value.Arr(answers);
-                if value.depth(v) > value.MAX_DEPTH {
-                    self.finished = true;
-                    return Err(
-                        self.misuse(
-                            Fault.TooBig("GATHER", "values nested over {value.MAX_DEPTH} deep"),
-                        ),
-                    );
-                }
-                self.stack[at] = v;
-                self.waiting = None;
-            }
-            _ => {
+            .None => {
                 return Err(self.misuse(Fault.NotWaiting));
             }
         }
@@ -251,7 +244,7 @@ impl Vm {
         RunError { function: frame.function as i64, at: frame.ip, fault: fault }
     }
 
-    /** The fetch-decode-execute loop, until the end, an effect or a fault. */
+    /** The fetch-decode-execute loop, until the end, a yielding host call or a fault. */
     fun go(mut self): Result<Stop, RunError> {
         loop {
             let top = self.frames.len - 1;
@@ -259,8 +252,8 @@ impl Vm {
             let f = self.program.functions()[frame.function];
             let i = f.code()[frame.ip];
             // Move on before running the instruction: a jump's distance counts
-            // from the instruction after it, and a resumed effect carries on
-            // after its own instruction.
+            // from the instruction after it, and a resumed host call carries
+            // on after its own instruction.
             self.frames[top].ip = frame.ip + 1;
             match self.step(i) {
                 .Ok(.Next) => {}
@@ -268,11 +261,8 @@ impl Vm {
                     self.finished = true;
                     return Ok(Stop.Done(v));
                 }
-                .Ok(.Yield(r)) => {
-                    return Ok(Stop.Yield(r));
-                }
-                .Ok(.YieldGroup(rs)) => {
-                    return Ok(Stop.YieldGroup(rs));
+                .Ok(.Yield(c)) => {
+                    return Ok(Stop.Call(c));
                 }
                 .Err(fault) => {
                     self.finished = true;
@@ -305,7 +295,7 @@ impl Vm {
                 let base = self.base();
                 numbers.step(i, mut self.stack, base)?;
             }
-            .Eq(_, _, _) | .Lt(_, _, _) | .Le(_, _, _) | .Concat(_, _, _) | .Len(_, _) | .Str(_, _) | .Refused(_, _) | .Not(_, _) => {
+            .Eq(_, _, _) | .Lt(_, _, _) | .Le(_, _, _) | .Concat(_, _, _) | .Len(_, _) | .Str(_, _) | .IsErr(_, _) | .Not(_, _) => {
                 let base = self.base();
                 text.step(i, mut self.stack, base)?;
             }
@@ -333,57 +323,52 @@ impl Vm {
             .RetNil => {
                 return Ok(self.ret(Value.Nil));
             }
-            .Effect(a, e) => {
-                return Ok(Step.Yield(self.ask(a, e)));
-            }
-            .Gather(a, e) => {
-                let at = self.base() + a as i64;
-                let rs = self.group_for(a, e, self.asked)?;
-                if rs.len == 0 {
-                    // Nothing to wait for: the answer is an empty array, at once.
-                    self.stack[at] = Value.Arr([]);
-                    return Ok(Step.Next);
-                }
-                self.asked += rs.len;
-                self.waiting = Some((at, rs, true));
-                return Ok(Step.YieldGroup(rs));
+            .CallH(a, h) => {
+                return self.call_host(a, h);
             }
         }
         Ok(Step.Next)
     }
 
     /**
-     * Builds the request for effect `e`, its arguments taken from the
-     * running function's registers `a` onwards, and remembers that `a` waits
-     * for the answer.
+     * Calls host function `h` with the running function's registers `a`
+     * onwards: runs its closure and puts the answer in `a`, or, bound to
+     * yield, remembers that `a` waits and stops.
+     *
+     * Errors: `BadAnswer` when a closure answers with a value that breaks a
+     * rule values keep.
      */
-    fun ask(mut self, a: u8, e: u16): Request {
-        let r = self.request_for(a, e, self.asked);
-        self.asked += 1;
-        self.waiting = Some((self.base() + a as i64, [r], false));
-        r
+    fun call_host(mut self, a: u8, h: u16): Result<Step, Fault> {
+        let c = self.call_for(a, h, self.calls);
+        self.calls += 1;
+        match self.bindings[h] {
+            .Inline(f) => {
+                let answer = f(c.args);
+                match broken(answer) {
+                    .Some(why) => Err(Fault.BadAnswer(c.name, why)),
+                    .None => {
+                        self.set(a, answer);
+                        self.inline.push(Logged { name: c.name, args: c.args, answer: answer });
+                        Ok(Step.Next)
+                    }
+                }
+            }
+            .Yield => {
+                self.waiting = Some((self.base() + a as i64, c));
+                Ok(Step.Yield(c))
+            }
+        }
     }
 
-    /**
-     * Builds the group `GATHER` asks of effect `e` from register `a`, its
-     * places from `first` on.
-     */
-    fun group_for(self, a: u8, e: u16, first: i64): Result<Request[], Fault> {
-        let effect = self.program.effects()[e];
-        let at = self.base() + a as i64;
-        let lists = gather.asks(effect, a, self.stack[at])?;
-        Ok(gather.requests(effect, e, first, lists))
-    }
-
-    /** Builds the request for effect `e` with the arguments in the running function's `a` onwards. */
-    fun request_for(self, a: u8, e: u16, seq: i64): Request {
-        let effect = self.program.effects()[e];
+    /** Builds call `seq` of host function `h`, with the arguments in the running function's `a` onwards. */
+    fun call_for(self, a: u8, h: u16, seq: i64): Call {
+        let host = self.program.hosts()[h];
         let mut args: Value[] = [];
         // `load` checked that registers `a` to `a + params - 1` are in the window.
-        for i in 0..effect.params as i64 {
+        for i in 0..host.params as i64 {
             args.push(self.stack[self.base() + a as i64 + i]);
         }
-        Request.for_effect(effect, e, seq, args)
+        Call { seq: seq, host: h, name: host.name, args: args }
     }
 
     /**

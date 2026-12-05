@@ -1,6 +1,6 @@
 /**
  * A program as its sections: the constants it uses, its functions, the
- * effects it may ask for, and the function that runs first.
+ * host functions it may call, and the function that runs first.
  *
  * Doesn't check that a program makes sense: anyone can build one, right
  * or wrong, and `load` decides whether it can run.
@@ -18,97 +18,15 @@ public struct Function {
     public code: u32[],
 } with Eq
 
-/** What an effect does to the world, which decides what a host may do with it. */
-public enum EffectKind {
-    /** Changes nothing outside: safe to repeat. */
-    Read,
-    /** Writes a value, such as "this record is X": repeatable with its key, repaired by writing again. */
-    Set,
-    /** Changes by an amount or creates something, such as a refund: repeatable only with its key. */
-    Change,
-    /** Can't be recognised as a repeat, such as an email: at most once. */
-    Irreversible,
-} with Eq
-
-impl Display for EffectKind {
-    fun show(self): string = match self {
-        .Read => "read",
-        .Set => "set",
-        .Change => "change",
-        .Irreversible => "irreversible",
-    };
-}
-
-/** What happens to an irreversible effect whose reply is unknown. */
-public enum Doubt {
-    /** A person decides: the host shows it in doubt. */
-    Ask,
-    /** It is taken as not sent: recorded refused, with the reason `in doubt`, and the run goes on. */
-    Skip,
-} with Eq
-
-impl Display for Doubt {
-    fun show(self): string = match self {
-        .Ask => "ask",
-        .Skip => "skip",
-    };
-}
-
 /**
- * How old what an effect rests on may be: what it rests on from effect
- * `effect`, or, when `effect` is empty, anything else.
+ * A function the host provides: the program names it and says how many
+ * arguments it takes; the host decides what it does and how it answers.
  */
-public struct Fresh {
-    public effect: string,
-    /** The most seconds since it was answered. */
-    public within: i64,
-} with Eq
-
-/** An effect's key lifetime when the program doesn't state it: a resend is in doubt. */
-public const KEYS_UNKNOWN: i64 = 0;
-
-/** An effect's key lifetime when the other side keeps its keys for good: `keys forever`. */
-public const KEYS_FOREVER: i64 = -1;
-
-/**
- * One effect a program may ask for: something only the outside world can
- * do, which the VM hands to whoever runs it.
- */
-public struct Effect {
-    /** How the host knows what is asked: required, unique, and writable as text. */
+public struct Host {
+    /** How the host knows which function is called: required, unique, and writable as text. */
     public name: string,
-    /** How many arguments an `EFFECT` passes. */
+    /** How many arguments a `CALLH` passes. */
     public params: u16,
-    /** What it does to the world. */
-    public kind: EffectKind,
-    /**
-     * The positions of the arguments whose values identify one use of the
-     * effect, in order; empty when it has no identity of its own.
-     */
-    public identity: u16[],
-    /** For an irreversible effect, what happens when its reply is unknown; `Ask` for any other. */
-    public doubt: Doubt,
-    /** For a `read`, the seconds it may wait before it gives up; 0 for no limit. */
-    public timeout: i64,
-    /**
-     * For a `set` or `change`, the seconds the other side remembers its key;
-     * `KEYS_FOREVER` when it keeps them for good; `KEYS_UNKNOWN` when the
-     * program doesn't say, so a resend is never trusted.
-     */
-    public keys: i64,
-    /** How old what it rests on may be; none means no limit. */
-    public fresh: Fresh[],
-    /** Whether its answers are text from outside, which can't be trusted. */
-    public untrusted: bool,
-    /** Whether its answers are its own, whatever it was given: a person reviewing vouches. */
-    public vouches: bool,
-    /** Whether it may not rest on untrusted text. */
-    public trusted: bool,
-    /**
-     * The effect that answers this one when a repair finds it was done
-     * wrongly, given its arguments and then its answer; empty for none.
-     */
-    public compensate: string,
 } with Eq
 
 /** A whole program: its sections. */
@@ -117,8 +35,8 @@ public struct Program {
     public constants: Value[],
     /** Every function; `CALL` names one by its position. */
     public functions: Function[],
-    /** Every effect the program may ask for; `EFFECT` names one by its position. */
-    public effects: Effect[],
+    /** Every host function the program may call; `CALLH` names one by its position. */
+    public hosts: Host[],
     /** The position of the function that runs first. */
     public entry: u16,
     /**

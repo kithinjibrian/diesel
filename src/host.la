@@ -1,90 +1,70 @@
 /**
- * What a host does with a run and its journal, as pure functions: start a
- * program, and carry a saved run on with the answer to the effect it
- * waits on, keeping the journal beside it.
+ * What a host does with a run and its call log, as pure functions: start
+ * a program, and carry a saved run on with the answer to the host call it
+ * waits on, keeping the log beside it.
  *
- * Every effect is recorded in the journal before the host shows it, so
- * its key is fixed from then on; an answer is recorded before the run
- * resumes with it. A host saves the journal first and the run second, so
- * the journal is never behind the run, and `answer` catches up a run that
- * is behind its journal. Takes no capabilities: a host reads and writes
- * the bytes where it keeps its runs.
+ * Every call is in the log before the host acts on it, and every answer
+ * before the run resumes with it. A host saves the log first and the run
+ * second, so the log is never behind the run; a run behind its log, or
+ * one that can't be read, is rebuilt by replaying the log, calling no
+ * host function for a call the log holds. Takes no capabilities: a host
+ * reads and writes the bytes where it keeps its runs.
  */
 
-import journal {
-    Journal,
-    Begin,
-    Intent,
-    EntryState,
-    JournalError,
-    JournalRestoreError,
-    Reply,
-    After,
-};
-import host_group { Gathered };
+import bind { Bindings, BindError };
+import call_log { CallLog, LogError, LogRestoreError };
+import load { Loaded };
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot;
-import stops { Stop, RunError };
-import value { Value };
+import stops { Stop, RunError, Call };
+import value { Value, broken };
 import vm { Vm };
 
-/** Effects that wait to be performed, with the run and its journal saved. */
+/** A host call that waits for its answer, with the run and its log saved. */
 public struct Waiting {
-    /**
-     * What to perform: each effect, its arguments and its key, as
-     * recorded. One, or every ask of a `GATHER` group still without an
-     * answer, in place order; the run goes on once all are answered.
-     */
-    public intents: Intent[],
-    /**
-     * Whether the effect is irreversible and was recorded before a crash
-     * without an answer: it may or may not have happened.
-     */
-    public in_doubt: bool,
+    /** The call: its place, its function's name and its arguments. */
+    public call: Call,
     /** The run, saved: keep it, then give it to `answer`. */
     public run: u8[],
-    /** The journal, saved: keep it before the run. */
-    public journal: u8[],
+    /** The call log, saved: keep it before the run. */
+    public log: u8[],
     /** The lines printed since the run started or was restored. */
     public printed: string[],
-    /**
-     * Why the saved run couldn't be read, when it was rebuilt from its
-     * journal instead; empty when it was read.
-     */
+    /** Why the saved run couldn't be read, when it was rebuilt from its log; empty otherwise. */
     public rebuilt: string,
 } with Eq
 
 /** Why a host refused to go on; nothing changed, and there is nothing to save. */
 public enum Refusal {
-    /** Effect `seq` has its answer already; effect `next` waits. */
-    AlreadyAnswered(i64, i64),
-    /** Effect `seq` doesn't wait; effect `next` does. */
-    NotWaiting(i64, i64),
-    /** The saved journal can't be restored. */
-    JournalRestoring(JournalRestoreError),
-    /** The run and its journal disagree. */
-    Journal(JournalError),
+    /** The answer can't be recorded: the call isn't the one waiting. */
+    Log(LogError),
+    /** The saved call log can't be restored. */
+    LogRestoring(LogRestoreError),
     /** The program didn't assemble or load. */
     Failed(Failure),
-    /** The saved run belongs to an older program, and its past doesn't fit this one. */
+    /** The bindings don't fit the program. */
+    Binding(BindError),
+    /** The run's past doesn't fit the program. */
     Diverged(Divergence),
+    /** The answer breaks a rule values keep; holds which. */
+    BadAnswer(string),
 } with Eq
 
 impl Display for Refusal {
     fun show(self): string = match self {
-        .AlreadyAnswered(seq, next) => "effect {seq} was answered already; effect {next} waits",
-        .NotWaiting(seq, next) => "effect {seq} doesn't wait; effect {next} does",
-        .JournalRestoring(e) => "{e}",
-        .Journal(e) => "{e}",
+        .Log(e) => "{e}",
+        .LogRestoring(e) => "{e}",
         .Failed(f) => "{f}",
-        .Diverged(d) => "this run doesn't fit the new program {d}",
+        .Binding(e) => "{e}",
+        .Diverged(d) => "this run doesn't fit the program {d}",
+        .BadAnswer(why) => "the answer can't be a value: {why}",
     };
 }
 
 /** Where a run has got to. */
 public enum Step {
-    /** An effect waits to be performed. */
+    /** A host call waits for its answer. */
     Waiting(Waiting),
     /** The run returned or failed; nothing is saved. */
     Ended(Outcome),
@@ -92,166 +72,124 @@ public enum Step {
     Refused(Refusal),
 } with Eq
 
-/**
- * Assembles, loads and runs a program under the run name `run`, which
- * names its journal's keys, until it ends or an effect waits.
- */
-public fun start(text: string, run: string, now: i64): Step {
+/** Assembles, loads and runs a program with bindings `b`, until it ends or a call waits. */
+public fun start(text: string, b: Bindings): Step {
     let loaded = match runner.prepared(text) {
         .Ok(l) => l,
         .Err(f) => {
             return Step.Refused(Refusal.Failed(f));
         }
     };
-    let mut machine = Vm.new(loaded);
+    let mut machine = match Vm.new(loaded, b) {
+        .Ok(m) => m,
+        .Err(e) => {
+            return Step.Refused(Refusal.Binding(e));
+        }
+    };
     let stop = machine.run();
-    go(machine, Journal.new(run), 0, stop, now)
+    go(machine, CallLog.new(), 0, stop)
 }
 
 /**
- * Restores a run and its journal, catches the run up on answers the
- * journal holds, records `given` as the answer to effect `seq`, which must
- * be the one waiting, and runs on until another effect waits or the run
- * ends.
+ * Restores a run and its log, records `given` as the answer to call
+ * `seq`, which must be the one waiting, and runs on with bindings `b`
+ * until another call waits or the run ends.
  */
 public fun answer(
     text: string,
+    b: Bindings,
     saved_run: u8[],
-    saved_journal: u8[],
+    saved_log: u8[],
     seq: i64,
-    given: Reply,
-    now: i64,
-): Step = match restored(text, saved_run, saved_journal) {
-    .Ok((m, j, rebuilt)) => noted(answer_restored(m, j, seq, given, now), rebuilt),
+    given: Value,
+): Step = match restored(text, b, saved_run, saved_log) {
+    .Ok((m, log, rebuilt)) => noted(answer_restored(m, log, seq, given), rebuilt),
     .Err(step) => step,
 };
 
-/** `answer`, for a run and journal restored. */
-fun answer_restored(machine_in: Vm, log_in: Journal, seq: i64, given: Reply, now: i64): Step {
-    let mut machine = machine_in;
+/** `answer`, for a run and log restored, the run waiting at the log's waiting call. */
+fun answer_restored(machine: Vm, log_in: CallLog, seq: i64, given: Value): Step {
+    let mut m = machine;
     let mut log = log_in;
-    let already = machine.output().len;
-    let mut stop: Result<Stop, RunError> = match machine.stopped() {
-        .Some(s) => Ok(s),
-        .None => machine.run(),
-    };
-    loop {
-        let r = match stop {
-            .Ok(.Yield(r)) => r,
-            .Ok(.YieldGroup(rs)) => match host_group.gathered(mut log, rs, now) {
-                .Err(e) => {
-                    return Step.Refused(Refusal.Journal(e));
-                }
-                // The journal holds every answer: catch up.
-                .Ok(.All(answers)) => {
-                    stop = machine.resume_all(answers);
-                    continue;
-                }
-                .Ok(.Pending(is)) => {
-                    if !is.iter().any(fun(i) = i.seq == seq) {
-                        return Step.Refused(not_waiting(log, seq, is[0].seq));
-                    }
-                    // The group goes on only once every ask is answered.
-                    return match log.finish(seq, given, now) {
-                        .Ok(_) => go(machine, log, already, Ok(Stop.YieldGroup(rs)), now),
-                        .Err(e) => Step.Refused(Refusal.Journal(e)),
-                    };
-                }
-            },
-            // Catching up ended the run: there is nothing left to answer.
-            _ => {
-                return go(machine, log, already, stop, now);
-            }
-        };
-        match log.begin(r, now) {
-            .Err(e) => {
-                return Step.Refused(Refusal.Journal(e));
-            }
-            // The journal is ahead of the run: catch up without asking anyone.
-            .Ok(.Answered(v)) => {
-                stop = machine.resume(v);
-            }
-            .Ok(_) => {
-                if r.seq != seq {
-                    return Step.Refused(not_waiting(log, seq, r.seq));
-                }
-                return match log.finish(seq, given, now) {
-                    .Ok(.Resume(v)) => {
-                        let next = machine.resume(v);
-                        go(machine, log, already, next, now)
-                    }
-                    // Unknown: the run stays where it is, and the effect waits again.
-                    .Ok(.SendAgain(i)) => waiting(machine, log, already, [i], false),
-                    .Ok(.InDoubt(e)) => waiting(
-                        machine,
-                        log,
-                        already,
-                        [journal.intent(seq, e)],
-                        true,
-                    ),
-                    .Err(e) => Step.Refused(Refusal.Journal(e)),
-                };
-            }
+    match broken(given) {
+        .Some(why) => {
+            return Step.Refused(Refusal.BadAnswer(why));
+        }
+        .None => {}
+    }
+    match log.answer(seq, given) {
+        .Ok(_) => {}
+        .Err(e) => {
+            return Step.Refused(Refusal.Log(e));
         }
     }
-}
-
-/** Why effect `seq` can't be answered now, when effect `next` waits. */
-fun not_waiting(log: Journal, seq: i64, next: i64): Refusal {
-    let answered = seq >= 0 && seq < log.entries.len && log.entries[seq].state != EntryState.Pending;
-    if answered { Refusal.AlreadyAnswered(seq, next) } else { Refusal.NotWaiting(seq, next) }
+    let already = m.output().len;
+    let stop = m.resume(given);
+    go(m, log, already, stop)
 }
 
 /**
- * Restores a run and its journal: the run from its file, or, when the
- * program has changed or the file can't be read, by replaying the journal
- * against it. Gives the step to return instead when that can't be done, or
- * when the run has ended; and, beside the run, why its file couldn't be
- * read, or nothing.
+ * Restores a run and its log: the run from its file when it is where the
+ * log says, or else by replaying the log. Gives the step to return instead
+ * when that can't be done or the run has ended; and, beside the run, why
+ * its file couldn't be read, or nothing.
  */
 fun restored(
     text: string,
+    b: Bindings,
     saved_run: u8[],
-    saved_journal: u8[],
-): Result<(Vm, Journal, string), Step> {
-    let loaded = match runner.prepared(text) {
-        .Ok(l) => l,
-        .Err(f) => {
-            return Err(Step.Refused(Refusal.Failed(f)));
+    saved_log: u8[],
+): Result<(Vm, CallLog, string), Step> {
+    let loaded = runner.prepared(text).map_err(fun(f) = Step.Refused(Refusal.Failed(f)))?;
+    let mut log = call_log.restore(saved_log).map_err(
+        fun(e) = Step.Refused(Refusal.LogRestoring(e)),
+    )?;
+    // The saved run is a cache of the log: when the program changed since it
+    // was saved, it can't be read, or it is behind the log after a crash,
+    // replaying the log rebuilds it, if its past fits the program.
+    let (from_file, rebuilt) = match snapshot.restore(loaded, b, saved_run) {
+        .Ok(m) if at_log(m, log) => (Some(m), ""),
+        .Ok(_) | .Err(.OtherProgram) => (None, ""),
+        .Err(.Binding(e)) => {
+            return Err(Step.Refused(Refusal.Binding(e)));
         }
-    };
-    let log = match journal.restore(saved_journal) {
-        .Ok(j) => j,
-        .Err(e) => {
-            return Err(Step.Refused(Refusal.JournalRestoring(e)));
-        }
-    };
-    // The saved run is a cache of the journal: when the program changed since
-    // it was saved, or it can't be read at all, replaying the journal rebuilds
-    // it, if its past fits the program.
-    let (from_file, rebuilt) = match snapshot.restore(loaded, saved_run) {
-        .Ok(m) => (Some(m), ""),
-        .Err(.OtherProgram) => (None, ""),
         .Err(e) => (None, "{e}"),
     };
-    let machine = match from_file {
+    let mut m = match from_file {
         .Some(m) => m,
-        .None => match replay.replay(loaded, log) {
+        .None => match replay.replay(loaded, b, log) {
             .Moved(m) => m,
-            // Every effect was answered already: replaying finished the run.
             .Ended(m, v) => {
-                return Err(Step.Ended(Outcome { output: since(m, m.output().len), result: Ok(v) }));
+                return Err(Step.Ended(Outcome { output: m.output(), result: Ok(v) }));
             }
             .Diverged(d) => {
                 return Err(Step.Refused(Refusal.Diverged(d)));
             }
         },
     };
-    if machine.is_finished() {
-        return Err(Step.Refused(Refusal.NotWaiting(-1, -1)));
+    for c of m.take_calls() {
+        log.add(c);
     }
-    Ok((machine, log, rebuilt))
+    match m.waiting() {
+        .Some(c) => match log.wait(c) {
+            .Ok(_) => Ok((m, log, rebuilt)),
+            .Err(e) => Err(Step.Refused(Refusal.Log(e))),
+        },
+        // A run saved before it started: run it to its first call.
+        .None => {
+            let stop = m.run();
+            Err(go(m, log, 0, stop))
+        }
+    }
 }
+
+/** Whether a restored run is where its log says: at the call after every one the log and the run hold. */
+fun at_log(m: Vm, log: CallLog): bool = match m.waiting() {
+    .Some(c) => c.seq == log.calls.len + m.inline().len && (log.waiting.is_none() || log.waiting == Some(
+        c,
+    )),
+    .None => log.calls.len == 0 && log.waiting.is_none(),
+};
 
 /** `step`, noting on a wait that its saved run was rebuilt, and why. */
 fun noted(step: Step, rebuilt: string): Step = match step {
@@ -260,120 +198,37 @@ fun noted(step: Step, rebuilt: string): Step = match step {
 };
 
 /**
- * Lets time pass for a saved run: if the wait it is in has passed its
- * deadline, it times out and the run goes on; otherwise nothing changes.
+ * Carries the run on from `stop`, adding its inline calls to the log,
+ * until a call waits or the run ends.
  */
-public fun tick(
-    text: string,
-    saved_run: u8[],
-    saved_journal: u8[],
-    now: i64,
-): Step = match restored(text, saved_run, saved_journal) {
-    .Ok((m, j, rebuilt)) => noted(tick_restored(m, j, now), rebuilt),
-    .Err(step) => step,
-};
-
-/** `tick`, for a run and journal restored. */
-fun tick_restored(machine_in: Vm, log_in: Journal, now: i64): Step {
-    let mut machine = machine_in;
-    let mut log = log_in;
-    let already = machine.output().len;
-    let r = match machine.stopped() {
-        .Some(.Yield(r)) => r,
-        // Every ask of a group shares one deadline; the group goes on if none is left.
-        .Some(.YieldGroup(rs)) => {
-            host_group.expire_all(mut log, rs, now);
-            return go(machine, log, already, Ok(Stop.YieldGroup(rs)), now);
-        }
-        _ => {
-            return Step.Refused(Refusal.NotWaiting(-1, -1));
-        }
-    };
-    match log.expire(r.seq, now) {
-        .Some(.Resume(v)) => {
-            let next = machine.resume(v);
-            go(machine, log, already, next, now)
-        }
-        // Not due: the run waits as it was, at the effect the journal holds.
-        _ => go(machine, log, already, Ok(Stop.Yield(r)), now),
-    }
-}
-
-/** Returns whether effect `seq` of a saved journal is a wait whose deadline has passed at `now`. */
-public fun late(saved_journal: u8[], seq: i64, now: i64): bool = match journal.restore(
-    saved_journal,
-) {
-    .Ok(j) => seq >= 0 && seq < j.entries.len && j.entries[seq].state == EntryState.Pending && j.entries[seq].timeout > 0 && now > j.entries[seq].sent_at + j.entries[seq].timeout,
-    .Err(_) => false,
-};
-
-/**
- * Runs on from where `stop` left the run, answering from the journal what
- * it can, until an effect waits or the run ends.
- */
-fun go(machine: Vm, log: Journal, already: i64, stop: Result<Stop, RunError>, now: i64): Step {
+fun go(machine: Vm, log_in: CallLog, already: i64, stop: Result<Stop, RunError>): Step {
     let mut m = machine;
-    let mut j = log;
-    let mut s = stop;
-    loop {
-        match s {
-            .Ok(.Done(v)) => {
-                return Step.Ended(Outcome { output: since(m, already), result: Ok(v) });
-            }
-            .Err(e) => {
-                return Step.Ended(Outcome {
-                    output: since(m, already),
-                    result: Err(Failure.Running(e)),
-                });
-            }
-            .Ok(.Yield(r)) => match j.begin(r, now) {
-                .Err(e) => {
-                    return Step.Refused(Refusal.Journal(e));
-                }
-                .Ok(.Answered(v)) => {
-                    s = m.resume(v);
-                }
-                .Ok(.Perform(i)) => {
-                    return waiting(m, j, already, [i], false);
-                }
-                .Ok(.InDoubt(e)) => {
-                    return waiting(m, j, already, [journal.intent(r.seq, e)], true);
-                }
+    let mut log = log_in;
+    for c of m.take_calls() {
+        log.add(c);
+    }
+    match stop {
+        .Ok(.Done(v)) => Step.Ended(Outcome { output: since(m, already), result: Ok(v) }),
+        .Err(e) => Step.Ended(Outcome {
+            output: since(m, already),
+            result: Err(Failure.Running(e)),
+        }),
+        .Ok(.Call(c)) => match log.wait(c) {
+            .Err(e) => Step.Refused(Refusal.Log(e)),
+            .Ok(_) => match snapshot.save(m) {
+                .Ok(run) => Step.Waiting(Waiting {
+                    call: c,
+                    run: run,
+                    log: log.save(),
+                    printed: since(m, already),
+                    rebuilt: "",
+                }),
+                // A run waiting for a call always saves.
+                .Err(_) => panic("a waiting run couldn't be saved"),
             },
-            .Ok(.YieldGroup(rs)) => match host_group.gathered(mut j, rs, now) {
-                .Err(e) => {
-                    return Step.Refused(Refusal.Journal(e));
-                }
-                .Ok(.All(answers)) => {
-                    s = m.resume_all(answers);
-                }
-                .Ok(.Pending(is)) => {
-                    return waiting(m, j, already, is, false);
-                }
-            },
-        }
+        },
     }
 }
-
-/** Waiting effects, with the run and journal saved. */
-fun waiting(
-    m: Vm,
-    j: Journal,
-    already: i64,
-    is: Intent[],
-    in_doubt: bool,
-): Step = match snapshot.save(m) {
-    .Ok(run) => Step.Waiting(Waiting {
-        intents: is,
-        in_doubt: in_doubt,
-        run: run,
-        journal: j.save(),
-        printed: since(m, already),
-        rebuilt: "",
-    }),
-    // A run waiting for an effect always saves.
-    .Err(_) => panic("a waiting run couldn't be saved"),
-};
 
 /** The lines a run printed after its first `already`. */
 fun since(m: Vm, already: i64): string[] {
@@ -387,34 +242,34 @@ fun since(m: Vm, already: i64): string[] {
 
 /** Whether a run's past fits a program. */
 public enum Check {
-    /** It does: the run moves to the program, waiting at this effect, or at -1 when it ends. */
+    /** It does: the run moves to the program, waiting at this call, or at -1 when it ends. */
     Fits(i64),
     /** It doesn't, here. */
     Diverges(Divergence),
-    /** The program or the journal couldn't be read. */
+    /** The program or the log couldn't be read. */
     Refused(Refusal),
 } with Eq
 
 /**
- * Says whether a run, by its saved journal, fits a program: whether
- * answering it with that program would move it there.
+ * Says whether a run, by its saved call log, fits a program: whether
+ * answering it with that program and bindings `b` would move it there.
  */
-public fun check(text: string, saved_journal: u8[]): Check {
+public fun check(text: string, b: Bindings, saved_log: u8[]): Check {
     let loaded = match runner.prepared(text) {
         .Ok(l) => l,
         .Err(f) => {
             return Check.Refused(Refusal.Failed(f));
         }
     };
-    let log = match journal.restore(saved_journal) {
-        .Ok(j) => j,
+    let log = match call_log.restore(saved_log) {
+        .Ok(l) => l,
         .Err(e) => {
-            return Check.Refused(Refusal.JournalRestoring(e));
+            return Check.Refused(Refusal.LogRestoring(e));
         }
     };
-    match replay.replay(loaded, log) {
-        .Moved(m) => Check.Fits(match m.request() {
-            .Some(r) => r.seq,
+    match replay.replay(loaded, b, log) {
+        .Moved(m) => Check.Fits(match m.waiting() {
+            .Some(c) => c.seq,
             .None => -1,
         }),
         .Ended(_, _) => Check.Fits(-1),

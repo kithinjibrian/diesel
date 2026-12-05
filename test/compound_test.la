@@ -2,7 +2,8 @@ import diesel.assembler;
 import diesel.bytes;
 import diesel.disassembler;
 import diesel.host;
-import diesel.journal;
+import diesel.bind;
+import diesel.call_log;
 import diesel.load { Loaded };
 import diesel.runner { Outcome };
 import diesel.snapshot;
@@ -233,7 +234,7 @@ fun arrays_and_records_print_back_and_assemble_again() {
     assert_eq(assembler.assemble(printed), Ok(p));
 }
 
-// Provenance and saving.
+// Saving.
 
 fun loaded(lines: string[]): Loaded = load.load(
     assembler.assemble(lines.join("\n")).unwrap(),
@@ -242,22 +243,22 @@ fun loaded(lines: string[]): Loaded = load.load(
 /** An order answered as a record, read by field, then a note: waiting at the note. */
 fun order_then_note(): (Loaded, Vm) {
     let l = loaded([
-        ".effect order 1 read",
-        ".effect note 1 read",
+        ".host order 1",
+        ".host note 1",
         ".function main 0 4",
         "    LOADK   r0, 8812",
-        "    EFFECT  r0, order",
+        "    CALLH   r0, order",
         "    LOADK   r1, \"amount\"",
         "    GETF    r2, r0, r1",
-        "    EFFECT  r2, note",
+        "    CALLH   r2, note",
         "    RETNIL",
     ]);
-    let mut m = Vm.new(l);
+    let mut m = Vm.new(l, bind.yield_all(l)).unwrap();
     let _ = m.run();
     let answer = Value.Rec([field("amount", int(400)), field("currency", str("EUR"))]);
     match m.resume(answer) {
-        .Ok(.Yield(r)) => {
-            assert_eq(r.args, [int(400)]);
+        .Ok(.Call(c)) => {
+            assert_eq(c.args, [int(400)]);
         }
         other => panic("{other.debug()}"),
     }
@@ -273,13 +274,13 @@ fun a_field_read_from_an_answer_is_its_value() {
 fun a_run_holding_records_saves_and_restores() {
     let (l, m) = order_then_note();
     let b = snapshot.save(m).unwrap();
-    let back = snapshot.restore(l, b).unwrap();
+    let back = snapshot.restore(l, bind.yield_all(l), b).unwrap();
     assert_eq(snapshot.save(back).unwrap(), b);
     // Every one-byte change restores soundly or is refused, never a panic.
     for n in 0..b.len {
         let mut c = b;
         c[n] = (c[n] as i64 + 1).truncate<u8>();
-        let _ = snapshot.restore(l, c);
+        let _ = snapshot.restore(l, bind.yield_all(l), c);
     }
 }
 
@@ -298,11 +299,11 @@ fun a_saved_record_out_of_order_is_refused() {
 
 fun order_fields(v2: bool): string {
     let mut lines = [
-        ".effect order 1 read",
-        ".effect refund 2 change identity 0",
+        ".host order 1",
+        ".host refund 2",
         ".function main 0 4",
         "    LOADK   r0, 8812",
-        "    EFFECT  r0, order",
+        "    CALLH   r0, order",
         "    MOVE    r3, r0",
         "    LOADK   r2, \"amount\"",
         "    GETF    r1, r3, r2",
@@ -319,11 +320,14 @@ fun order_fields(v2: bool): string {
             lines.push(l);
         }
     }
-    for l of ["    LOADK   r0, 8812", "    EFFECT  r0, refund", "    PRINT   r0", "    RETNIL"] {
+    for l of ["    LOADK   r0, 8812", "    CALLH   r0, refund", "    PRINT   r0", "    RETNIL"] {
         lines.push(l);
     }
     lines.join("\n")
 }
+
+/** Bindings that yield every host function a program's text declares. */
+fun yielding(text: string): bind.Bindings = bind.yield_all(runner.prepared(text).unwrap());
 
 fun waiting(s: host.Step): host.Waiting = match s {
     .Waiting(w) => w,
@@ -333,24 +337,16 @@ fun waiting(s: host.Step): host.Waiting = match s {
 @test
 fun an_old_answer_is_read_by_name_after_the_program_changes() {
     let order = Value.Rec([field("amount", int(400)), field("currency", str("EUR"))]);
-    let first = waiting(host.start(order_fields(false), "o", 0));
-    let w = waiting(
-        host.answer(order_fields(false), first.run, first.journal, 0, journal.Reply.Done(order), 0),
-    );
-    assert_eq(w.intents[0].args, [int(8812), int(400)]);
-    // The journal keeps the record as answered.
-    let j = journal.restore(w.journal).unwrap();
-    assert_eq(journal.restore(j.save()), Ok(j));
+    let b = yielding(order_fields(false));
+    let first = waiting(host.start(order_fields(false), b));
+    let w = waiting(host.answer(order_fields(false), b, first.run, first.log, 0, order));
+    assert_eq(w.call.args, [int(8812), int(400)]);
+    // The log keeps the record as answered.
+    let log = call_log.restore(w.log).unwrap();
+    assert_eq(log.calls[0].answer, order);
     // v2 reads a field the old answer lacks; the run moves to it by replay and refunds the same.
-    assert_eq(host.check(order_fields(true), w.journal), host.Check.Fits(1));
-    match host.answer(
-        order_fields(true),
-        w.run,
-        w.journal,
-        1,
-        journal.Reply.Done(Value.Bool(true)),
-        0,
-    ) {
+    assert_eq(host.check(order_fields(true), b, w.log), host.Check.Fits(1));
+    match host.answer(order_fields(true), b, w.run, w.log, 1, Value.Bool(true)) {
         .Ended(o) => assert_eq(o.output, ["true"]),
         other => panic("{other.debug()}"),
     }

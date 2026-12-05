@@ -1,10 +1,11 @@
 import diesel.snapshot { RestoreError };
 import diesel.value { Value };
-import diesel.program { Program, Function, Effect, EffectKind, Doubt };
+import diesel.program { Program, Function, Host };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm };
-import diesel.stops { Stop, Request, Fault, RunError };
+import diesel.stops { Stop, Call, Fault, RunError, Logged };
+import diesel.bind { Bindings };
 
 // Helpers.
 
@@ -14,25 +15,19 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
     code: is.map(fun(i) = instr.encode(i).unwrap()),
 };
 
-fun approve(): Effect = Effect {
-    name: "approve",
-    params: 1,
-    kind: EffectKind.Change,
-    doubt: Doubt.Ask,
-    timeout: 0,
-    keys: 0,
-    fresh: [],
-    untrusted: false,
-    vouches: false,
-    trusted: false,
-    compensate: "",
-    identity: [],
+/** Doubles its one argument, answered inline. */
+fun double(args: Value[]): Value = match args[0] {
+    .Int(n) => Value.Int(n * 2),
+    _ => Value.Err("not an int"),
 };
+
+/** `approve` yields; `double` runs inline. */
+fun bindings(): Bindings = Bindings.new().yielding("approve").inline("double", double);
 
 fun built(constants: Value[], functions: Function[]): Program = Program {
     constants: constants,
     functions: functions,
-    effects: [approve()],
+    hosts: [Host { name: "approve", params: 1 }, Host { name: "double", params: 1 }],
     entry: 0,
     names: [],
 };
@@ -46,7 +41,7 @@ fun approval(): Loaded = loaded(
     built([int(500)], [
         function(0, 1, [
             Instr.LoadK(0, 0),
-            Instr.Effect(0, 0),
+            Instr.CallH(0, 0),
             Instr.JmpF(0, 1),
             Instr.Print(0),
             Instr.RetNil,
@@ -55,9 +50,9 @@ fun approval(): Loaded = loaded(
 );
 
 /**
- * Two calls deep: main prints 1 and calls f1(5); f1 calls f2(5); f2 asks
- * approve(5) and returns the answer plus 5; f1 returns that plus 5; main
- * prints it. Answered 10, it prints 1 then 20.
+ * Two calls deep: main prints 1 and calls f1(5); f1 calls f2(5); f2 calls
+ * double(5) inline, then approve(10), and returns the answer plus 5; f1
+ * returns that plus 5; main prints it. Answered 10, it prints 1 then 20.
  */
 fun nested(): Loaded = loaded(
     built([int(1), int(5)], [
@@ -70,13 +65,19 @@ fun nested(): Loaded = loaded(
             Instr.RetNil,
         ]),
         function(1, 2, [Instr.Move(1, 0), Instr.Call(0, 2), Instr.Add(0, 0, 1), Instr.Ret(0)]),
-        function(1, 2, [Instr.Move(1, 0), Instr.Effect(0, 0), Instr.Add(0, 0, 1), Instr.Ret(0)]),
+        function(1, 2, [
+            Instr.Move(1, 0),
+            Instr.CallH(0, 1),
+            Instr.CallH(0, 0),
+            Instr.Add(0, 0, 1),
+            Instr.Ret(0),
+        ]),
     ]),
 );
 
 /** A nested run, run until it waits. */
 fun nested_waiting(): Vm {
-    let mut machine = Vm.new(nested());
+    let mut machine = Vm.new(nested(), bindings()).unwrap();
     let _ = machine.run();
     machine
 }
@@ -84,7 +85,7 @@ fun nested_waiting(): Vm {
 fun saved(machine: Vm): u8[] = snapshot.save(machine).unwrap();
 
 /** The error restoring gives; the test fails if it restores. */
-fun refused(l: Loaded, b: u8[]): RestoreError = match snapshot.restore(l, b) {
+fun refused(l: Loaded, b: u8[]): RestoreError = match snapshot.restore(l, bindings(), b) {
     .Ok(_) => panic("the bytes restored, but they should have been refused"),
     .Err(e) => e,
 };
@@ -101,26 +102,13 @@ fun with_byte(b: u8[], at: i64, to: u8): u8[] {
 @test
 fun a_waiting_run_saves_restores_and_carries_on() {
     let l = approval();
-    let mut machine = Vm.new(l);
+    let mut machine = Vm.new(l, bindings()).unwrap();
     assert_eq(
         machine.run(),
-        Ok(
-            Stop.Yield(Request {
-                seq: 0,
-                effect: 0,
-                name: "approve",
-                kind: EffectKind.Change,
-                doubt: Doubt.Ask,
-                timeout: 0,
-                keys: 0,
-                args: [int(500)],
-                identity: [],
-                group: -1,
-            }),
-        ),
+        Ok(Stop.Call(Call { seq: 0, host: 0, name: "approve", args: [int(500)] })),
     );
     let b = saved(machine);
-    let mut again = snapshot.restore(l, b).unwrap();
+    let mut again = snapshot.restore(l, bindings(), b).unwrap();
     assert_eq(again.resume(Value.Bool(true)), Ok(Stop.Done(Value.Nil)));
     assert_eq(again.output(), ["true"]);
 }
@@ -128,15 +116,15 @@ fun a_waiting_run_saves_restores_and_carries_on() {
 @test
 fun a_run_not_yet_started_restores_as_a_fresh_one() {
     let l = approval();
-    let mut again = snapshot.restore(l, saved(Vm.new(l))).unwrap();
-    let mut fresh = Vm.new(l);
+    let mut again = snapshot.restore(l, bindings(), saved(Vm.new(l, bindings()).unwrap())).unwrap();
+    let mut fresh = Vm.new(l, bindings()).unwrap();
     assert_eq(again.run(), fresh.run());
 }
 
 @test
 fun a_run_waiting_two_calls_deep_finishes_as_if_never_saved() {
     let mut kept = nested_waiting();
-    let mut again = snapshot.restore(nested(), saved(kept)).unwrap();
+    let mut again = snapshot.restore(nested(), bindings(), saved(kept)).unwrap();
     assert_eq(again.resume(int(10)), kept.resume(int(10)));
     assert_eq(again.output(), kept.output());
     assert_eq(again.output(), ["1", "20"]);
@@ -146,12 +134,12 @@ fun a_run_waiting_two_calls_deep_finishes_as_if_never_saved() {
 fun saving_is_the_same_bytes_every_time() {
     let b = saved(nested_waiting());
     assert_eq(saved(nested_waiting()), b);
-    assert_eq(saved(snapshot.restore(nested(), b).unwrap()), b);
+    assert_eq(saved(snapshot.restore(nested(), bindings(), b).unwrap()), b);
 }
 
 @test
 fun a_finished_run_cant_be_saved() {
-    let mut machine = Vm.new(approval());
+    let mut machine = Vm.new(approval(), bindings()).unwrap();
     let _ = machine.run();
     let _ = machine.resume(Value.Bool(false));
     assert_eq(snapshot.save(machine), Err(Fault.Finished));
@@ -198,21 +186,18 @@ fun an_unknown_state_or_value_tag_is_refused() {
     assert_eq(refused(nested(), with_byte(b, 37, 9)), RestoreError.BadTag("the run's state", 9));
     // The last register written is the last value of the stack, just before the output count:
     // find a value tag by changing the first stack value's tag.
-    let first_value = 4 + 1 + 32 + 1 + 8 + 8 + 4 + 3 * 11 + 4;
+    let first_value = HEADER + 3 * 11 + 4;
     assert_eq(refused(nested(), with_byte(b, first_value, 9)), RestoreError.BadTag("a value", 9));
 }
 
 @test
 fun a_state_the_vm_couldnt_reach_is_refused() {
     let b = saved(nested_waiting());
-    // The top frame's ip: frames start after 4 + 1 + 32 + 1 + 8 + 8 + 4 bytes; ip is 2 bytes into a frame.
-    let top_ip = 4 + 1 + 32 + 1 + 8 + 8 + 4 + 2 * 11 + 2;
+    // The top frame's ip is 2 bytes into it, the third frame.
+    let top_ip = HEADER + 2 * 11 + 2;
     let e = refused(nested(), with_byte(b, top_ip, 1));
-    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after an EFFECT or a GATHER"));
-    assert_eq(
-        "{e}",
-        "the VM can't be in this state: a waiting run isn't just after an EFFECT or a GATHER",
-    );
+    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after a CALLH"));
+    assert_eq("{e}", "the VM can't be in this state: a waiting run isn't just after a CALLH");
 }
 
 // No byte is trusted.
@@ -223,7 +208,7 @@ fun no_change_to_one_byte_makes_a_run_that_panics() {
     for at in 0..b.len {
         let changes: u8[] = [0, 1, 2, 3, 127, 255];
         for to of changes {
-            match snapshot.restore(nested(), with_byte(b, at, to)) {
+            match snapshot.restore(nested(), bindings(), with_byte(b, at, to)) {
                 .Err(_) => {}
                 .Ok(m) => {
                     // A run that restores must be sound: resuming it returns, whatever it returns.
@@ -237,11 +222,47 @@ fun no_change_to_one_byte_makes_a_run_that_panics() {
 }
 
 @test
-fun the_effect_count_survives_saving() {
-    let mut machine = Vm.new(nested());
-    let _ = machine.run();
-    let asked = machine.request().unwrap();
-    assert_eq(asked.seq, 0);
-    let again = snapshot.restore(nested(), saved(machine)).unwrap();
-    assert_eq(again.request(), Some(asked));
+fun the_call_count_and_untaken_inline_calls_survive_saving() {
+    let machine = nested_waiting();
+    let waiting = machine.waiting().unwrap();
+    // double(5) was call 0, so approve is call 1.
+    assert_eq(waiting.seq, 1);
+    let mut again = snapshot.restore(nested(), bindings(), saved(machine)).unwrap();
+    assert_eq(again.waiting(), Some(waiting));
+    assert_eq(again.take_calls(), [Logged { name: "double", args: [int(5)], answer: int(10) }]);
 }
+
+@test
+fun a_run_restores_with_new_bindings() {
+    let other = fun(args: Value[]): Value = Value.Int(0);
+    let b = Bindings.new().yielding("approve").inline("double", other);
+    let mut again = snapshot.restore(nested(), b, saved(nested_waiting())).unwrap();
+    assert_eq(again.resume(int(10)), Ok(Stop.Done(Value.Nil)));
+}
+
+@test
+fun bindings_that_dont_fit_are_refused() {
+    let b = saved(nested_waiting());
+    match snapshot.restore(nested(), Bindings.new().yielding("approve"), b) {
+        .Err(.Binding(_)) => {}
+        other => panic("expected a binding error, got {other.is_ok()}"),
+    }
+    // The run waits on approve: bound inline now, nothing could answer the wait.
+    let inline = Bindings.new().inline("approve", double).inline("double", double);
+    match snapshot.restore(nested(), inline, b) {
+        .Err(e) => assert_eq(
+            e,
+            RestoreError.Impossible("the run waits on approve, which is now bound inline"),
+        ),
+        .Ok(_) => panic("expected Impossible"),
+    }
+}
+
+/**
+ * Where a saved nested run's frames start: after the magic, version,
+ * fingerprint, state, frame limit and call count; the count of untaken
+ * inline calls and its one call, double(5) = 10, as its name (a 4-byte
+ * length and 6 bytes), its argument count and argument, and its answer;
+ * then the frame count.
+ */
+const HEADER: i64 = 4 + 1 + 32 + 1 + 8 + 8 + 4 + (4 + 6) + (4 + 9) + 9 + 4;

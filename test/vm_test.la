@@ -3,6 +3,7 @@ import diesel.program { Program, Function };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm };
+import diesel.bind { Bindings };
 import diesel.stops { RunError, Fault, Stop };
 
 // Helpers. Every program here is one function with no parameters, the
@@ -16,7 +17,7 @@ fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
     load.load(Program {
         constants: constants,
         functions: [f],
-        effects: [],
+        hosts: [],
         entry: 0,
         names: [],
     }).unwrap()
@@ -24,11 +25,10 @@ fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
 
 /** Runs a program and gives back its result and everything it printed. */
 fun ran(registers: u16, constants: Value[], is: Instr[]): (Result<Value, RunError>, string[]) {
-    let mut machine = Vm.new(loaded(registers, constants, is));
+    let mut machine = Vm.new(loaded(registers, constants, is), Bindings.new()).unwrap();
     let r: Result<Value, RunError> = match machine.run() {
         .Ok(.Done(v)) => Ok(v),
-        .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
-        .Ok(.YieldGroup(_)) => panic("the program gathered, but no effect was expected"),
+        .Ok(.Call(c)) => panic("the program called {c.name}, but no host call was expected"),
         .Err(e) => Err(e),
     };
     (r, machine.output())

@@ -11,10 +11,10 @@
 
 import instr { Instr };
 import stops { Fault };
-import value { Value };
+import value { Value, MAX_STRING_BYTES };
 
 /** The longest a string may be, in bytes: 1 MiB. */
-public const MAX_BYTES: i64 = 1_048_576;
+public const MAX_BYTES: i64 = MAX_STRING_BYTES;
 
 /**
  * Runs a string, comparison or test instruction on the registers in
@@ -30,8 +30,8 @@ fun step(i: Instr, mut stack: Value[], base: i64): Result<(), Fault> {
         .Len(a, b) => (a, length("LEN", b, stack[at(b)])?),
         .Str(a, b) => (a, to_text("STR", stack[at(b)])?),
         .Not(a, b) => (a, Value.Bool(stack[at(b)].is_false())),
-        .Refused(a, b) => (a, Value.Bool(match stack[at(b)] {
-            .Refused(_) => true,
+        .IsErr(a, b) => (a, Value.Bool(match stack[at(b)] {
+            .Err(_) => true,
             _ => false,
         })),
         _ => {

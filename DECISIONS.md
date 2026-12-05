@@ -27,6 +27,13 @@ the simulator. Should the VM fault after too many instructions without a stop, a
 and should a host be able to set it? It would change the VM for real hosts, where a long
 computation between effects may be legitimate.
 
+### Concurrency
+
+`GATHER`, which sent several asks of one read at once, is gone with effects. How should a script
+wait on several host calls at once: coroutines in the VM, several calls waiting in the log, or
+something the host does on the script's behalf? Nothing that depends on it is built until it is
+settled.
+
 ### Showing what an effect rests on
 
 `fresh N UNIT` checks everything an effect rests on, so an agent needn't list the facts. But to
@@ -1250,3 +1257,28 @@ shows agents need something a library can't give.
 
 **Rules out, for now:** a front end for diesel, and more VM features, except where they serve an
 experiment.
+
+### 45. Host functions are bound by the host: inline or yielding
+
+**Decision:** A program declares the host functions it calls, `.host NAME N`, and calls one with
+`CALLH rA, h`, the arguments in `rA` onwards and the answer landing in `rA`. The host binds every
+declared function when it makes the VM: to a closure the VM runs within the instruction
+(`Inline`), or to a stop that hands the call to the host until it resumes the VM (`Yield`). A
+declared function left unbound, or a binding naming none, is refused before the program runs. A
+failure is answered as an error value, `Value.Err`, which counts as false and is found with
+`ISERR`. Every call, inline or not, goes in the call log with its answer, and replay answers every
+call from the log, calling no closure. It replaces decisions 17, 18, 19, 21, 22, 26, 27 and 40, and
+amends 16 and 35: the VM no longer knows what a call does to the world.
+
+**Why:**
+- **Calling the host is what every embedded language needs,** and whether an answer is ready at
+  once is something only the host knows. The script calls both kinds the same way, so a host can
+  change one into the other without touching the program.
+- **Refusing a mismatch at bind time** finds a host's typo before the script reaches the call.
+- **Logging inline answers** keeps replay and hot reload exact whatever the host's functions do,
+  since none is called twice for a call the log holds.
+- **An error that counts as false** gives errors as values without exceptions in the VM, and
+  removes the trap where a refusal counted as true.
+
+**Rules out, for now:** effect kinds, keys, doubt and retries in the VM or the log; time in the
+VM; calls from the host into the script; more than one call waiting at once.

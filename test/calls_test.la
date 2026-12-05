@@ -3,6 +3,7 @@ import diesel.program { Program, Function };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm };
+import diesel.bind { Bindings };
 import diesel.stops { RunError, Fault, Stop };
 
 // Helpers. Function 0 is always the entry.
@@ -18,29 +19,28 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Program {
     constants: constants,
     functions: functions,
-    effects: [],
+    hosts: [],
     entry: 0,
     names: [],
 }).unwrap();
 
 /** Runs a program with the usual frame limit; gives back its result and what it printed. */
 fun ran(constants: Value[], functions: Function[]): (Result<Value, RunError>, string[]) {
-    let mut machine = Vm.new(loaded(constants, functions));
+    let mut machine = Vm.new(loaded(constants, functions), Bindings.new()).unwrap();
     let r = finished(machine.run());
     (r, machine.output())
 }
 
-/** A run's result, for programs that ask for no effects: what they returned, or their fault. */
+/** A run's result, for programs that make no host calls: what they returned, or their fault. */
 fun finished(r: Result<Stop, RunError>): Result<Value, RunError> = match r {
     .Ok(.Done(v)) => Ok(v),
-    .Ok(.Yield(q)) => panic("the program asked for effect {q.name}, but none was expected"),
-    .Ok(.YieldGroup(_)) => panic("the program gathered, but no effect was expected"),
+    .Ok(.Call(c)) => panic("the program called {c.name}, but no host call was expected"),
     .Err(e) => Err(e),
 };
 
 /** Runs a program allowing at most `limit` frames; gives back its result. */
 fun ran_with_limit(limit: i64, functions: Function[]): Result<Value, RunError> {
-    let mut machine = Vm.with_frame_limit(loaded([], functions), limit);
+    let mut machine = Vm.with_frame_limit(loaded([], functions), Bindings.new(), limit).unwrap();
     finished(machine.run())
 }
 
@@ -192,7 +192,10 @@ fun two_functions_can_call_each_other() {
 fun each_return_removes_the_window_its_call_added() {
     // fact(10) goes eleven frames deep; once it is back in main, only main's
     // one register is left.
-    let mut machine = Vm.new(loaded([int(10), int(1)], [fact_main(), fact()]));
+    let mut machine = Vm.new(
+        loaded([int(10), int(1)], [fact_main(), fact()]),
+        Bindings.new(),
+    ).unwrap();
     assert_eq(machine.run(), Ok(Stop.Done(int(3628800))));
     assert_eq(machine.stack_len(), 1);
 }
@@ -213,7 +216,10 @@ fun calls_in_a_loop_dont_grow_the_stack() {
         Instr.RetNil,
     ]);
     let work = function(0, 4, [Instr.RetNil]);
-    let mut machine = Vm.new(loaded([int(5), int(1), int(0)], [main, work]));
+    let mut machine = Vm.new(
+        loaded([int(5), int(1), int(0)], [main, work]),
+        Bindings.new(),
+    ).unwrap();
     assert_eq(machine.run(), Ok(Stop.Done(Value.Nil)));
     assert_eq(machine.stack_len(), 3);
 }

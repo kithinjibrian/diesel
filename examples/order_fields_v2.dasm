@@ -3,12 +3,12 @@
 ; `customer` field; HASF lets it read them, and every field is found by
 ; name, so a field added anywhere in the record can't shift the amount.
 
-.effect order 1 read
-.effect refund 2 change identity 0
+.host order 1
+.host refund 2
 
 .function main 0 4
     LOADK   r0, 8812
-    EFFECT  r0, order             ; r0 = the order, a record
+    CALLH   r0, order             ; r0 = the order, a record
     MOVE    r3, r0
     LOADK   r2, "amount"
     GETF    r1, r3, r2            ; r1 = the order's amount
@@ -19,6 +19,6 @@
     PRINT   r0
 refund:
     LOADK   r0, 8812
-    EFFECT  r0, refund            ; refund(8812, amount)
+    CALLH   r0, refund            ; refund(8812, amount)
     PRINT   r0
     RETNIL

@@ -1,0 +1,236 @@
+/**
+ * The call log: every host call a run has made and its answer, in the
+ * order they were made, and the one call waiting for its answer, if any.
+ *
+ * A host adds the inline calls `Vm.take_calls` gives it, records each
+ * yielding call with `wait` before acting on it, and its answer with
+ * `answer` before resuming. Replaying the log rebuilds the run. Holds no
+ * capabilities: a host saves the log's bytes where it keeps its runs.
+ */
+
+import bytes { Reader, ReadError, put_len, put_i64, put_u16, put_value, put_text };
+import stops { Call, Logged };
+import value { Value };
+
+/** Why a call can't be recorded. */
+public enum LogError {
+    /** Call `seq` has its answer already; holds it and the call waiting, -1 for none. */
+    AlreadyAnswered(i64, i64),
+    /** Call `seq` isn't the one waiting; holds it and the call waiting, -1 for none. */
+    NotWaiting(i64, i64),
+    /** The run is at call `seq`, but the log's next place is another; holds both. */
+    Gap(i64, i64),
+} with Eq
+
+impl Display for LogError {
+    fun show(self): string = match self {
+        .AlreadyAnswered(seq, next) => "call {seq} was answered already; {waits(next)}",
+        .NotWaiting(seq, next) => if next < 0 {
+            "call {seq} doesn't wait; no call does"
+        } else {
+            "call {seq} doesn't wait; call {next} does"
+        },
+        .Gap(seq, at) => "the run is at call {seq}, but the log is at call {at}",
+    };
+}
+
+/** Says which call waits, for an error's sentence. */
+fun waits(next: i64): string = if next < 0 { "no call waits" } else { "call {next} waits" };
+
+/** A run's host calls, in the order it made them. */
+public struct CallLog {
+    /** Every call answered, its place in the list its `seq`. */
+    public calls: Logged[],
+    /** The call waiting for its answer, always the next place; `None` when none waits. */
+    public waiting: Option<Call>,
+} with Eq
+
+impl CallLog {
+    /** Returns an empty log. */
+    public fun new(): Self = Self { calls: [], waiting: None };
+
+    /** Adds an inline call, answered already: one `Vm.take_calls` gave. */
+    public fun add(mut self, c: Logged) {
+        self.calls.push(c);
+    }
+
+    /**
+     * Records yielding call `c` as waiting for its answer. Recording the
+     * call already waiting again changes nothing.
+     *
+     * Errors: `Gap` when `c` isn't at the log's next place, or another call
+     * waits there.
+     */
+    public fun wait(mut self, c: Call): Result<(), LogError> {
+        match self.waiting {
+            .Some(w) if w == c => {
+                return Ok(());
+            }
+            .Some(_) => {
+                return Err(LogError.Gap(c.seq, self.calls.len));
+            }
+            .None => {}
+        }
+        if c.seq != self.calls.len {
+            return Err(LogError.Gap(c.seq, self.calls.len));
+        }
+        self.waiting = Some(c);
+        Ok(())
+    }
+
+    /**
+     * Records `answer` as the answer to waiting call `seq`.
+     *
+     * Errors: `AlreadyAnswered` for a call answered before; `NotWaiting`
+     * for any other call that isn't waiting.
+     */
+    public fun answer(mut self, seq: i64, answer: Value): Result<(), LogError> {
+        let next = self.next();
+        match self.waiting {
+            .Some(c) if c.seq == seq => {
+                self.calls.push(Logged { name: c.name, args: c.args, answer: answer });
+                self.waiting = None;
+                Ok(())
+            }
+            _ if seq >= 0 && seq < self.calls.len => Err(LogError.AlreadyAnswered(seq, next)),
+            _ => Err(LogError.NotWaiting(seq, next)),
+        }
+    }
+
+    /** Returns the place of the call waiting, -1 when none waits. */
+    fun next(self): i64 = match self.waiting {
+        .Some(c) => c.seq,
+        .None => -1,
+    };
+
+    /** Returns the log as bytes, to keep beside the run. */
+    public fun save(self): u8[] {
+        let mut out = MAGIC.to_bytes();
+        out.push(VERSION);
+        put_len(mut out, self.calls.len);
+        for c of self.calls {
+            put_text(mut out, c.name);
+            put_values(mut out, c.args);
+            put_value(mut out, c.answer);
+        }
+        match self.waiting {
+            .None => out.push(0),
+            .Some(c) => {
+                out.push(1);
+                put_i64(mut out, c.seq);
+                put_u16(mut out, c.host);
+                put_text(mut out, c.name);
+                put_values(mut out, c.args);
+            }
+        }
+        out
+    }
+}
+
+/** The first bytes of every saved call log. */
+const MAGIC: string = "DSLC";
+/** The format this module writes and reads. */
+const VERSION: u8 = 1;
+
+/** Adds a count, then each value. */
+fun put_values(mut out: u8[], vs: Value[]) {
+    put_len(mut out, vs.len);
+    for v of vs {
+        put_value(mut out, v);
+    }
+}
+
+/** Why bytes can't become a call log. */
+public enum LogRestoreError {
+    /** The bytes don't start as a saved call log does. */
+    NotALog,
+    /** A format this VM doesn't read; holds its number. */
+    UnknownVersion(u8),
+    /** The bytes end too soon. */
+    Truncated,
+    /** Bytes are left after the log; holds how many. */
+    TrailingBytes(i64),
+    /** A tag names nothing: what it is a tag for, and the tag. */
+    BadTag(string, u8),
+    /** Text that isn't UTF-8. */
+    BadText,
+    /** An array or record that breaks a rule values keep; holds which. */
+    BadValue(string),
+    /** Bytes that read, but as a log no run could have written; holds why. */
+    Impossible(string),
+} with Eq
+
+impl Display for LogRestoreError {
+    fun show(self): string = match self {
+        .NotALog => "these bytes aren't a saved call log",
+        .UnknownVersion(v) => "call logs of format {v} can't be read",
+        .Truncated => "the call log ends too soon",
+        .TrailingBytes(n) => "{n} bytes follow the end of the call log",
+        .BadTag(what, tag) => "{what} has the unknown tag {tag}",
+        .BadText => "the call log holds text that isn't UTF-8",
+        .BadValue(why) => "the call log holds a value that can't be: {why}",
+        .Impossible(why) => "the call log can't be one a run wrote: {why}",
+    };
+}
+
+/**
+ * Returns the call log saved in `saved`.
+ *
+ * Errors: a `LogRestoreError` for bytes that aren't a saved call log.
+ */
+public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
+    let mut r = Reader.new(saved);
+    if read(r.take(4))? != MAGIC.to_bytes() {
+        return Err(LogRestoreError.NotALog);
+    }
+    let version = read(r.byte())?;
+    if version != VERSION {
+        return Err(LogRestoreError.UnknownVersion(version));
+    }
+    let mut calls: Logged[] = [];
+    for _ in 0..read(r.len())? {
+        let name = read(r.text())?;
+        let args = get_values(mut r)?;
+        calls.push(Logged { name: name, args: args, answer: read(r.value())? });
+    }
+    let waiting = match read(r.byte())? {
+        0 => None,
+        1 => {
+            let seq = read(r.int())?;
+            let host = read(r.short())?;
+            let name = read(r.text())?;
+            Some(Call { seq: seq, host: host, name: name, args: get_values(mut r)? })
+        }
+        t => {
+            return Err(LogRestoreError.BadTag("the waiting call", t));
+        }
+    };
+    if r.left() > 0 {
+        return Err(LogRestoreError.TrailingBytes(r.left()));
+    }
+    match waiting {
+        .Some(c) if c.seq != calls.len => {
+            return Err(LogRestoreError.Impossible("the waiting call isn't the next one"));
+        }
+        _ => {}
+    }
+    Ok(CallLog { calls: calls, waiting: waiting })
+}
+
+/** Reads a count, then that many values. */
+fun get_values(mut r: Reader): Result<Value[], LogRestoreError> {
+    let mut out: Value[] = [];
+    for _ in 0..read(r.len())? {
+        out.push(read(r.value())?);
+    }
+    Ok(out)
+}
+
+/** A reading error, as a restore error. */
+fun read<T>(r: Result<T, ReadError>): Result<T, LogRestoreError> = match r {
+    .Ok(x) => Ok(x),
+    .Err(.Truncated) => Err(LogRestoreError.Truncated),
+    .Err(.BadValueTag(t)) => Err(LogRestoreError.BadTag("a value", t)),
+    .Err(.BadText) => Err(LogRestoreError.BadText),
+    .Err(.BadValue(why)) => Err(LogRestoreError.BadValue(why)),
+};

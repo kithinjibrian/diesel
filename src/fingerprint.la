@@ -8,8 +8,8 @@
  */
 
 import std.crypto;
-import bytes { put_u16, put_len, put_i64, put_value, put_text };
-import program { Program, EffectKind, Doubt };
+import bytes { put_u16, put_len, put_value, put_text };
+import program { Program };
 
 /** Returns the program's fingerprint: 32 bytes. */
 public fun fingerprint(p: Program): u8[] = crypto.sha256(encoded(p));
@@ -30,35 +30,11 @@ fun encoded(p: Program): u8[] {
             put_len(mut out, w as i64);
         }
     }
-    put_len(mut out, p.effects.len);
-    for e of p.effects {
-        put_text(mut out, e.name);
-        put_u16(mut out, e.params);
-        out.push(kind_code(e.kind));
-        out.push(if e.doubt == Doubt.Skip { 1 } else { 0 });
-        put_i64(mut out, e.timeout);
-        put_i64(mut out, e.keys);
-        out.push(if e.untrusted { 1 } else { 0 });
-        out.push(if e.vouches { 1 } else { 0 });
-        out.push(if e.trusted { 1 } else { 0 });
-        put_text(mut out, e.compensate);
-        put_len(mut out, e.fresh.len);
-        for f of e.fresh {
-            put_text(mut out, f.effect);
-            put_i64(mut out, f.within);
-        }
-        put_len(mut out, e.identity.len);
-        for i of e.identity {
-            put_u16(mut out, i);
-        }
+    put_len(mut out, p.hosts.len);
+    for h of p.hosts {
+        put_text(mut out, h.name);
+        put_u16(mut out, h.params);
     }
     put_u16(mut out, p.entry);
     out
 }
-
-fun kind_code(k: EffectKind): u8 = match k {
-    .Read => 0,
-    .Set => 1,
-    .Change => 2,
-    .Irreversible => 3,
-};

@@ -1,13 +1,12 @@
 /**
- * What running a program gives back: why it stopped, the effect it asks
- * for, or the fault that ended it.
+ * What running a program gives back: why it stopped, the host call it
+ * waits on, the host calls it made, or the fault that ended it.
  *
  * Kept apart from the machine itself, so callers import what they read
  * without the machine's workings.
  */
 
 import value { Value };
-import program { Effect, EffectKind, Doubt };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -36,9 +35,9 @@ public enum Fault {
     TooLong(string),
     /** A `CALL` would have made more frames than the VM allows; holds the limit. */
     CallStackOverflow(i64),
-    /** `resume` was called, but no effect is waiting for an answer. */
+    /** `resume` was called, but no host call is waiting for an answer. */
     NotWaiting,
-    /** `run` was called while an effect is waiting for an answer; holds its name. */
+    /** `run` was called while a host call is waiting for an answer; holds its name. */
     StillWaiting(string),
     /** `run` or `resume` was called after the program returned or stopped at a fault. */
     Finished,
@@ -55,13 +54,10 @@ public enum Fault {
     /** An array or record would pass a limit; holds the instruction's name and which. */
     TooBig(string, string),
     /**
-     * An ask of a `GATHER` isn't an argument list of the right length;
-     * holds the effect's name, the ask's index, its parameters and what the
-     * ask holds.
+     * A host function answered with a value that breaks a rule values
+     * keep; holds the function's name and the rule.
      */
-    BadAsk(string, i64, i64, string),
-    /** A group was given the wrong number of answers; holds how many it asked and how many came. */
-    WrongAnswers(i64, i64),
+    BadAnswer(string, string),
 } with Eq
 
 impl Display for Fault {
@@ -72,8 +68,8 @@ impl Display for Fault {
         .WrongKinds(name, b, x, c, y) => "{name} needs two ints or two strings, but r{b} holds {x.kind()} {x} and r{c} holds {y.kind()} {y}",
         .TooLong(name) => "{name} made a string over 1 MiB",
         .CallStackOverflow(limit) => "more than {limit} calls deep",
-        .NotWaiting => "resumed, but no effect is waiting",
-        .StillWaiting(name) => "run again while waiting for effect \"{name}\"",
+        .NotWaiting => "resumed, but no host call is waiting",
+        .StillWaiting(name) => "run again while waiting for host function \"{name}\"",
         .Finished => "the program has already ended",
         .NotAnArray(name, r, v) => "{name} needs an array, but r{r} holds {v.kind()} {v}",
         .NotARecord(name, r, v) => "{name} needs a record, but r{r} holds {v.kind()} {v}",
@@ -81,8 +77,7 @@ impl Display for Fault {
         .OutOfRange(name, i, n) => "{name}'s index {i} is outside an array of {n}",
         .NoField(name, field) => "{name} found no field {field.debug()}",
         .TooBig(name, why) => "{name} would make {why}",
-        .BadAsk(name, i, n, what) => "GATHER's ask {i} of {name} needs an array of {n}, but holds {what}",
-        .WrongAnswers(wanted, got) => "{got} answers given to a group of {wanted} asks",
+        .BadAnswer(name, why) => "host function {name} answered with {why}",
     };
 }
 
@@ -94,34 +89,27 @@ impl Display for RunError {
 public enum Stop {
     /** The entry function returned; holds what it returned. */
     Done(Value),
-    /** The program asked for an effect, and waits for `resume` with the answer. */
-    Yield(Request),
-    /** The program asked one effect several times at once, and waits for `resume_all` with every answer. */
-    YieldGroup(Request[]),
+    /** The program called a host function bound to yield, and waits for `resume` with the answer. */
+    Call(Call),
 } with Eq
 
-/** An effect a program asked for. */
-public struct Request {
-    /** How many effects the run asked before this one: its place among them. */
+/** A host call the run waits on. */
+public struct Call {
+    /** How many host calls the run made before this one, inline ones included: its place among them. */
     public seq: i64,
-    /** The effect's number in the program's effects section. */
-    public effect: u16,
-    /** The effect's name, so a host needn't look it up. */
+    /** The function's number in the program's hosts section. */
+    public host: u16,
+    /** The function's name, so a host needn't look it up. */
     public name: string,
-    /** What it does to the world. */
-    public kind: EffectKind,
-    /** For an irreversible effect, what happens when its reply is unknown. */
-    public doubt: Doubt,
-    /** For a `read`, the seconds it may wait; 0 for no limit. */
-    public timeout: i64,
-    /** For a `set` or `change`, the seconds the other side remembers its key; 0 for ever. */
-    public keys: i64,
     /** The arguments, in order. */
     public args: Value[],
-    /** The values of the arguments that identify this use, in declared order; empty when none do. */
-    public identity: Value[],
-    /** The place of the first ask of its group, when asked by `GATHER`; -1 otherwise. */
-    public group: i64,
+} with Eq
+
+/** A host call made and answered: what a call log keeps. */
+public struct Logged {
+    public name: string,
+    public args: Value[],
+    public answer: Value,
 } with Eq
 
 /** One function running: which, where it is, and where its registers start. */
@@ -134,24 +122,4 @@ struct Frame {
     base: i64,
     /** The caller's register waiting for this call's result; the entry's frame never uses it. */
     result: u8,
-}
-
-impl Request {
-    /**
-     * Returns the request for effect number `e`, declared as `effect`,
-     * asked at place `seq` with `args`.
-     */
-    fun for_effect(effect: Effect, e: u16, seq: i64, args: Value[]): Request = Request {
-        seq: seq,
-        effect: e,
-        name: effect.name,
-        kind: effect.kind,
-        doubt: effect.doubt,
-        timeout: effect.timeout,
-        keys: effect.keys,
-        args: args,
-        // `load` checked that every identity position is an argument.
-        identity: effect.identity.map(fun(p) = args[p as i64]),
-        group: -1,
-    };
 }
