@@ -54,14 +54,41 @@ fun restored(t: string, b: u8[]): Result<Vm, RestoreError> = snapshot.restore(
     b,
 );
 
-/** Where the first function value's tag is in saved bytes: tag 9, then function `f` as two bytes. */
-fun tag_at(b: u8[], f: u8): i64 {
-    for at in 0..b.len - 2 {
-        if b[at] == 9 && b[at + 1] == f && b[at + 2] == 0 {
+/** Where the first function value naming `name` starts in saved bytes: tag 9, then the name as text. */
+fun tag_at(b: u8[], name: string): i64 {
+    let mut want: u8[] = [9, name.len.truncate<u8>(), 0, 0, 0];
+    for x of name.to_bytes() {
+        want.push(x);
+    }
+    for at in 0..b.len - want.len {
+        let mut same = true;
+        for k in 0..want.len {
+            same = same && b[at + k] == want[k];
+        }
+        if same {
             return at;
         }
     }
-    panic("no function value in the bytes")
+    panic("no function value named {name} in the bytes")
+}
+
+/** The saved bytes with the function value at `at`, which names `old`, naming `new` instead. */
+fun renamed(b: u8[], at: i64, old: string, new: string): u8[] {
+    let mut out: u8[] = [];
+    for i in 0..at {
+        out.push(b[i]);
+    }
+    let head: u8[] = [9, new.len.truncate<u8>(), 0, 0, 0];
+    for x of head {
+        out.push(x);
+    }
+    for x of new.to_bytes() {
+        out.push(x);
+    }
+    for i in at + 5 + old.len..b.len {
+        out.push(b[i]);
+    }
+    out
 }
 
 fun impossible(r: Result<Vm, RestoreError>): bool = match r {
@@ -85,20 +112,18 @@ fun a_run_waiting_inside_a_frame_apply_started_saves_and_restores() {
 
 @test
 fun a_function_value_naming_no_function_is_refused() {
-    let mut b = saved_at_wait(text());
-    let at = tag_at(b, 1);
-    b[at + 1] = 9;
-    assert(impossible(restored(text(), b)));
+    let b = saved_at_wait(text());
+    assert(impossible(restored(text(), renamed(b, tag_at(b, "add"), "add", "sub"))));
 }
 
 @test
 fun a_function_value_with_more_bound_than_it_takes_is_refused() {
     let b = saved_at_wait(text());
-    let at = tag_at(b, 1);
+    let at = tag_at(b, "add");
     // add takes 2; binding 7 three times is one too many. After the tag and
-    // the function's two bytes come the count (four bytes) and each bound
-    // value: int 7 is its tag and eight bytes.
-    let (count, value, after) = (at + 3, at + 7, at + 16);
+    // the name (four bytes of length, three of text) come the count (four
+    // bytes) and each bound value: int 7 is its tag and eight bytes.
+    let (count, value, after) = (at + 8, at + 12, at + 21);
     let mut more: u8[] = [];
     for i in 0..count {
         more.push(b[i]);
@@ -121,10 +146,8 @@ fun a_function_value_with_more_bound_than_it_takes_is_refused() {
 @test
 fun a_frame_apply_did_not_start_is_refused() {
     // The function value in the frame below names main, not ask.
-    let mut b = saved_at_wait(inside());
-    let at = tag_at(b, 1);
-    b[at + 1] = 0;
-    assert(impossible(restored(inside(), b)));
+    let b = saved_at_wait(inside());
+    assert(impossible(restored(inside(), renamed(b, tag_at(b, "ask"), "ask", "main"))));
 }
 
 @test
@@ -141,13 +164,28 @@ fun no_change_to_one_byte_of_a_run_holding_a_function_makes_one_that_panics() {
 }
 
 @test
-fun the_call_log_never_reads_a_function_value() {
+fun the_call_log_reads_a_function_value_but_never_a_continuation() {
+    let returns = [
+        ".function main 0 1",
+        "    FUNC    r0, double",
+        "    RET     r0",
+        ".function double 1 2",
+        "    RET     r0",
+    ];
+    let mut r = Vm.new(runner.prepared(returns.join("\n")).unwrap(), Bindings.new()).unwrap();
+    let double = match r.run() {
+        .Ok(.Done(v)) => v,
+        other => panic("expected a function value, got {other.debug()}"),
+    };
     let mut log = CallLog.new();
-    log.add(Logged { name: "wait", args: [], answer: Value.Int(1) });
-    let mut b = log.save();
+    log.add(Logged { name: "wait", args: [double], answer: double });
+    assert_eq(call_log.restore(log.save()), Ok(log));
+    let mut plain = CallLog.new();
+    plain.add(Logged { name: "wait", args: [], answer: Value.Int(1) });
+    let mut b = plain.save();
     // The answer's tag: after the header (10 bytes), "wait" (8) and the argument count (4).
     let answer = 10 + 8 + 4;
     assert_eq(b[answer], 3);
-    b[answer] = 9;
-    assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 9)));
+    b[answer] = 8;
+    assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 8)));
 }

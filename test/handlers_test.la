@@ -339,7 +339,7 @@ fun a_continuation_passed_to_the_host_is_a_fault() {
     assert_eq(f, Fault.ToHost("log"));
     assert_eq(
         "{f}",
-        "a continuation or function was passed to host function log, but the host may not see one",
+        "a continuation was passed to host function log, but the host may not see one",
     );
 }
 

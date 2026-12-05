@@ -70,7 +70,7 @@ fun json_of(v: Value): json.Value = match v {
     .Err(why) => json.Value.Object(Map { "error": json.Value.Text(why) }),
     // Only an entry function returning one can show it; it can't be read back.
     .Cont(_) => json.Value.Text("<continuation>"),
-    .Fn(_) => json.Value.Text("<function>"),
+    .Fn(c) => json.Value.Text("<function {c.name}>"),
     .Arr(items) => json.Value.Array(items.map(fun(x) = json_of(x))),
     .Rec(fields) => {
         let mut members: Map<string, json.Value> = Map {};

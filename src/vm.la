@@ -12,7 +12,7 @@
  * answer.
  */
 
-import value { Value, broken };
+import value { Value };
 import load { Loaded };
 import bind { Binding, Bindings, BindError };
 import stops { RunError, Fault, Stop, Call, Logged, Frame, CallError };
@@ -95,20 +95,24 @@ impl Vm {
         args: Value[],
     ): Result<Self, CallError> {
         let bindings = bind.resolve(l, b).map_err(fun(e) = CallError.Binding(e))?;
-        let f = l.number_of(name).ok_or(CallError.NoFunction(name))?;
-        let takes = l.functions()[f].params();
-        if args.len != takes as i64 {
-            return Err(CallError.Arity(name, takes, args.len));
-        }
-        for v of args {
-            match broken(v) {
-                .Some(why) => {
-                    return Err(CallError.BadArgument(name, why));
-                }
-                .None => {}
-            }
-        }
+        let f = functions.callable(l, name, args)?;
         Ok(Vm.starting(l, bindings, FRAME_LIMIT, f, args))
+    }
+
+    /**
+     * Returns a VM ready to call function value `f` with `args`: the same
+     * as `calling` its function's name with its bound arguments first.
+     *
+     * Errors: `NotAFunction` when `f` is no function; those of `calling`.
+     */
+    public fun calling_value(
+        l: Loaded,
+        b: Bindings,
+        f: Value,
+        args: Value[],
+    ): Result<Self, CallError> {
+        let (name, all) = functions.unpacked(f, args)?;
+        Vm.calling(l, b, name, all)
     }
 
     /** Returns a VM ready to run function `f` with `args` in its first registers. */
@@ -270,7 +274,7 @@ impl Vm {
         }
         match self.host.waiting() {
             .Some((at, c)) => {
-                match broken(answer) {
+                match functions.foreign(self.program, answer) {
                     .Some(why) => {
                         return Err(self.misuse(Fault.BadAnswer(c.name, why)));
                     }

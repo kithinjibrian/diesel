@@ -249,7 +249,13 @@ fun a_function_value_prints_and_compares() {
         ],
         add(),
     );
-    assert_eq(printed(program), ["<function>", "<function>", "true", "false", "[<function>]"]);
+    assert_eq(printed(program), [
+        "<function add>",
+        "<function add>",
+        "true",
+        "false",
+        "[<function add>]",
+    ]);
 }
 
 @test
@@ -337,7 +343,7 @@ fun apply_past_the_frame_limit_faults() {
 }
 
 @test
-fun a_function_value_cannot_go_to_the_host() {
+fun a_function_value_goes_to_the_host() {
     let program = with(
         [
             ".host fetch 1",
@@ -349,18 +355,17 @@ fun a_function_value_cannot_go_to_the_host() {
         double(),
     );
     match ran_with(program, Bindings.new().yielding("fetch")) {
-        (.Err(e), _) => assert_eq(e.fault, Fault.ToHost("fetch")),
-        (other, _) => panic("expected a fault, got {other.debug()}"),
+        (.Ok(.Call(c)), _) => assert_eq("{c.args[0]}", "<function double>"),
+        (other, _) => panic("expected a call, got {other.debug()}"),
     }
     assert_eq(
         "{Fault.ToHost("fetch")}",
-        "a continuation or function was passed to host function fetch, but the host may not see one",
+        "a continuation was passed to host function fetch, but the host may not see one",
     );
 }
 
 @test
-fun a_function_value_cannot_be_a_host_answer() {
-    // The host can hold one only as a result a program returned.
+fun a_function_value_the_program_returned_is_a_host_answer() {
     let returns = with(
         [".function main 0 1", "    FUNC    r0, double", "    RET     r0"],
         double(),
@@ -369,13 +374,22 @@ fun a_function_value_cannot_be_a_host_answer() {
         (.Ok(.Done(v)), _) => v,
         (other, _) => panic("expected a result, got {other.debug()}"),
     };
-    let asks = [".host fetch 0", ".function main 0 1", "    PERFORM r0, fetch", "    RETNIL"];
+    let asks = with(
+        [
+            ".host fetch 0",
+            ".function main 0 2",
+            "    PERFORM r0, fetch",
+            "    LOADK   r1, 4",
+            "    APPLY   r0, 1",
+            "    PRINT   r0",
+            "    RETNIL",
+        ],
+        double(),
+    );
     let mut m = Vm.new(loaded(asks), Bindings.new().yielding("fetch")).unwrap();
     let _ = m.run();
-    match m.resume(f) {
-        .Err(e) => assert_eq(e.fault, Fault.BadAnswer("fetch", "a function")),
-        other => panic("expected a fault, got {other.debug()}"),
-    }
+    assert_eq(m.resume(f), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["8"]);
 }
 
 @test

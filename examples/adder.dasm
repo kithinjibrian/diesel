@@ -10,7 +10,7 @@
     RETNIL
 
 .function make_adder 1 2        ; n in r0
-    FUNC    r1, add             ; r1 = <function>
+    FUNC    r1, add             ; r1 = <function add>
     BIND    r1, r0, 1           ; r1 = add with r0 bound as its first argument
     RET     r1
 

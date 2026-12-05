@@ -17,9 +17,8 @@ Open questions have no number; a question gets the next decision number when it 
 ### The instruction set, still to settle
 
 - **Tail calls:** a call that replaces the frame making it.
-- **Callbacks and reentrant calls:** a script handing the host a function value to call later
-  (which names a function by number, so a changed script must check it again), and an inline
-  host function calling back into the running VM.
+- **Reentrant calls:** an inline host function calling back into the running VM, while the run
+  that called it waits.
 
 ---
 
@@ -1542,3 +1541,26 @@ point.
 
 **Rules out, for now:** function values handed to the host, and calls into a running VM; both stay
 open.
+
+### 57. A function value names its function by name, and crosses to the host as a callback
+
+**Decision:** amends decision 55. `Value.Fn` holds its function's **name**, not its number, and
+`APPLY` and `BIND` find the function by it. `FUNC` must name a function with a name of its own
+(`load` refuses `Unnamed` otherwise). Function values cross to the host in host call arguments,
+answers, results and call arguments; one from the host is checked against the program (the name
+exists, no more bound than it takes). `Vm.calling_value(l, b, f, args)` and `host.call_value`
+call one: the same as calling its name with its bound arguments first, logged so. It prints as
+`<function NAME>`; saved as tag 9 with its name (snapshot version 12); a call log may hold one
+(format 4 unchanged, since no earlier log held tag 9). Continuations still never cross (`ToHost`).
+
+**Why:**
+- **Callbacks first,** by the user's choice: a host keeps a script's handler and calls it when
+  something happens, which calls by name alone can't express with bound state.
+- **One representation, by name:** equal across a changed script, readable in a log with no
+  program, and found again whatever the function's number became, as calls by name are.
+- **Calling a value is calling a name,** so the call log's start needs nothing new.
+
+**The trade:** a map lookup on every `APPLY` and `BIND`, and a hand-built program can't make a
+function value of a nameless function.
+
+**Rules out, for now:** reentrant calls, which stay open.

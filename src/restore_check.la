@@ -136,7 +136,9 @@ fun started(program: Loaded, registers: Value[], f: Frame, g: Frame): bool {
         },
         // The function value stays in `rA` until the call returns into it.
         .Some(.Apply(a, n)) => a == g.result && g.handler < 0 && match registers[f.base + a as i64] {
-            .Fn(c) => c.function == g.function && c.bound.len + n as i64 == program.functions()[g.function].params() as i64,
+            .Fn(c) => program.number_of(c.name) == Some(
+                g.function,
+            ) && c.bound.len + n as i64 == program.functions()[g.function].params() as i64,
             _ => false,
         },
         _ => false,
@@ -190,14 +192,13 @@ fun check_value(program: Loaded, limit: i64, v: Value): Result<(), string> {
         }
         .Cont(k) => check_continuation(program, limit, k),
         .Fn(c) => {
-            let functions = program.functions();
-            if c.function as i64 >= functions.len {
-                return Err("a function value names function {c.function}, which doesn't exist");
-            }
-            let takes = functions[c.function].params();
+            let f = program.number_of(c.name).ok_or(
+                "a function value names {c.name}, which the program doesn't have",
+            )?;
+            let takes = program.functions()[f].params();
             if c.bound.len > takes as i64 {
                 return Err(
-                    "a function value binds {c.bound.len} arguments, but its function takes {takes}",
+                    "a function value binds {c.bound.len} arguments, but {c.name} takes {takes}",
                 );
             }
             for x of c.bound {

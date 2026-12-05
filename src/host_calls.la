@@ -11,7 +11,8 @@ import bind { Binding };
 import effects { Run };
 import load { Loaded };
 import stops { Fault, Call, Logged };
-import value { Value, broken, script_only };
+import value { Value, holds_continuation };
+import functions;
 
 /** What a host call gives the run: an answer now, or a wait for one. */
 enum Answered {
@@ -90,18 +91,19 @@ impl HostCalls {
      * bound to yield, remembers that `a` waits and gives the call.
      *
      * Errors: `ToHost` when the arguments hold a continuation; `BadAnswer`
-     * when a closure answers with a value that breaks a rule values keep.
+     * when a closure answers with a value that breaks a rule values keep,
+     * or a function value the program can't run.
      */
     fun call(mut self, l: Loaded, run: Run, a: u8, h: u16): Result<Answered, Fault> {
         let c = call_for(l, run, a, h, self.calls);
-        if c.args.iter().any(fun(v) = script_only(v)) {
+        if c.args.iter().any(fun(v) = holds_continuation(v)) {
             return Err(Fault.ToHost(c.name));
         }
         self.calls += 1;
         match self.bindings[h] {
             .Inline(f) => {
                 let answer = f(c.args);
-                match broken(answer) {
+                match functions.foreign(l, answer) {
                     .Some(why) => Err(Fault.BadAnswer(c.name, why)),
                     .None => {
                         self.inline.push(Logged { name: c.name, args: c.args, answer: answer });

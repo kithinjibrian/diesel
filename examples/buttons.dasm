@@ -1,0 +1,18 @@
+; main subscribes on_click with its button's label bound; the host keeps
+; the function value and calls it when the button is clicked.
+;
+;   lughac run examples/host.la -- start examples/buttons.dasm w
+
+.host subscribe 1
+
+.function main 0 2
+    FUNC    r0, on_click
+    LOADK   r1, "ok"
+    BIND    r0, r1, 1           ; on_click with the button's label bound
+    PERFORM r0, subscribe       ; the host keeps it
+    RETNIL
+
+.function on_click 2 3          ; the label, then the event
+    CONCAT  r2, r0, r1
+    PRINT   r2
+    RETNIL

@@ -63,7 +63,7 @@ public enum Fault {
     Unhandled(string),
     /** `RESUME` needs a continuation and got something else; holds its name, the register and its value. */
     NotAContinuation(string, u8, Value),
-    /** A host call's arguments hold a continuation or a function, which the host may not see; holds the operation's name. */
+    /** A host call's arguments hold a continuation, which the host may not see; holds the operation's name. */
     ToHost(string),
     /** `BIND` or `APPLY` needs a function and got something else; holds its name, the register and its value. */
     NotAFunction(string, u8, Value),
@@ -96,7 +96,7 @@ impl Display for Fault {
         .BadAnswer(name, why) => "host function {name} answered with {why}",
         .Unhandled(name) => "{name} was performed, but no handler takes it",
         .NotAContinuation(name, r, v) => "{name} needs a continuation, but r{r} holds {v.kind()} {v}",
-        .ToHost(name) => "a continuation or function was passed to host function {name}, but the host may not see one",
+        .ToHost(name) => "a continuation was passed to host function {name}, but the host may not see one",
         .Unsaveable(why) => "the run can't be saved: {why}",
         .NotAFunction(name, r, v) => "{name} needs a function, but r{r} holds {v.kind()} {v}",
         .Arity(name, takes, given) => "{name} takes {takes} arguments, but was given {given}",
@@ -127,6 +127,8 @@ public enum CallError {
     Arity(string, u16, i64),
     /** An argument breaks a rule values keep; holds the function's name and the rule. */
     BadArgument(string, string),
+    /** What the host would call is no function; holds it. */
+    NotAFunction(Value),
 } with Eq
 
 impl Display for CallError {
@@ -135,6 +137,7 @@ impl Display for CallError {
         .NoFunction(name) => "the program has no function named {name}",
         .Arity(name, takes, given) => "{name} takes {takes} arguments, but was given {given}",
         .BadArgument(name, why) => "an argument to {name} can't be a value: {why}",
+        .NotAFunction(v) => "the host can only call a function, but was given {v.kind()} {v}",
     };
 }
 

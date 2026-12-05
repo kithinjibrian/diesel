@@ -35,16 +35,20 @@ public enum Value {
     Cont(Continuation),
     /**
      * A function, with the first arguments it was given bound: what `FUNC`
-     * and `BIND` make and `APPLY` calls. Holds copies, never changed. Only
-     * a running program makes one, and it never reaches the host.
+     * and `BIND` make and `APPLY` calls. Holds copies, never changed. A
+     * host may keep one and call it, or give it back.
      */
     Fn(Closure),
 } with Key
 
 /** A function as a value: which one, and the arguments bound to its first parameters, in order. */
 public struct Closure {
-    /** The function's number in the program. */
-    function: u16,
+    /**
+     * The function's name: a name, not a number, so the value still means
+     * the same function in a changed program, and two equal values name
+     * the same function wherever they were made.
+     */
+    name: string,
     /** The values bound to its first parameters; never more than it takes. */
     bound: Value[],
 } with Key
@@ -119,7 +123,7 @@ fun inner(v: Value): string = match v {
     .Arr(items) => "[" + items.map(fun(x) = inner(x)).join(", ") + "]",
     .Rec(fields) => "{{" + fields.map(fun(f) = "{f.name}: {inner(f.value)}").join(", ") + "}}",
     .Cont(_) => "<continuation>",
-    .Fn(_) => "<function>",
+    .Fn(c) => "<function {c.name}>",
 };
 
 impl Value {
@@ -157,7 +161,8 @@ const MAX_STRING_BYTES: i64 = 1_048_576;
  * Returns which rule a value from outside breaks, if it breaks one: the
  * rules every value a program makes keeps, and that only values a host
  * may see are given to it. A host's answer is checked with it, since a
- * host's closure can build any value at all.
+ * host's closure can build any value at all. Whether a function value
+ * names a function a program has is the program's to check.
  */
 fun broken(v: Value): Option<string> = broken_at(v, 0);
 
@@ -165,7 +170,21 @@ fun broken_at(v: Value, depth: i64): Option<string> {
     match v {
         .Str(s) | .Err(s) if s.len > MAX_STRING_BYTES => Some("a string over 1 MiB"),
         .Cont(_) => Some("a continuation"),
-        .Fn(_) => Some("a function"),
+        // Bound arguments nest as an array's elements do.
+        .Fn(c) => {
+            if depth >= MAX_DEPTH {
+                return Some("values nested over {MAX_DEPTH} deep");
+            }
+            for x of c.bound {
+                match broken_at(x, depth + 1) {
+                    .Some(why) => {
+                        return Some(why);
+                    }
+                    .None => {}
+                }
+            }
+            None
+        }
         .Arr(items) => {
             if depth >= MAX_DEPTH {
                 return Some("values nested over {MAX_DEPTH} deep");
@@ -208,11 +227,12 @@ fun broken_at(v: Value, depth: i64): Option<string> {
     }
 }
 
-/** Returns whether a value is, or holds, a continuation or a function: what the host may not see. */
-fun script_only(v: Value): bool = match v {
-    .Cont(_) | .Fn(_) => true,
-    .Arr(items) => items.iter().any(fun(x) = script_only(x)),
-    .Rec(fields) => fields.iter().any(fun(f) = script_only(f.value)),
+/** Returns whether a value is, or holds, a continuation: what the host may not see. */
+fun holds_continuation(v: Value): bool = match v {
+    .Cont(_) => true,
+    .Arr(items) => items.iter().any(fun(x) = holds_continuation(x)),
+    .Rec(fields) => fields.iter().any(fun(f) = holds_continuation(f.value)),
+    .Fn(c) => c.bound.iter().any(fun(x) = holds_continuation(x)),
     _ => false,
 };
 

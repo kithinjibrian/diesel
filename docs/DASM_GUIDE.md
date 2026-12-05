@@ -52,7 +52,7 @@ A register holds one of: an integer (64-bit), `true` or `false`, a string, `nil`
 (values by position), a **record** (values by name), an **error** (a failure, with its reason), or
 a **continuation** (the paused rest of a computation, which only a handler is given; it prints as
 `<continuation>`), or a **function** (a function with some of its arguments bound; it prints as
-`<function>`).
+`<function NAME>`).
 
 Only `false`, `nil` and errors count as false in a test. `0` and `""` count as true. An error
 prints as `error: why`; find one with `ISERR` when the reason matters.
@@ -164,8 +164,11 @@ function with arguments bound is a closure:
 - `APPLY` stops the program with `NotAFunction` when the register holds no function, and with
   `Arity` when the arguments, bound and given, aren't as many as the function takes; `BIND` with
   `Arity` when it would bind more.
-- A function value can be stored, passed, returned, given to a handler and saved with a run, but
-  not passed to the host. Two are equal when they hold the same function and equal bound values.
+- A function value can be stored, passed, returned, given to a handler, saved with a run and handed
+  to the host (see callbacks, below). It names its function by name, so two are equal when they
+  name the same function and hold equal bound values, even across a changed script.
+- `FUNC` needs a function with a name of its own: the assembler always gives one, so only a
+  program built by hand can be refused for it (`Unnamed`).
 - `examples/adder.dasm` and `examples/map.dasm`.
 
 ## Patterns
@@ -261,8 +264,43 @@ match vm.run()? {
   records where it started, by name, so a run moved to a changed script starts at the same
   function; a script without it diverges.
 - With the example host: `call PROGRAM RUN NAME [ARG…]` (`examples/orders.dasm`).
-- A script can't hand the host a function value to call later, and an inline host function can't
-  call back into the running VM, yet.
+- An inline host function can't call back into the running VM, yet.
+
+## Callbacks
+
+A script can hand the host a function value, and the host can call it later, as a run of its own:
+
+```
+.host subscribe 1
+
+.function main 0 2
+    FUNC    r0, on_click
+    LOADK   r1, "ok"
+    BIND    r0, r1, 1           ; on_click with the button's label bound
+    PERFORM r0, subscribe       ; the host keeps it
+    RETNIL
+
+.function on_click 2 3          ; the label, then the event
+    CONCAT  r2, r0, r1
+    PRINT   r2
+    RETNIL
+```
+
+```lugha
+let f = call.args[0];                                         // <function on_click>
+let mut vm = Vm.calling_value(l, b, f, [Value.Str(" clicked")])?;   // prints "ok clicked"
+// or host.call_value(text, b, t, a, f, [Value.Str(" clicked")], now)
+```
+
+- Calling a function value is calling its function's name with its bound arguments first, so it
+  is logged, saved and moved to a changed script as a call by name is.
+- Function values cross to the host in a host call's arguments, in answers and in results; a
+  continuation still never does (`ToHost`).
+- One coming from the host is checked against the program: it must name a function the program
+  has, binding no more arguments than it takes. Otherwise an answer is `BadAnswer` and an argument
+  `BadArgument`; something that is no function is `CallError.NotAFunction`.
+- With the example host: `start examples/buttons.dasm RUN` shows the call waiting with
+  `<function on_click>`.
 
 ## Several host calls at once
 

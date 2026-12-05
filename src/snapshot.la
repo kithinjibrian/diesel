@@ -23,7 +23,7 @@ import bind { Binding, Bindings, BindError };
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 11;
+const VERSION: u8 = 12;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;

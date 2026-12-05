@@ -30,6 +30,7 @@ import async_calls { Async, AsyncError };
 import overdue { next_of, collecting };
 import value { Value, broken };
 import vm { Vm };
+import functions;
 import steps { Step, Waiting, Refusal };
 
 /**
@@ -59,6 +60,24 @@ public fun call(
     args: Value[],
     now: i64,
 ): Step = begin(text, b, t, a, Some(Start { name: name, args: args }), now);
+
+/**
+ * Calls function value `f` with `args`, as `call` calls its function's
+ * name with its bound arguments first; one that is no function is
+ * `Refusal.Call`.
+ */
+public fun call_value(
+    text: string,
+    b: Bindings,
+    t: Timers,
+    a: Async,
+    f: Value,
+    args: Value[],
+    now: i64,
+): Step = match functions.unpacked(f, args) {
+    .Ok((name, all)) => call(text, b, t, a, name, all, now),
+    .Err(e) => Step.Refused(Refusal.Call(e)),
+};
 
 /** Starts a run at the entry, or where `from` says, and runs it until it ends or a call waits. */
 fun begin(text: string, b: Bindings, t: Timers, a: Async, from: Option<Start>, now: i64): Step {

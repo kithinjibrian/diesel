@@ -11,7 +11,8 @@
 import bind { Bindings };
 import load { Loaded };
 import stops { Call };
-import value { Value, broken };
+import value { Value };
+import functions;
 
 /** The latest time there is: a deadline past it is taken as never. */
 const NEVER: i64 = 9_223_372_036_854_775_807;
@@ -148,7 +149,7 @@ public fun check(l: Loaded, b: Bindings, t: Timers): Result<(), TimerError> {
         if timer.arg >= host.params as i64 {
             return Err(TimerError.NoArgument(name, timer.arg));
         }
-        match broken(timer.answer) {
+        match functions.foreign(l, timer.answer) {
             .Some(why) => {
                 return Err(TimerError.BadAnswer(name, why));
             }

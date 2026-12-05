@@ -1,0 +1,254 @@
+import diesel.async_calls { Async };
+import diesel.bind { Bindings };
+import diesel.host;
+import diesel.load { Loaded };
+import diesel.runner;
+import diesel.steps { Step, Waiting };
+import diesel.stops { CallError, Fault, RunError, Stop };
+import diesel.timers { Timers };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Callbacks: a script hands the host a function value, and the host calls
+// it later, as a run of its own.
+
+const NOW: i64 = 1_700_000_000;
+
+/** The objective: main subscribes on_click with its label bound. */
+fun buttons_lines(): string[] = [
+    ".host subscribe 1",
+    ".function main 0 2",
+    "    FUNC    r0, on_click",
+    "    LOADK   r1, \"ok\"",
+    "    BIND    r0, r1, 1",
+    "    PERFORM r0, subscribe",
+    "    RETNIL",
+    ".function on_click 2 3",
+    "    CONCAT  r2, r0, r1",
+    "    PRINT   r2",
+    "    RETNIL",
+];
+
+fun buttons(): string = buttons_lines().join("\n");
+
+fun loaded(text: string): Loaded = runner.prepared(text).unwrap();
+
+fun subscribes(): Bindings = Bindings.new().yielding("subscribe");
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+fun output_of(s: Step): string[] = match s {
+    .Ended(o) => o.output,
+    other => panic("expected the run to end, got {other.debug()}"),
+};
+
+/** The function value the objective's main subscribes. */
+fun subscribed(text: string): Value {
+    let w = waiting(host.start(text, subscribes(), Timers.new(), Async.new(), NOW));
+    w.call.args[0]
+}
+
+fun call_value(text: string, f: Value, args: Value[]): Step = host.call_value(
+    text,
+    subscribes(),
+    Timers.new(),
+    Async.new(),
+    f,
+    args,
+    NOW,
+);
+
+@test
+fun the_host_keeps_a_callback_and_calls_it_later() {
+    let w = waiting(host.start(buttons(), subscribes(), Timers.new(), Async.new(), NOW));
+    assert_eq(w.call.name, "subscribe");
+    assert_eq("{w.call.args[0]}", "<function on_click>");
+    let f = w.call.args[0];
+    let ended = host.answer(
+        buttons(),
+        subscribes(),
+        Timers.new(),
+        Async.new(),
+        w.run,
+        w.log,
+        0,
+        Value.Nil,
+        NOW,
+    );
+    assert_eq(output_of(ended), []);
+    assert_eq(output_of(call_value(buttons(), f, [Value.Str(" clicked")])), ["ok clicked"]);
+}
+
+@test
+fun calling_a_function_value_puts_its_bound_arguments_first() {
+    let f = subscribed(buttons());
+    let mut m = Vm.calling_value(loaded(buttons()), subscribes(), f, [Value.Str("!")]).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["ok!"]);
+}
+
+@test
+fun calling_something_that_is_no_function_or_with_too_few_arguments_is_refused() {
+    let l = loaded(buttons());
+    match Vm.calling_value(l, subscribes(), Value.Int(3), []) {
+        .Err(e) => assert_eq(e, CallError.NotAFunction(Value.Int(3))),
+        .Ok(_) => panic("expected it refused"),
+    }
+    assert_eq(
+        "{CallError.NotAFunction(Value.Int(3))}",
+        "the host can only call a function, but was given int 3",
+    );
+    match Vm.calling_value(l, subscribes(), subscribed(buttons()), []) {
+        .Err(e) => assert_eq(e, CallError.Arity("on_click", 2, 1)),
+        .Ok(_) => panic("expected it refused"),
+    }
+}
+
+/** Gives an inline host function a function value and applies what it answers. */
+fun passes_through(): string = [
+    ".host echo 1",
+    ".function main 0 2",
+    "    FUNC    r0, double",
+    "    PERFORM r0, echo",
+    "    LOADK   r1, 21",
+    "    APPLY   r0, 1",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function double 1 2",
+    "    ADD     r1, r0, r0",
+    "    RET     r1",
+].join("\n");
+
+@test
+fun a_function_value_is_an_inline_functions_argument_and_answer() {
+    let b = Bindings.new().inline("echo", fun(args: Value[]): Value = args[0]);
+    let mut m = Vm.new(loaded(passes_through()), b).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["42"]);
+}
+
+/** Waits on `ask`, then applies what the host answered to 21. */
+fun asks(): string = [
+    ".host ask 0",
+    ".function main 0 2",
+    "    PERFORM r0, ask",
+    "    LOADK   r1, 21",
+    "    APPLY   r0, 1",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function double 1 2",
+    "    ADD     r1, r0, r0",
+    "    RET     r1",
+    ".function add 2 3",
+    "    ADD     r2, r0, r1",
+    "    RET     r2",
+].join("\n");
+
+fun answered(answer: Value): Result<Stop, RunError> {
+    let mut m = Vm.new(loaded(asks()), Bindings.new().yielding("ask")).unwrap();
+    let _ = m.run();
+    m.resume(answer)
+}
+
+/** A function value of `name` with `bound` arguments, made by running a program that returns one. */
+fun made(name: string, bound: i64): Value {
+    let mut lines = [".function main 0 3", "    FUNC    r0, " + name, "    LOADK   r1, 1"];
+    for _ in 0..bound {
+        lines.push("    BIND    r0, r1, 1");
+    }
+    lines.push("    RET     r0");
+    for line of [
+        ".function double 1 2",
+        "    RET     r0",
+        ".function add 2 3",
+        "    RET     r0",
+        ".function triple 3 4",
+        "    RET     r0",
+    ] {
+        lines.push(line);
+    }
+    let mut m = Vm.new(loaded(lines.join("\n")), Bindings.new()).unwrap();
+    match m.run() {
+        .Ok(.Done(v)) => v,
+        other => panic("expected a function value, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_host_answer_holding_a_function_value_is_checked_against_the_program() {
+    assert_eq(answered(made("double", 0)), Ok(Stop.Done(Value.Nil)));
+    match answered(made("triple", 0)) {
+        .Err(e) => assert_eq(
+            e.fault,
+            Fault.BadAnswer("ask", "a function named triple, which the program doesn't have"),
+        ),
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_function_value_with_more_bound_than_this_program_takes_is_refused() {
+    // In `made`'s program triple takes 3; a program whose triple takes 1 can't take it with 2 bound.
+    let one = [
+        ".host ask 0",
+        ".function main 0 2",
+        "    PERFORM r0, ask",
+        "    RETNIL",
+        ".function triple 1 2",
+        "    RET     r0",
+    ].join("\n");
+    let mut m = Vm.new(loaded(one), Bindings.new().yielding("ask")).unwrap();
+    let _ = m.run();
+    match m.resume(made("triple", 2)) {
+        .Err(e) => assert_eq(
+            e.fault,
+            Fault.BadAnswer("ask", "a function value binds 2 arguments, but triple takes 1"),
+        ),
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+@test
+fun a_call_holding_a_function_value_is_rebuilt_from_its_log() {
+    let w = waiting(host.start(buttons(), subscribes(), Timers.new(), Async.new(), NOW));
+    let lost = Waiting {
+        call: w.call,
+        run: [],
+        log: w.log,
+        printed: w.printed,
+        rebuilt: w.rebuilt,
+        due: w.due,
+        pending: w.pending,
+    };
+    let s = host.answer(
+        buttons(),
+        subscribes(),
+        Timers.new(),
+        Async.new(),
+        lost.run,
+        lost.log,
+        0,
+        Value.Nil,
+        NOW,
+    );
+    assert_eq(output_of(s), []);
+}
+
+@test
+fun a_callback_still_works_after_its_functions_number_moves() {
+    let f = subscribed(buttons());
+    // A changed script: a function before on_click moves its number.
+    let old = buttons_lines();
+    let mut lines: string[] = [];
+    for k in 0..old.len {
+        if k == 7 {
+            lines.push(".function first 0 1");
+            lines.push("    RETNIL");
+        }
+        lines.push(old[k]);
+    }
+    assert_eq(output_of(call_value(lines.join("\n"), f, [Value.Str("?")])), ["ok?"]);
+}

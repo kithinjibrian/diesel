@@ -57,7 +57,8 @@ fun put_len(mut out: u8[], n: i64) {
  * Adds a value: its tag, then 8 bytes for an int, the text for a string,
  * or the count and each part for an array or a record, a field as its name
  * then its value; for a continuation, its waiting register, its frames and
- * its registers.
+ * its registers; for a function value, its function's name and its bound
+ * values.
  */
 fun put_value(mut out: u8[], v: Value) {
     match v {
@@ -105,7 +106,7 @@ fun put_value(mut out: u8[], v: Value) {
         }
         .Fn(c) => {
             out.push(TAG_FN);
-            put_u16(mut out, c.function);
+            put_text(mut out, c.name);
             put_len(mut out, c.bound.len);
             for v of c.bound {
                 put_value(mut out, v);
@@ -273,11 +274,13 @@ impl Reader {
             Ok(Value.Cont(Continuation { frames: frames, registers: registers, at: at }))
         }
         // Bound arguments nest as an array's elements do.
-        t if t == TAG_FN && conts >= 0 => {
+        // A function value is its name, so a call log, which has no
+        // program, can hold one; who reads it checks it against one.
+        t if t == TAG_FN => {
             if depth >= MAX_DEPTH {
                 return Err(ReadError.BadValue("values nest over {MAX_DEPTH} deep"));
             }
-            let function = self.short()?;
+            let name = self.text()?;
             let n = self.len()?;
             if n > MAX_BOUND {
                 return Err(ReadError.BadValue("a function has over {MAX_BOUND} arguments bound"));
@@ -286,7 +289,7 @@ impl Reader {
             for _ in 0..n {
                 bound.push(self.nested(depth + 1, conts)?);
             }
-            Ok(Value.Fn(Closure { function: function, bound: bound }))
+            Ok(Value.Fn(Closure { name: name, bound: bound }))
         }
         t if t == TAG_ARR || t == TAG_REC => {
             if depth >= MAX_DEPTH {

@@ -192,11 +192,11 @@ fun a_call_saved_before_it_starts_and_while_it_waits_restores() {
 }
 
 @test
-fun a_fresh_call_holding_a_script_only_value_is_refused() {
+fun a_fresh_call_holding_a_continuation_is_refused() {
     let fresh = calling(tools(), Bindings.new(), "double", [Value.Int(5)]);
     let b = snapshot.save(fresh).unwrap();
-    // Int 5 is tag 3 and eight bytes; a function value with nothing bound is
-    // tag 9, a function number (2 bytes) and a count (4 bytes).
+    // Int 5 is tag 3 and eight bytes; a continuation with nothing in it is
+    // tag 8, its waiting register, and two counts (4 bytes each).
     let five: u8[] = [3, 5, 0, 0, 0, 0, 0, 0, 0];
     let mut at: i64 = -1;
     for i in 0..b.len - 9 {
@@ -213,8 +213,8 @@ fun a_fresh_call_holding_a_script_only_value_is_refused() {
     for i in 0..at {
         changed.push(b[i]);
     }
-    let function: u8[] = [9, 1, 0, 0, 0, 0, 0];
-    for x of function {
+    let continuation: u8[] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for x of continuation {
         changed.push(x);
     }
     for i in at + 9..b.len {

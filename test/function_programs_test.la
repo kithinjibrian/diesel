@@ -87,3 +87,20 @@ fun apply_reading_past_the_window_is_refused() {
     let fits = with_functions([function(0, 3, [Instr.Apply(0, 2), Instr.RetNil])]);
     assert(load.load(fits).is_ok());
 }
+
+@test
+fun func_of_a_function_without_a_name_of_its_own_is_refused() {
+    let code = [function(0, 1, [Instr.Func(0, 1), Instr.RetNil]), function(0, 1, [Instr.RetNil])];
+    let nameless = with_functions(code);
+    assert_eq(error_of(nameless), LoadError {
+        function: 0,
+        at: Some(0),
+        problem: Problem.Unnamed(1),
+    });
+    let mut shared = with_functions(code);
+    shared.names = ["f", "f"];
+    assert_eq(error_of(shared).problem, Problem.Unnamed(1));
+    let mut named = with_functions(code);
+    named.names = ["main", "f"];
+    assert(load.load(named).is_ok());
+}

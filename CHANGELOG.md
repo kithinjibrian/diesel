@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## A script hands the host a function value, and the host calls it later
+
+- A function value can go to the host: in a host call's arguments, as an answer, and as a result.
+  `Vm.calling_value(l, b, f, args)` and `host.call_value(…)` call one, as calling its function's
+  name with its bound arguments first (`examples/buttons.dasm`).
+- A function value names its function by name, so it still works after the script changes and
+  its function's number moves. It prints as `<function NAME>`.
+- One from the host is checked against the program: a name it lacks, or more bound than the
+  function takes, is `BadAnswer` or `BadArgument`; something that is no function is
+  `CallError.NotAFunction`.
+- `load` refuses a `FUNC` of a function without a name of its own (`Unnamed`); assembled programs
+  always have one.
+- Saved runs are version 12. A call log may hold function values; its format is unchanged.
+- `ToHost` is now only for continuations. Not yet: calls into a running VM.
+
 ## A host calls a script's function by name, as a run of its own
 
 - `Vm.calling(l, b, name, args)` makes a run that starts at function `name` with `args`; it waits

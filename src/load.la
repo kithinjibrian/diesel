@@ -25,8 +25,10 @@ public struct Loaded {
     private handlers: Handler[],
     private entry: u16,
     private fingerprint: u8[],
-    /** Each function's name, for messages; running never reads it. */
+    /** Each function's name, for messages and for finding a function value's function. */
     private names: string[],
+    /** Each name's function, the first when two share one. */
+    private numbers: Map<string, u16>,
 } with Eq
 
 /** A function whose code `load` has checked and decoded. */
@@ -56,14 +58,7 @@ impl Loaded {
     public fun fingerprint(self): u8[] = self.fingerprint;
 
     /** Returns the number of the function named `name`, if one is. */
-    fun number_of(self, name: string): Option<u16> {
-        for n in 0..self.names.len {
-            if self.names[n] == name && n < self.functions.len {
-                return Some(n.truncate<u16>());
-            }
-        }
-        None
-    }
+    fun number_of(self, name: string): Option<u16> = self.numbers.get(name);
 
     /** Returns function `n`'s name, for a message: `function N` when it has none. */
     fun name_of(self, n: u16): string = if (n as i64) < self.names.len && self.names[n] != "" {
@@ -114,6 +109,12 @@ public enum Problem {
     JumpOutside(i64),
     /** A `CALL` names a function that doesn't exist; holds its number. */
     NoFunction(u16),
+    /**
+     * A `FUNC` names a function without a name of its own, none or one
+     * another function shares, so a function value couldn't find it again;
+     * holds its number.
+     */
+    Unnamed(u16),
     /**
      * A `CALL`'s, `HANDLE`'s or `PERFORM`'s arguments, `RESUME`'s two
      * registers, `BIND`'s values or `APPLY`'s function and arguments, run
@@ -167,6 +168,7 @@ impl Display for Problem {
         .NoConstant(k) => "constant k{k} doesn't exist",
         .JumpOutside(to) => "the jump lands at {to}, outside the function's code",
         .NoFunction(f) => "function f{f} doesn't exist",
+        .Unnamed(f) => "function f{f} has no name of its own, so it can't be a value",
         .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
         .ConstantTooLong(k) => "constant k{k} is a string over 1 MiB",
         .NoOp(op) => "operation o{op} doesn't exist",
@@ -262,7 +264,28 @@ public fun load(p: Program): Result<Loaded, LoadError> {
         entry: p.entry,
         fingerprint: fingerprint.fingerprint(p),
         names: p.names,
+        numbers: numbers(p),
     })
+}
+
+/** Returns each of the functions' names with its function's number, the first when two share one. */
+private fun numbers(p: Program): Map<string, u16> {
+    let mut map: Map<string, u16> = Map {};
+    for n in 0..p.names.len {
+        if n < p.functions.len && p.names[n] != "" && !map.has(p.names[n]) {
+            map[p.names[n]] = n.truncate<u16>();
+        }
+    }
+    map
+}
+
+/** Returns whether function `f` has a name no other function shares. */
+private fun named(p: Program, f: u16): bool {
+    if f as i64 >= p.names.len || p.names[f] == "" {
+        return false;
+    }
+    let name = p.names[f];
+    p.names.iter().filter(fun(n) = n == name).count() == 1
 }
 
 /**
@@ -398,6 +421,8 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
         .Resume(a) => fits(a, 2, f),
         .Func(_, callee) => if callee as i64 >= p.functions.len {
             Err(Problem.NoFunction(callee))
+        } else if !named(p, callee) {
+            Err(Problem.Unnamed(callee))
         } else {
             Ok(())
         },
