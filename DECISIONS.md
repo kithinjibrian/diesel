@@ -27,23 +27,15 @@ fault after too many instructions without a stop, and if so, how many, and shoul
 to set it? An embedded script's host usually wants a budget, but a long computation may be
 legitimate.
 
-### Concurrency
+### Waiting on several host calls at once
 
-`GATHER`, which sent several asks of one read at once, is gone with effects. How should a script
-wait on several host calls at once: coroutines in the VM, several calls waiting in the log, or
-something the host does on the script's behalf? Nothing that depends on it is built until it is
-settled.
-
-Effect handlers narrow it: a script can now build generators, coroutines and its own scheduler
-from continuations, all within one run. What stays open is waiting on several host calls at once,
-and running on several CPU cores, which continuations alone don't give.
-
-What earlier work found: several threads of control in one run would be stackful fibers, each with
-its own frames, since a run already suspends with its whole stack and diesel has no compiler to
-turn functions into state machines. Their cost is determinism: the order answers arrive in becomes
-an input, so the log would record which fiber resumed on which answer, and replay would follow
-that schedule. Waiting for the first of several answers (a race) is a smaller case of the same
-question.
+A diesel program runs on one thread (decision 51), so a script waits on several host calls through
+the host: how should a host operation start work and let the script collect answers in whatever
+order they arrive? The direction found so far needs no change to the VM: an inline operation that
+starts the work and answers a ticket, and a yielding one that answers whichever started call
+finished first. The call log records those answers in arrival order, so replay stays exact; the
+host library would track what is in flight and rebuild it from the log. A fiber scheduler built
+from handlers can hide the tickets from the script. Settled by its PRP.
 
 ---
 
@@ -1406,4 +1398,31 @@ is set where bytes from outside are read.
 
 **Rules out, for now:** continuations to or from the host, and sharing a continuation stored
 twice in the bytes.
+
+### 51. A diesel program runs on one thread; parallelism belongs to the host
+
+**Decision:** A run is one thread of control. Concurrency inside a script is fibers it builds from
+effect handlers, which interleave and never run at once. Waiting on several host calls at once is
+done through the host, which may run the work behind them in parallel on its own tasks; the
+script collects the answers one at a time, in an order the call log records. A script can't run
+its own code on several cores, and diesel adds no threads, shared memory or locks.
+
+**Why:**
+- **Exact replay, saved runs and moving a run to changed code** all rest on a run being one
+  deterministic sequence. Threads inside a run would make timing an input everywhere, not only at
+  the host boundary.
+- **Embedded scripts mostly wait** on fetches, people and files. Parallel waiting in the host, in
+  Lugha with its tasks, is where cores pay off, as in Lua, JavaScript and asyncio.
+- **Fibers from handlers** give interleaving, the interesting part of concurrency, without data
+  races, and building them from one primitive is what diesel is for.
+- **It can be widened later without breaking anything:** separate runs that share nothing and pass
+  values through the host could be added without changing what one run means. Taking shared-memory
+  threads away later would break every program that relied on them.
+
+**The trade:** a single script can't speed up its own heavy computation across cores; it must ask
+the host to do the work, or the host runs several scripts. Right for a scripting VM, wrong for a
+numerical language.
+
+**Rules out, for now:** threads, shared memory or locks in the VM, and parallel runs started by a
+script.
 
