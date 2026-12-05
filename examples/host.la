@@ -179,10 +179,8 @@ fun timers_of(spec: string): Result<Timers, string> {
 fun keep(console: Console, dir: Dir, program: string, run: string, step: Step): i32 {
     let ok = match step {
         .Waiting(w) => put(dir, "{run}.log", w.log) && put(dir, "{run}.run", w.run),
-        .Ended(_) => {
-            let _ = dir.remove_file("{run}.run");
-            dir.remove_file("{run}.log").is_ok()
-        }
+        // The run first: if removing the log then fails, the log alone still rebuilds it.
+        .Ended(_) => gone(dir, "{run}.run") && gone(dir, "{run}.log"),
         .Refused(_) => true,
     };
     if !ok {
@@ -191,6 +189,12 @@ fun keep(console: Console, dir: Dir, program: string, run: string, step: Step): 
     }
     report(console, program, run, step)
 }
+
+/**
+ * Removes file `name`, and returns whether it is gone: a run that ended
+ * before it ever waited never wrote one.
+ */
+fun gone(dir: Dir, name: string): bool = dir.remove_file(name).is_ok() || !dir.exists(name);
 
 /** Writes `bytes` to `name` aside, then renames it into place; returns whether both worked. */
 fun put(dir: Dir, name: string, bytes: u8[]): bool = dir.write_bytes(
