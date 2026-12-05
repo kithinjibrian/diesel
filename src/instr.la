@@ -313,101 +313,102 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
     let a = a_of(w);
     let b = b_of(w);
     let c = c_of(w);
-    match op_of(w) {
-        op if op == OP_MOVE => {
+    let op = op_of(w);
+    match op {
+        == OP_MOVE => {
             unused(op, c)?;
             Ok(Instr.Move(a, b))
         }
-        op if op == OP_LOADK => Ok(Instr.LoadK(a, bx_of(w))),
-        op if op == OP_LOADNIL => {
+        == OP_LOADK => Ok(Instr.LoadK(a, bx_of(w))),
+        == OP_LOADNIL => {
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.LoadNil(a))
         }
-        op if op == OP_LOADBOOL => {
+        == OP_LOADBOOL => {
             unused(op, c)?;
             Ok(Instr.LoadBool(a, boolean(b)?))
         }
-        op if op == OP_ADD => Ok(Instr.Add(a, b, c)),
-        op if op == OP_SUB => Ok(Instr.Sub(a, b, c)),
-        op if op == OP_MUL => Ok(Instr.Mul(a, b, c)),
-        op if op == OP_DIV => Ok(Instr.Div(a, b, c)),
-        op if op == OP_MOD => Ok(Instr.Mod(a, b, c)),
-        op if op == OP_NEG => {
+        == OP_ADD => Ok(Instr.Add(a, b, c)),
+        == OP_SUB => Ok(Instr.Sub(a, b, c)),
+        == OP_MUL => Ok(Instr.Mul(a, b, c)),
+        == OP_DIV => Ok(Instr.Div(a, b, c)),
+        == OP_MOD => Ok(Instr.Mod(a, b, c)),
+        == OP_NEG => {
             unused(op, c)?;
             Ok(Instr.Neg(a, b))
         }
-        op if op == OP_EQ => Ok(Instr.Eq(a, b, c)),
-        op if op == OP_LT => Ok(Instr.Lt(a, b, c)),
-        op if op == OP_LE => Ok(Instr.Le(a, b, c)),
-        op if op == OP_NOT => {
+        == OP_EQ => Ok(Instr.Eq(a, b, c)),
+        == OP_LT => Ok(Instr.Lt(a, b, c)),
+        == OP_LE => Ok(Instr.Le(a, b, c)),
+        == OP_NOT => {
             unused(op, c)?;
             Ok(Instr.Not(a, b))
         }
-        op if op == OP_JMP => Ok(Instr.Jmp(sj_of(w))),
-        op if op == OP_JMPF => Ok(Instr.JmpF(a, sbx_of(w))),
-        op if op == OP_PRINT => {
+        == OP_JMP => Ok(Instr.Jmp(sj_of(w))),
+        == OP_JMPF => Ok(Instr.JmpF(a, sbx_of(w))),
+        == OP_PRINT => {
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.Print(a))
         }
-        op if op == OP_CALL => Ok(Instr.Call(a, bx_of(w))),
-        op if op == OP_RET => {
+        == OP_CALL => Ok(Instr.Call(a, bx_of(w))),
+        == OP_RET => {
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.Ret(a))
         }
-        op if op == OP_RETNIL => {
+        == OP_RETNIL => {
             unused(op, a)?;
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.RetNil)
         }
-        op if op == OP_PERFORM => Ok(Instr.Perform(a, bx_of(w))),
-        op if op == OP_CONCAT => Ok(Instr.Concat(a, b, c)),
-        op if op == OP_LEN => {
+        == OP_PERFORM => Ok(Instr.Perform(a, bx_of(w))),
+        == OP_CONCAT => Ok(Instr.Concat(a, b, c)),
+        == OP_LEN => {
             unused(op, c)?;
             Ok(Instr.Len(a, b))
         }
-        op if op == OP_STR => {
+        == OP_STR => {
             unused(op, c)?;
             Ok(Instr.Str(a, b))
         }
-        op if op == OP_ISERR => {
+        == OP_ISERR => {
             unused(op, c)?;
             Ok(Instr.IsErr(a, b))
         }
-        op if op == OP_NEWARR || op == OP_NEWREC => {
+        == OP_NEWARR | == OP_NEWREC => {
             unused(op, b)?;
             unused(op, c)?;
             Ok(if op == OP_NEWARR { Instr.NewArr(a) } else { Instr.NewRec(a) })
         }
-        op if op == OP_APPEND => {
+        == OP_APPEND => {
             unused(op, c)?;
             Ok(Instr.Append(a, b))
         }
-        op if op == OP_GETI => Ok(Instr.GetI(a, b, c)),
-        op if op == OP_SETI => Ok(Instr.SetI(a, b, c)),
-        op if op == OP_SETF => Ok(Instr.SetF(a, b, c)),
-        op if op == OP_GETF => Ok(Instr.GetF(a, b, c)),
-        op if op == OP_HASF => Ok(Instr.HasF(a, b, c)),
-        op if op == OP_HANDLE => Ok(Instr.Handle(a, bx_of(w))),
-        op if op == OP_RESUME => {
+        == OP_GETI => Ok(Instr.GetI(a, b, c)),
+        == OP_SETI => Ok(Instr.SetI(a, b, c)),
+        == OP_SETF => Ok(Instr.SetF(a, b, c)),
+        == OP_GETF => Ok(Instr.GetF(a, b, c)),
+        == OP_HASF => Ok(Instr.HasF(a, b, c)),
+        == OP_HANDLE => Ok(Instr.Handle(a, bx_of(w))),
+        == OP_RESUME => {
             unused(op, b)?;
             unused(op, c)?;
             Ok(Instr.Resume(a))
         }
-        op if op == OP_FUNC => Ok(Instr.Func(a, bx_of(w))),
-        op if op == OP_BIND => Ok(Instr.Bind(a, b, c)),
-        op if op == OP_APPLY => {
+        == OP_FUNC => Ok(Instr.Func(a, bx_of(w))),
+        == OP_BIND => Ok(Instr.Bind(a, b, c)),
+        == OP_APPLY => {
             unused(op, c)?;
             Ok(Instr.Apply(a, b))
         }
-        op if op == OP_TCALL => Ok(Instr.TailCall(a, bx_of(w))),
-        op if op == OP_TAPPLY => {
+        == OP_TCALL => Ok(Instr.TailCall(a, bx_of(w))),
+        == OP_TAPPLY => {
             unused(op, c)?;
             Ok(Instr.TailApply(a, b))
         }
-        op => Err(DecodeError.UnknownOpcode(op)),
+        _ => Err(DecodeError.UnknownOpcode(op)),
     }
 }

@@ -174,10 +174,10 @@ fun constant(v: Value): string = match v {
         let mut out = "\"";
         for c of s.chars() {
             out = out + match c {
-                e if e == '"' => "\\\"",
-                e if e == '\\' => "\\\\",
-                e if e == '\n' => "\\n",
-                e if e == '\t' => "\\t",
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                '\n' => "\\n",
+                '\t' => "\\t",
                 _ => "{c}",
             };
         }
