@@ -1,0 +1,35 @@
+; pick asks for a number and multiplies it by 10. The handler resumes the
+; same paused pick three times, with 1, 2 and 3, and collects what each
+; run returns. Prints: [10, 20, 30]
+
+.effect choose 0
+
+.handler all pick
+.on choose every
+
+.function main 0 1
+    HANDLE  r0, all
+    PRINT   r0                  ; [10, 20, 30]
+    RETNIL
+
+.function pick 0 2
+    PERFORM r0, choose          ; 1, then 2, then 3
+    LOADK   r1, 10
+    MUL     r0, r0, r1
+    RET     r0
+
+.function every 1 4             ; the paused rest of pick in r0
+    NEWARR  r1                  ; the results
+    MOVE    r2, r0
+    LOADK   r3, 1
+    RESUME  r2                  ; r2 = pick's result with 1
+    APPEND  r1, r2
+    MOVE    r2, r0              ; the continuation is unchanged: resume it again
+    LOADK   r3, 2
+    RESUME  r2
+    APPEND  r1, r2
+    MOVE    r2, r0
+    LOADK   r3, 3
+    RESUME  r2
+    APPEND  r1, r2
+    RET     r1

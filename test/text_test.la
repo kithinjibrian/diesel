@@ -43,7 +43,7 @@ fun a_program_builds_a_message_and_sends_it() {
         "    PRINT   r2",
         "    LOADK   r0, \"ann@example.com\"",
         "    MOVE    r1, r2",
-        "    CALLH   r0, email",
+        "    PERFORM r0, email",
         "    RETNIL",
     ];
     let l = load.load(assembler.assemble(lines.join("\n")).unwrap()).unwrap();
@@ -209,7 +209,7 @@ fun strings_survive_saving_a_run_and_its_call_log() {
         ".function main 0 2",
         "    LOADK r0, \"héllo\"",
         "    LOADK r1, \"kept\"",
-        "    CALLH r0, send",
+        "    PERFORM r0, send",
         "    CONCAT r0, r1, r0",
         "    RET r0",
     ];

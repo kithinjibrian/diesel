@@ -1,7 +1,7 @@
 /**
  * Reads single pieces of an assembly line: a register, a `true` or
- * `false`, a count, a name, the operand list, the end of the line, and
- * builds the error for a token.
+ * `false`, a count, a name, a function, the operand list, the end of the
+ * line, and builds the error for a token.
  *
  * Knows nothing about functions, labels or the program being built: the
  * reader in `asm_reader` puts the pieces together.
@@ -115,6 +115,33 @@ fun expect_end(tokens: Token[], at: i64, end: i64): Result<(), AsmError> {
         );
     }
     Ok(())
+}
+
+/** The function a `CALL`, `.handler` or `.on` names. */
+enum Callee {
+    /** By name, with the token that named it, for errors. */
+    Named(string, Token),
+    /** By number, written `fN`. */
+    Number(u16),
+}
+
+/** Returns the function a `CALL`, `.handler` or `.on` names: by name, or `fN`. */
+fun callee(t: Token): Result<Callee, AsmError> {
+    match t.kind {
+        .Name(word) if word.starts_with("f") && numbered(word).is_some() => {
+            match numbered(word).unwrap_or(-1).try_into<u16>() {
+                .Some(n) => {
+                    return Ok(Callee.Number(n));
+                }
+                .None => {}
+            }
+        }
+        .Name(word) if is_name(word) => {
+            return Ok(Callee.Named(word, t));
+        }
+        _ => {}
+    }
+    Err(fail(t, AsmProblem.Expected("a function, by name or as f0 to f65535", "{t.kind}")))
 }
 
 /** Returns an error at a token's position. */

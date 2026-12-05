@@ -34,6 +34,10 @@ wait on several host calls at once: coroutines in the VM, several calls waiting 
 something the host does on the script's behalf? Nothing that depends on it is built until it is
 settled.
 
+Effect handlers narrow it: a script can now build generators, coroutines and its own scheduler
+from continuations, all within one run. What stays open is waiting on several host calls at once,
+and running on several CPU cores, which continuations alone don't give.
+
 What earlier work found: several threads of control in one run would be stackful fibers, each with
 its own frames, since a run already suspends with its whole stack and diesel has no compiler to
 turn functions into state machines. Their cost is determinism: the order answers arrive in becomes
@@ -1339,3 +1343,47 @@ what a call does to the world belong to hosts, not to the VM.
 
 **Rules out, for now:** durability rules in the VM or its host library, and a front end until a
 language needs one. The retired work is kept in git, tagged `durable-lab`.
+
+### 48. diesel is Lugha's laboratory for ideas Lugha doesn't allow
+
+**Decision:** diesel stays an embeddable scripting VM for Lugha, and is also where Lugha's
+developer tries ideas Lugha's own design keeps out: more expressive primitives, such as effect
+handlers and continuations as values. When two primitives would serve, diesel prefers the more
+expressive one. This replaces the purpose of decision 47, a Lua for Lugha and nothing more; its
+machinery (host calls, saved runs, replay, moving runs to changed code, deadlines) stands.
+
+**Why:** Lugha is small and plain on purpose, and that restraint is right for it. A VM written in
+Lugha, with no users to break, is the cheapest place to find out what the things Lugha leaves out
+are worth, and what a language built on them would feel like.
+
+**Rules out, for now:** a front end until an experiment needs one; any primitive that can't be
+checked at load or that would let bad bytecode crash the VM.
+
+### 49. A script handles operations with deep, multi-shot effect handlers; the host is the outermost handler
+
+**Decision:** A program declares operations, `.effect NAME N` for those its own handlers take and
+`.host NAME N` for those the host takes when no handler does, in one section. `HANDLE rA, h` calls
+handler `h`'s body with the handler around it. `PERFORM rA, op` finds the nearest frame whose
+handler has a clause for `op`; that frame and every frame above it become a continuation, a value,
+and the clause function runs in their place, given the operation's arguments and the
+continuation, its result landing where `HANDLE`'s would. `RESUME rA` puts the continuation's frames
+back, still under their handler (deep), with the value in `rA+1`; the continuation is unchanged,
+so it can be resumed again (multi-shot). An `.effect` no handler takes is a fault; a `.host` one
+goes to the host's binding as before. A continuation may not reach the host, and a run holding one
+can't be saved yet. This amends decision 45: `CALLH` becomes `PERFORM`, and host functions become
+host operations.
+
+**Why:**
+- **One primitive gives many models:** exceptions (a clause that never resumes), generators and
+  coroutines (a clause that keeps the continuation), backtracking (resuming more than once), and
+  mocks of host calls (a handler on a `.host` operation), each built by a language, not the VM.
+- **Deep handlers,** as in OCaml and Koka, so a resumed computation's later operations reach the
+  same handler without reinstalling it.
+- **Multi-shot is nearly free here:** values never change, so resuming twice copies frames and
+  registers, nothing more.
+- **The host as the outermost handler** keeps one way to perform an operation, whoever answers it,
+  and keeps host bindings checked before the program runs.
+
+**Rules out, for now:** closures as clauses, return clauses, shallow handlers, saving
+continuations (they need their frames checked on restore), and any change to the call log or
+replay.

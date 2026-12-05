@@ -1,0 +1,24 @@
+; greet asks for a name; the handler around it answers "Ann", and greet
+; carries on as if the answer had always been there. Prints: hi Ann
+
+.effect ask 1
+
+.handler fixed greet
+.on ask fixed_ask
+
+.function main 0 1
+    HANDLE  r0, fixed           ; call greet with the handler around it
+    PRINT   r0                  ; hi Ann
+    RETNIL
+
+.function greet 0 2
+    LOADK   r0, "name?"
+    PERFORM r0, ask             ; greet pauses; fixed_ask runs
+    LOADK   r1, "hi "
+    CONCAT  r0, r1, r0
+    RET     r0
+
+.function fixed_ask 2 3         ; ask's argument, then the paused rest of greet
+    LOADK   r2, "Ann"
+    RESUME  r1                  ; greet carries on with "Ann"; r1 = what greet returned
+    RET     r1                  ; HANDLE's result

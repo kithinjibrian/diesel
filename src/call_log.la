@@ -126,7 +126,7 @@ impl CallLog {
             .Some(c) => {
                 out.push(1);
                 put_i64(mut out, c.seq);
-                put_u16(mut out, c.host);
+                put_u16(mut out, c.op);
                 put_text(mut out, c.name);
                 put_values(mut out, c.args);
                 put_i64(mut out, self.waiting_since);
@@ -207,11 +207,11 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         0 => None,
         1 => {
             let seq = read(r.int())?;
-            let host = read(r.short())?;
+            let op = read(r.short())?;
             let name = read(r.text())?;
             let args = get_values(mut r)?;
             since = read(r.int())?;
-            Some(Call { seq: seq, host: host, name: name, args: args })
+            Some(Call { seq: seq, op: op, name: name, args: args })
         }
         t => {
             return Err(LogRestoreError.BadTag("the waiting call", t));

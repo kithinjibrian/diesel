@@ -17,17 +17,17 @@ fun refund_with(amount: string, emailing: bool): string {
         "",
         ".function main 0 3",
         "    LOADK   r0, " + amount,
-        "    CALLH   r0, approve",
+        "    PERFORM r0, approve",
         "    JMPF    r0, declined",
         "    LOADK   r1, 8812",
         "    LOADK   r2, 400",
-        "    CALLH   r2, fee",
-        "    CALLH   r1, refund",
+        "    PERFORM r2, fee",
+        "    PERFORM r1, refund",
         "    PRINT   r1",
     ];
     if emailing {
         lines.push("    LOADK   r1, 8812");
-        lines.push("    CALLH   r1, email");
+        lines.push("    PERFORM r1, email");
     }
     for l of ["    RETNIL", "declined:", "    PRINT   r0", "    RETNIL"] {
         lines.push(l);

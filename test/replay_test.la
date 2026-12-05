@@ -25,12 +25,12 @@ fun refund_text(before: string[], refund: string, after: string[]): string {
     }
     for l of [
         "    LOADK  r0, 400",
-        "    CALLH  r0, fee",
-        "    CALLH  r0, approve",
+        "    PERFORM r0, fee",
+        "    PERFORM r0, approve",
         "    JMPF   r0, done",
         "    LOADK  r1, 8812",
         "    LOADK  r2, " + refund,
-        "    CALLH  r1, refund",
+        "    PERFORM r1, refund",
     ] {
         lines.push(l);
     }
@@ -126,7 +126,7 @@ fun a_moved_run_is_bound_with_the_hosts_bindings() {
 @test
 fun code_changed_after_the_runs_point_moves_it() {
     let (_, log) = paused(original(), [yes()]);
-    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    CALLH  r1, email"]);
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    PERFORM r1, email"]);
     let c = moved(replay.replay(loaded(changed), bound(), log)).waiting().unwrap();
     assert_eq((c.name, c.seq), ("refund", 2));
 }
@@ -154,7 +154,7 @@ fun an_argument_changed_at_an_answered_call_diverges() {
 @test
 fun a_call_inserted_before_the_runs_point_diverges() {
     let (_, log) = paused(original(), [yes()]);
-    let inserted = refund_text(["    LOADK  r0, 1", "    CALLH  r0, check"], "400", []);
+    let inserted = refund_text(["    LOADK  r0, 1", "    PERFORM r0, check"], "400", []);
     let d = divergence(replay.replay(loaded(inserted), bound(), log));
     assert_eq(d.seq, 0);
     assert_eq(d.made.unwrap().name, "check");
@@ -170,8 +170,8 @@ fun a_call_removed_diverges() {
         ".host fee 1",
         ".function main 0 1",
         "    LOADK  r0, 400",
-        "    CALLH  r0, fee",
-        "    CALLH  r0, approve",
+        "    PERFORM r0, fee",
+        "    PERFORM r0, approve",
         "    RETNIL",
     ].join("\n");
     let b = Bindings.new().yielding("approve").inline("fee", fee);
@@ -199,7 +199,7 @@ fun a_log_ending_in_an_answered_call_moves_to_the_next_new_one() {
     // Answer the refund, as a host would, before the run made another call.
     let mut answered = log;
     answered.answer(2, yes()).unwrap();
-    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    CALLH  r1, email"]);
+    let changed = refund_text([], "400", ["    LOADK  r1, 8812", "    PERFORM r1, email"]);
     let c = moved(replay.replay(loaded(changed), bound(), answered)).waiting().unwrap();
     assert_eq((c.name, c.seq), ("email", 3));
 }
@@ -211,7 +211,7 @@ fun an_inline_call_past_the_log_is_made_and_handed_over() {
     answered.answer(2, yes()).unwrap();
     let changed = refund_text([], "400", [
         "    LOADK  r1, 7",
-        "    CALLH  r1, fee",
+        "    PERFORM r1, fee",
         "    RET    r1",
     ]);
     match replay.replay(loaded(changed), bound(), answered) {

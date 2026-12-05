@@ -58,6 +58,8 @@ public enum Refusal {
     BadAnswer(string),
     /** The deadlines don't fit the program or its bindings. */
     Timer(TimerError),
+    /** The run reached a wait it can't be saved at, such as one holding a continuation; holds why. */
+    Unsaveable(string),
 } with Eq
 
 impl Display for Refusal {
@@ -69,6 +71,7 @@ impl Display for Refusal {
         .Diverged(d) => "this run doesn't fit the program {d}",
         .BadAnswer(why) => "the answer can't be a value: {why}",
         .Timer(e) => "{e}",
+        .Unsaveable(why) => "the run waits, but can't be saved: {why}",
     };
 }
 
@@ -362,8 +365,9 @@ fun waiting(m: Vm, log: CallLog, already: i64, t: Timers): Step {
             rebuilt: "",
             due: due,
         }),
-        // A run waiting for a call always saves.
-        .Err(_) => panic("a waiting run couldn't be saved"),
+        // A waiting run is never finished, so only what it holds can stop it saving.
+        .Err(.Unsaveable(why)) => Step.Refused(Refusal.Unsaveable(why)),
+        .Err(other) => Step.Refused(Refusal.Unsaveable("{other}")),
     }
 }
 

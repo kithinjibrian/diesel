@@ -58,6 +58,14 @@ public enum Fault {
      * keep; holds the function's name and the rule.
      */
     BadAnswer(string, string),
+    /** A script operation was performed, but no handler takes it; holds its name. */
+    Unhandled(string),
+    /** `RESUME` needs a continuation and got something else; holds its name, the register and its value. */
+    NotAContinuation(string, u8, Value),
+    /** A host call's arguments hold a continuation, which the host may not see; holds the operation's name. */
+    ToHost(string),
+    /** The run can't be saved; holds why. */
+    Unsaveable(string),
 } with Eq
 
 impl Display for Fault {
@@ -78,6 +86,10 @@ impl Display for Fault {
         .NoField(name, field) => "{name} found no field {field.debug()}",
         .TooBig(name, why) => "{name} would make {why}",
         .BadAnswer(name, why) => "host function {name} answered with {why}",
+        .Unhandled(name) => "{name} was performed, but no handler takes it",
+        .NotAContinuation(name, r, v) => "{name} needs a continuation, but r{r} holds {v.kind()} {v}",
+        .ToHost(name) => "a continuation was passed to host function {name}, but the host may not see one",
+        .Unsaveable(why) => "the run can't be saved: {why}",
     };
 }
 
@@ -97,8 +109,8 @@ public enum Stop {
 public struct Call {
     /** How many host calls the run made before this one, inline ones included: its place among them. */
     public seq: i64,
-    /** The function's number in the program's hosts section. */
-    public host: u16,
+    /** The operation's number in the program's operations section. */
+    public op: u16,
     /** The function's name, so a host needn't look it up. */
     public name: string,
     /** The arguments, in order. */
@@ -122,4 +134,6 @@ struct Frame {
     base: i64,
     /** The caller's register waiting for this call's result; the entry's frame never uses it. */
     result: u8,
+    /** The handler this frame runs under, when `HANDLE` called it; -1 when none. */
+    handler: i64,
 }

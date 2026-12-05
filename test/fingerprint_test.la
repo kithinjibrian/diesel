@@ -1,7 +1,7 @@
 import diesel.fingerprint;
 import diesel.load;
 import diesel.value { Value };
-import diesel.program { Program, Function, Host };
+import diesel.program { Program, Function, Op };
 import diesel.instr { Instr };
 
 fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
@@ -13,10 +13,11 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun base(): Program = Program {
     constants: [Value.Int(5)],
     functions: [
-        function(0, 2, [Instr.LoadK(0, 0), Instr.CallH(0, 0), Instr.Call(0, 1), Instr.RetNil]),
+        function(0, 2, [Instr.LoadK(0, 0), Instr.Perform(0, 0), Instr.Call(0, 1), Instr.RetNil]),
         function(1, 1, [Instr.Ret(0)]),
     ],
-    hosts: [Host { name: "approve", params: 1 }],
+    ops: [Op { name: "approve", params: 1, host: true }],
+    handlers: [],
     entry: 0,
     names: ["main", "echo"],
 };
@@ -34,14 +35,14 @@ fun the_same_program_has_the_same_fingerprint() {
 fun what_decides_a_run_changes_the_fingerprint() {
     let p = base();
     let f = p.functions;
-    let h = p.hosts[0];
+    let h = p.ops[0];
     let changed = [
         Program { constants: [Value.Int(6)], ..p },
         Program {
             functions: [
                 function(0, 2, [
                     Instr.LoadK(1, 0),
-                    Instr.CallH(0, 0),
+                    Instr.Perform(0, 0),
                     Instr.Call(0, 1),
                     Instr.RetNil,
                 ]),
@@ -50,9 +51,9 @@ fun what_decides_a_run_changes_the_fingerprint() {
             ..p,
         },
         Program { functions: [f[0], function(1, 2, [Instr.Ret(0)])], ..p },
-        Program { hosts: [Host { params: 2, ..h }], ..p },
-        Program { hosts: [Host { name: "approved", ..h }], ..p },
-        Program { hosts: [h, Host { name: "fetch", params: 0 }], ..p },
+        Program { ops: [Op { params: 2, ..h }], ..p },
+        Program { ops: [Op { name: "approved", ..h }], ..p },
+        Program { ops: [h, Op { name: "fetch", params: 0, host: true }], ..p },
         Program { entry: 1, ..p },
     ];
     for c of changed {

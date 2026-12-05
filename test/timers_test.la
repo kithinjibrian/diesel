@@ -17,14 +17,14 @@ fun waits(): string = [
     ".host sleep 1",
     ".function main 0 2",
     "    LOADK   r0, 8812",
-    "    CALLH   r0, decision",
+    "    PERFORM r0, decision",
     "    ISERR   r1, r0",
     "    JMPF    r1, decided",
     "    PRINT   r0",
     "    RETNIL",
     "decided:",
     "    LOADK   r0, 3600",
-    "    CALLH   r0, sleep",
+    "    PERFORM r0, sleep",
     "    PRINT   r0",
     "    RETNIL",
 ].join("\n");
@@ -60,7 +60,7 @@ fun answer(w: Waiting, seq: i64, v: Value, now: i64): Step = host.answer(
     now,
 );
 
-fun decision(n: i64): Call = Call { seq: 0, host: 0, name: "decision", args: [Value.Int(n)] };
+fun decision(n: i64): Call = Call { seq: 0, op: 0, name: "decision", args: [Value.Int(n)] };
 
 // Deadlines on their own.
 

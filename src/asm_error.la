@@ -27,7 +27,7 @@ public enum AsmProblem {
     UnknownEscape,
     /** A word where an instruction should be that names none. */
     UnknownMnemonic(string),
-    /** A directive other than `.function`, `.entry` and `.host`; holds its name. */
+    /** A directive other than `.function`, `.entry`, `.effect`, `.host`, `.handler` and `.on`; holds its name. */
     UnknownDirective(string),
     /** An instruction with the wrong number of operands: its mnemonic, how many it takes, how many it got. */
     OperandCount(string, i64, i64),
@@ -37,8 +37,14 @@ public enum AsmProblem {
     BadName(string),
     /** A `.function` line without a name, a parameter count and a register count. */
     BadFunctionLine,
-    /** A `.host` line that isn't a name and an argument count from 0 to 255. */
-    BadHostLine,
+    /** A `.effect` or `.host` line that isn't a name and an argument count from 0 to 255; holds the directive. */
+    BadOpLine(string),
+    /** A `.handler` line that isn't a name and a function. */
+    BadHandlerLine,
+    /** An `.on` line that isn't an operation and a function. */
+    BadOnLine,
+    /** An `.on` line before any `.handler`. */
+    OnOutsideHandler,
     /** An instruction or label before the first `.function`. */
     OutsideFunction,
     /** Two functions with the same name. */
@@ -49,10 +55,16 @@ public enum AsmProblem {
     UnknownLabel(string, string),
     /** A `CALL` or `.entry` naming no function. */
     UnknownFunction(string),
-    /** Two host functions with the same name. */
-    DuplicateHost(string),
-    /** A `CALLH` naming no host function. */
-    UnknownHost(string),
+    /** Two operations with the same name. */
+    DuplicateOp(string),
+    /** A `PERFORM` or `.on` naming no operation. */
+    UnknownOp(string),
+    /** Two handlers with the same name. */
+    DuplicateHandler(string),
+    /** A `HANDLE` naming no handler. */
+    UnknownHandler(string),
+    /** Two `.on` lines for one operation in one handler; holds the operation. */
+    DuplicateClause(string),
     /** A jump farther than its instruction can hold; holds the distance. */
     JumpTooFar(i64),
     /** More different `LOADK` values than a constant number can name. */
@@ -68,19 +80,25 @@ impl Display for AsmProblem {
         .UnterminatedString => "the string has no closing quote on its line",
         .UnknownEscape => "a backslash in a string must come before \", \\, n or t",
         .UnknownMnemonic(word) => "{word} is not an instruction",
-        .UnknownDirective(name) => ".{name} is not a directive: use .function, .entry or .host",
+        .UnknownDirective(name) => ".{name} is not a directive: use .function, .entry, .effect, .host, .handler or .on",
         .OperandCount(mnemonic, wanted, got) => "{mnemonic} takes {wanted} operands, but {got} were given",
         .Expected(wanted, found) => "expected {wanted}, found {found}",
         .BadName(name) => "\"{name}\" can't be a name: names are letters, digits and _, not shaped like r1, f1 or k1",
         .BadFunctionLine => "a .function line needs a name, a parameter count and a register count",
-        .BadHostLine => "a .host line needs a name and an argument count from 0 to 255",
+        .BadOpLine(directive) => "a .{directive} line needs a name and an argument count from 0 to 255",
+        .BadHandlerLine => "a .handler line needs a name and the function it runs",
+        .BadOnLine => "an .on line needs an operation and the function that takes it",
+        .OnOutsideHandler => "an .on line must come after a .handler line",
         .OutsideFunction => "instructions and labels must come after a .function line",
         .DuplicateFunction(name) => "there is already a function called {name}",
         .DuplicateLabel(name) => "the label {name} is already in this function",
         .UnknownLabel(label, function) => "no label \"{label}\" in function {function}",
         .UnknownFunction(name) => "no function called {name}",
-        .DuplicateHost(name) => "there is already a host function called {name}",
-        .UnknownHost(name) => "no host function called {name}",
+        .DuplicateOp(name) => "there is already an operation called {name}",
+        .UnknownOp(name) => "no operation called {name}",
+        .DuplicateHandler(name) => "there is already a handler called {name}",
+        .UnknownHandler(name) => "no handler called {name}",
+        .DuplicateClause(name) => "this handler already has an .on line for {name}",
         .JumpTooFar(d) => "a jump of {d} instructions is too far for this instruction",
         .TooManyConstants => "more than 65536 different values are loaded",
         .NoEntry => "no function called main, and no .entry to name another",

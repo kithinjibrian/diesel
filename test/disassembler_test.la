@@ -2,7 +2,7 @@ import diesel.assembler;
 import diesel.disassembler;
 import diesel.instr { Instr };
 import diesel.load { LoadError, Problem };
-import diesel.program { Program, Function, Host };
+import diesel.program { Program, Function, Op };
 import diesel.value { Value };
 
 // Helpers.
@@ -219,7 +219,8 @@ fun functions_without_names_print_by_number() {
     let p = Program {
         constants: [Value.Int(5)],
         functions: [main, other],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 0,
         names: [],
     };
@@ -244,7 +245,8 @@ fun names_the_text_cant_use_print_by_number() {
     let p = Program {
         constants: [],
         functions: [f, f, f, f, f],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 0,
         names: ["main", "", "r1", "two words", "main"],
     };
@@ -264,7 +266,8 @@ fun a_program_with_unusable_names_still_assembles_back_to_its_meaning() {
     let p = Program {
         constants: [],
         functions: [f, f],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 1,
         names: ["x y", "main"],
     };
@@ -321,7 +324,8 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
     let p = Program {
         constants: [],
         functions: [function(0, 1, [Instr.RetNil])],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 3,
         names: [],
     };
@@ -335,11 +339,12 @@ fun a_program_that_doesnt_load_gives_its_load_error() {
 
 @test
 fun a_host_call_prints_by_name_after_its_declaration() {
-    let main = function(0, 2, [Instr.CallH(1, 0), Instr.IsErr(0, 1), Instr.RetNil]);
+    let main = function(0, 2, [Instr.Perform(1, 0), Instr.IsErr(0, 1), Instr.RetNil]);
     let p = Program {
         constants: [],
         functions: [main],
-        hosts: [Host { name: "approve", params: 1 }],
+        ops: [Op { name: "approve", params: 1, host: true }],
+        handlers: [],
         entry: 0,
         names: ["main"],
     };
@@ -347,7 +352,7 @@ fun a_host_call_prints_by_name_after_its_declaration() {
         ".host approve 1",
         "",
         ".function main 0 2",
-        "    CALLH    r1, approve",
+        "    PERFORM  r1, approve",
         "    ISERR    r0, r1",
         "    RETNIL",
     ]);

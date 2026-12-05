@@ -8,7 +8,7 @@
 
 .function main 0 4
     LOADK   r0, 8812
-    CALLH   r0, order             ; r0 = the order, a record
+    PERFORM r0, order             ; r0 = the order, a record
     MOVE    r3, r0
     LOADK   r2, "amount"
     GETF    r1, r3, r2            ; r1 = the order's amount
@@ -19,6 +19,6 @@
     PRINT   r0
 refund:
     LOADK   r0, 8812
-    CALLH   r0, refund            ; refund(8812, amount)
+    PERFORM r0, refund            ; refund(8812, amount)
     PRINT   r0
     RETNIL

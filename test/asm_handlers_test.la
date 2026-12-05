@@ -1,0 +1,207 @@
+import diesel.assembler;
+import diesel.disassembler;
+import diesel.asm_error { AsmError, AsmProblem };
+import diesel.instr { Instr };
+import diesel.program { Program, Op, Handler, Clause };
+
+// Handlers in assembly text: `.effect`, `.host`, `.handler` and `.on`
+// lines, and the `PERFORM`, `HANDLE` and `RESUME` instructions, read by the
+// assembler and printed by the disassembler.
+
+fun assembled(lines: string[]): Program = assembler.assemble(lines.join("\n")).unwrap();
+
+/** Returns the error assembling the lines gives; the test fails if they assemble. */
+fun error_of(lines: string[]): AsmError = match assembler.assemble(lines.join("\n")) {
+    .Ok(_) => panic("the text assembled, but it should have been refused"),
+    .Err(e) => e,
+};
+
+fun at(line: i64, column: i64, problem: AsmProblem): AsmError = AsmError {
+    line: line,
+    column: column,
+    problem: problem,
+};
+
+/** A program as the disassembler prints it: operations, then handlers, then functions. */
+fun source(): string[] = [
+    ".effect ask 1",
+    ".host fetch 1",
+    "",
+    ".handler h0 greet",
+    ".on ask answer",
+    ".on fetch mock",
+    "",
+    ".function main 0 1",
+    "    HANDLE   r0, h0",
+    "    PRINT    r0",
+    "    RETNIL",
+    "",
+    ".function greet 0 1",
+    "    PERFORM  r0, ask",
+    "    PERFORM  r0, fetch",
+    "    RET      r0",
+    "",
+    ".function answer 2 3",
+    "    RESUME   r1",
+    "    RET      r1",
+    "",
+    ".function mock 2 3",
+    "    RESUME   r1",
+    "    RET      r1",
+];
+
+// Reading.
+
+@test
+fun operations_and_handlers_build_their_sections_in_order() {
+    let p = assembled(source());
+    assert_eq(p.ops, [
+        Op { name: "ask", params: 1, host: false },
+        Op { name: "fetch", params: 1, host: true },
+    ]);
+    assert_eq(p.handlers, [
+        Handler {
+            body: 1,
+            clauses: [Clause { op: 0, function: 2 }, Clause { op: 1, function: 3 }],
+        },
+    ]);
+    assert_eq(p.functions[0].code[0], instr.encode(Instr.Handle(0, 0)).unwrap());
+    assert_eq(p.functions[1].code[1], instr.encode(Instr.Perform(0, 1)).unwrap());
+    assert_eq(p.functions[2].code[0], instr.encode(Instr.Resume(1)).unwrap());
+}
+
+@test
+fun a_handler_may_name_functions_written_later_or_by_number() {
+    let p = assembled([
+        ".function main 0 1",
+        "    HANDLE r0, early",
+        "    RETNIL",
+        ".handler early f2",
+        ".on ask clause",
+        ".effect ask 0",
+        ".function clause 1 1",
+        "    RETNIL",
+        ".function f2 0 1",
+        "    RETNIL",
+    ]);
+    assert_eq(p.handlers, [Handler { body: 2, clauses: [Clause { op: 0, function: 1 }] }]);
+}
+
+// Printing back.
+
+@test
+fun a_program_with_handlers_prints_back_as_its_own_text() {
+    let p = assembled(source());
+    let text = disassembler.disassemble(p).unwrap();
+    assert_eq(text, source().join("\n") + "\n");
+    assert_eq(assembler.assemble(text), Ok(p));
+}
+
+// Mistakes.
+
+@test
+fun a_malformed_effect_line_is_refused() {
+    for line of [".effect", ".effect ask", ".effect ask -1", ".effect ask 256", ".effect 5 1"] {
+        assert_eq(error_of([line]), at(1, 1, AsmProblem.BadOpLine("effect")));
+    }
+    assert_eq(
+        "{AsmProblem.BadOpLine("effect")}",
+        "a .effect line needs a name and an argument count from 0 to 255",
+    );
+}
+
+@test
+fun an_effect_and_a_host_operation_share_one_namespace() {
+    let e = error_of([".effect ask 1", ".host ask 1"]);
+    assert_eq(e, at(2, 7, AsmProblem.DuplicateOp("ask")));
+}
+
+@test
+fun a_malformed_handler_line_is_refused() {
+    for line of [".handler", ".handler h", ".handler h body extra", ".handler 5 body"] {
+        assert_eq(error_of([line]), at(1, 1, AsmProblem.BadHandlerLine));
+    }
+    assert_eq(
+        "{AsmProblem.BadHandlerLine}",
+        "a .handler line needs a name and the function it runs",
+    );
+    assert_eq(error_of([".handler r1 body"]), at(1, 10, AsmProblem.BadName("r1")));
+    let e = error_of([".handler h 5"]);
+    assert_eq(
+        e,
+        at(1, 12, AsmProblem.Expected("a function, by name or as f0 to f65535", "the number 5")),
+    );
+}
+
+@test
+fun two_handlers_with_one_name_are_refused() {
+    let e = error_of([".handler h main", ".handler h main"]);
+    assert_eq(e, at(2, 10, AsmProblem.DuplicateHandler("h")));
+    assert_eq("{e.problem}", "there is already a handler called h");
+}
+
+@test
+fun an_on_line_before_any_handler_is_refused() {
+    let e = error_of([".effect ask 0", ".on ask main"]);
+    assert_eq(e, at(2, 1, AsmProblem.OnOutsideHandler));
+    assert_eq("{e.problem}", "an .on line must come after a .handler line");
+}
+
+@test
+fun a_malformed_on_line_is_refused() {
+    for line of [".on", ".on ask", ".on ask main extra", ".on 5 main"] {
+        assert_eq(error_of([".handler h main", line]), at(2, 1, AsmProblem.BadOnLine));
+    }
+    assert_eq(
+        "{AsmProblem.BadOnLine}",
+        "an .on line needs an operation and the function that takes it",
+    );
+}
+
+@test
+fun two_on_lines_for_one_operation_in_a_handler_are_refused() {
+    let e = error_of([".handler h main", ".on ask a", ".on ask b"]);
+    assert_eq(e, at(3, 5, AsmProblem.DuplicateClause("ask")));
+    assert_eq("{e.problem}", "this handler already has an .on line for ask");
+}
+
+/** A program that runs `main` and declares one handler, with the lines given added. */
+fun with_handler(lines: string[]): string[] {
+    let mut out = [
+        ".effect ask 0",
+        ".function main 0 1",
+        "    RETNIL",
+        ".function clause 1 1",
+        "    RETNIL",
+    ];
+    for l of lines {
+        out.push(l);
+    }
+    out
+}
+
+@test
+fun a_handler_naming_no_function_or_operation_is_refused() {
+    let body = error_of(with_handler([".handler h nobody"]));
+    assert_eq(body, at(6, 12, AsmProblem.UnknownFunction("nobody")));
+    let op = error_of(with_handler([".handler h main", ".on tell clause"]));
+    assert_eq(op, at(7, 5, AsmProblem.UnknownOp("tell")));
+    assert_eq("{op.problem}", "no operation called tell");
+    let function = error_of(with_handler([".handler h main", ".on ask nobody"]));
+    assert_eq(function, at(7, 9, AsmProblem.UnknownFunction("nobody")));
+}
+
+@test
+fun handle_naming_no_handler_is_refused() {
+    let e = error_of([".function main 0 1", "    HANDLE r0, nowhere", "    RETNIL"]);
+    assert_eq(e, at(2, 16, AsmProblem.UnknownHandler("nowhere")));
+    assert_eq("{e.problem}", "no handler called nowhere");
+    let n = error_of([".function main 0 1", "    HANDLE r0, 5", "    RETNIL"]);
+    assert_eq(n.problem, AsmProblem.Expected("a handler's name", "the number 5"));
+}
+
+@test
+fun resume_takes_one_register() {
+    let e = error_of([".function main 0 2", "    RESUME r0, r1", "    RETNIL"]);
+    assert_eq(e.problem, AsmProblem.OperandCount("RESUME", 1, 2));
+}

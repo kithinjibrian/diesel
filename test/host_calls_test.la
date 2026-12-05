@@ -26,10 +26,10 @@ fun objective(): string[] = [
     ".host fetch 1",
     ".function main 0 2",
     "    LOADK   r0, 4",
-    "    CALLH   r0, square",
+    "    PERFORM r0, square",
     "    PRINT   r0",
     "    LOADK   r0, \"https://example.com/rate\"",
-    "    CALLH   r0, fetch",
+    "    PERFORM r0, fetch",
     "    ISERR   r1, r0",
     "    JMPF    r1, ok",
     "    PRINT   r0",
@@ -81,7 +81,7 @@ fun an_inline_error_lands_as_an_error() {
         ".host square 1",
         ".function main 0 1",
         "    LOADK   r0, \"four\"",
-        "    CALLH   r0, square",
+        "    PERFORM r0, square",
         "    RET     r0",
     ];
     let mut m = Vm.new(loaded(lines), Bindings.new().inline("square", square)).unwrap();
@@ -93,7 +93,7 @@ fun an_error_is_false_to_jmpf_and_found_by_iserr() {
     let lines = [
         ".host fail 0",
         ".function main 0 2",
-        "    CALLH   r0, fail",
+        "    PERFORM r0, fail",
         "    ISERR   r1, r0",
         "    PRINT   r1",
         "    JMPF    r0, skipped",
@@ -181,7 +181,7 @@ fun a_call_passes_every_argument_in_order() {
         ".function main 0 2",
         "    LOADK   r0, 7",
         "    LOADK   r1, \"x\"",
-        "    CALLH   r0, pair",
+        "    PERFORM r0, pair",
         "    RET     r0",
     ];
     let pair = fun(args: Value[]): Value = Value.Arr(args);

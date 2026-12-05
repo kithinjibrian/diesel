@@ -1,5 +1,7 @@
 import diesel.value { Value };
-import diesel.program { Program, Function, Host };
+import diesel.program { Program, Function, Op, Handler, Clause };
+import diesel.bind { Bindings };
+import diesel.vm { Vm };
 import diesel.instr { Instr, DecodeError };
 import diesel.load { LoadError, Problem };
 
@@ -17,7 +19,8 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun with_functions(functions: Function[]): Program = Program {
     constants: [],
     functions: functions,
-    hosts: [],
+    ops: [],
+    handlers: [],
     entry: 0,
     names: [],
 };
@@ -34,7 +37,8 @@ fun square_program(): Program {
     Program {
         constants: [Value.Int(5)],
         functions: [main, square],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 0,
         names: [],
     }
@@ -216,7 +220,14 @@ fun values_print_as_print_will_write_them() {
 @test
 fun a_program_holds_its_sections() {
     let f = Function { params: 1, registers: 2, code: [0x00000113] };
-    let p = Program { constants: [Value.Int(5)], functions: [f], hosts: [], entry: 0, names: [] };
+    let p = Program {
+        constants: [Value.Int(5)],
+        functions: [f],
+        ops: [],
+        handlers: [],
+        entry: 0,
+        names: [],
+    };
     assert_eq(p.functions[0].registers, 2);
     assert_eq(p.constants[0], Value.Int(5));
 }
@@ -240,37 +251,38 @@ fun values_name_their_kind() {
 // Host functions.
 
 /** A program whose entry is function 0, declaring the given host functions. */
-fun with_hosts(hosts: Host[], functions: Function[]): Program = Program {
-    hosts: hosts,
+fun with_hosts(hosts: Op[], functions: Function[]): Program = Program {
+    ops: hosts,
+    handlers: [],
     ..with_functions(functions),
 };
 
-fun approve(): Host = Host { name: "approve", params: 1 };
+fun approve(): Op = Op { name: "approve", params: 1, host: true };
 
 /** The problem loading a program with these host functions and an empty entry gives. */
-fun host_problem(hosts: Host[]): LoadError = error_of(
+fun host_problem(hosts: Op[]): LoadError = error_of(
     with_hosts(hosts, [function(0, 1, [Instr.RetNil])]),
 );
 
 @test
 fun a_program_with_host_functions_loads_and_keeps_them() {
-    let main = function(0, 2, [Instr.CallH(0, 1), Instr.IsErr(1, 0), Instr.RetNil]);
-    let p = with_hosts([approve(), Host { name: "fetch", params: 0 }], [main]);
-    assert_eq(load.load(p).unwrap().hosts(), p.hosts);
+    let main = function(0, 2, [Instr.Perform(0, 1), Instr.IsErr(1, 0), Instr.RetNil]);
+    let p = with_hosts([approve(), Op { name: "fetch", params: 0, host: true }], [main]);
+    assert_eq(load.load(p).unwrap().ops(), p.ops);
 }
 
 @test
 fun a_host_function_that_doesnt_exist_is_refused() {
-    let p = with_hosts([approve()], [function(0, 2, [Instr.CallH(0, 1), Instr.RetNil])]);
+    let p = with_hosts([approve()], [function(0, 2, [Instr.Perform(0, 1), Instr.RetNil])]);
     let e = error_of(p);
-    assert_eq(e, LoadError { function: 0, at: Some(0), problem: Problem.NoHost(1) });
-    assert_eq("{e.problem}", "host function h1 doesn't exist");
+    assert_eq(e, LoadError { function: 0, at: Some(0), problem: Problem.NoOp(1) });
+    assert_eq("{e.problem}", "operation o1 doesn't exist");
 }
 
 @test
 fun host_arguments_past_the_window_are_refused() {
-    let three = Host { name: "three", params: 3 };
-    let p = with_hosts([three], [function(0, 4, [Instr.CallH(2, 0), Instr.RetNil])]);
+    let three = Op { name: "three", params: 3, host: true };
+    let p = with_hosts([three], [function(0, 4, [Instr.Perform(2, 0), Instr.RetNil])]);
     assert_eq(error_of(p), LoadError {
         function: 0,
         at: Some(0),
@@ -280,9 +292,9 @@ fun host_arguments_past_the_window_are_refused() {
 
 @test
 fun a_host_function_with_no_name_is_refused() {
-    let e = host_problem([approve(), Host { name: "", params: 0 }]);
-    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.HostUnnamed(1) });
-    assert_eq("{e}", "host function h1 has no name");
+    let e = host_problem([approve(), Op { name: "", params: 0, host: true }]);
+    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.OpUnnamed(1) });
+    assert_eq("{e}", "operation o1 has no name");
 }
 
 @test
@@ -291,23 +303,141 @@ fun two_host_functions_with_one_name_are_refused() {
     assert_eq(e, LoadError {
         function: -1,
         at: None,
-        problem: Problem.HostNamedTwice("approve"),
+        problem: Problem.OpNamedTwice("approve"),
     });
-    assert_eq("{e}", "two host functions are named \"approve\"");
+    assert_eq("{e}", "two operations are named \"approve\"");
 }
 
 @test
 fun a_host_name_the_text_cant_write_is_refused() {
-    let e = host_problem([Host { name: "payments.refund", params: 1 }]);
-    assert_eq(e.problem, Problem.BadHostName("payments.refund"));
+    let e = host_problem([Op { name: "payments.refund", params: 1, host: true }]);
+    assert_eq(e.problem, Problem.BadOpName("payments.refund"));
     assert_eq(
         "{e}",
-        "\"payments.refund\" can't be a host function's name: it must be writable as text",
+        "\"payments.refund\" can't be an operation's name: it must be writable as text",
     );
 }
 
 @test
 fun host_functions_are_checked_before_the_entry() {
-    let p = Program { entry: 9, ..with_hosts([Host { name: "", params: 0 }], []) };
-    assert_eq(error_of(p).problem, Problem.HostUnnamed(0));
+    let p = Program { entry: 9, ..with_hosts([Op { name: "", params: 0, host: true }], []) };
+    assert_eq(error_of(p).problem, Problem.OpUnnamed(0));
+}
+
+// Operations and handlers.
+
+/**
+ * A program declaring `ask`, taking one argument, and the handlers given,
+ * with an entry that returns nil, a body (function 1) and a clause taking
+ * the argument and the continuation (function 2).
+ */
+fun with_handlers(handlers: Handler[], main: Instr[]): Program = Program {
+    ops: [Op { name: "ask", params: 1, host: false }],
+    handlers: handlers,
+    ..with_functions([
+        function(0, 2, main),
+        function(0, 1, [Instr.RetNil]),
+        function(2, 2, [Instr.RetNil]),
+    ]),
+};
+
+fun handler_problem(handlers: Handler[]): Problem = error_of(
+    with_handlers(handlers, [Instr.RetNil]),
+).problem;
+
+@test
+fun a_program_with_handlers_loads() {
+    let h = Handler { body: 1, clauses: [Clause { op: 0, function: 2 }] };
+    let p = with_handlers([h], [
+        Instr.Handle(0, 0),
+        Instr.Perform(0, 0),
+        Instr.Resume(0),
+        Instr.RetNil,
+    ]);
+    assert(load.load(p).is_ok());
+}
+
+@test
+fun a_handler_whose_body_doesnt_exist_is_refused() {
+    let p = Problem.NoBody(0, 7);
+    assert_eq(handler_problem([Handler { body: 7, clauses: [] }]), p);
+    assert_eq("{p}", "handler h0's body, function f7, doesn't exist");
+}
+
+@test
+fun a_clause_naming_no_operation_or_function_is_refused() {
+    let op = Problem.ClauseNoOp(0, 3);
+    assert_eq(handler_problem([Handler { body: 1, clauses: [Clause { op: 3, function: 2 }] }]), op);
+    assert_eq("{op}", "handler h0 has a clause for operation o3, which doesn't exist");
+    let f = Problem.ClauseNoFunction(0, 9);
+    assert_eq(handler_problem([Handler { body: 1, clauses: [Clause { op: 0, function: 9 }] }]), f);
+    assert_eq("{f}", "handler h0 has a clause running function f9, which doesn't exist");
+}
+
+@test
+fun one_operation_in_two_clauses_of_a_handler_is_refused() {
+    let c = Clause { op: 0, function: 2 };
+    let p = Problem.OpInTwoClauses(0, "ask");
+    assert_eq(handler_problem([Handler { body: 1, clauses: [c, c] }]), p);
+    assert_eq("{p}", "handler h0 has two clauses for ask");
+}
+
+@test
+fun a_clause_that_doesnt_take_the_arguments_and_the_continuation_is_refused() {
+    // Function 1 takes no parameters, but a clause for ask must take 2.
+    let p = Problem.ClauseParams(0, "ask", 2, 0);
+    assert_eq(handler_problem([Handler { body: 1, clauses: [Clause { op: 0, function: 1 }] }]), p);
+    assert_eq(
+        "{p}",
+        "handler h0's clause for ask must take 2 parameters, its arguments and the continuation, but takes 0",
+    );
+}
+
+@test
+fun handle_naming_no_handler_is_refused() {
+    let e = error_of(with_handlers([], [Instr.Handle(0, 0), Instr.RetNil]));
+    assert_eq(e, LoadError { function: 0, at: Some(0), problem: Problem.NoHandler(0) });
+    assert_eq("{e.problem}", "handler h0 doesn't exist");
+}
+
+@test
+fun handle_arguments_past_the_window_are_refused() {
+    let p = Program {
+        functions: [
+            function(0, 2, [Instr.Handle(1, 0), Instr.RetNil]),
+            function(2, 2, [Instr.RetNil]),
+        ],
+        ..with_handlers([Handler { body: 1, clauses: [] }], []),
+    };
+    assert_eq(error_of(p).problem, Problem.ArgumentsOutside(1, 2));
+}
+
+@test
+fun resume_with_its_value_register_past_the_window_is_refused() {
+    let e = error_of(with_handlers([], [Instr.Resume(1), Instr.RetNil]));
+    assert_eq(e, LoadError { function: 0, at: Some(0), problem: Problem.ArgumentsOutside(1, 2) });
+}
+
+@test
+fun a_continuation_among_the_constants_is_refused() {
+    // The only way to hold a continuation is to be given one by a run: here
+    // a clause hands its continuation back without resuming it.
+    let run = Program {
+        functions: [
+            function(0, 1, [Instr.Handle(0, 0), Instr.Ret(0)]),
+            function(0, 1, [Instr.Perform(0, 0), Instr.RetNil]),
+            function(2, 2, [Instr.Ret(1)]),
+        ],
+        ..with_handlers([Handler { body: 1, clauses: [Clause { op: 0, function: 2 }] }], []),
+    };
+    let mut m = Vm.new(load.load(run).unwrap(), Bindings.new()).unwrap();
+    let k = match m.run() {
+        .Ok(.Done(v)) => v,
+        other => panic("expected a continuation, got {other.debug()}"),
+    };
+    assert_eq(k.kind(), "continuation");
+    let p = Program { constants: [k], ..square_program() };
+    let e = error_of(p);
+    assert_eq(e, LoadError { function: -1, at: None, problem: Problem.ConstantIsContinuation(0) });
+    assert_eq("{e}", "constant k0 is a continuation, which only a running program can make");
 }

@@ -8,9 +8,11 @@
  *   instructions, and `json_values` turns JSON into values and back;
  * - `program` lays a program out as its sections;
  * - `load` checks a program before it runs;
- * - `bind` holds what a host gives the host functions a program declares:
+ * - `bind` holds what a host gives the host operations a program declares:
  *   a closure to run inline, or a stop until the host answers;
- * - `vm` runs a loaded program, and `stops` holds what running gives back;
+ * - `vm` runs a loaded program, `effects` starts calls and moves frames
+ *   into continuations and back for its handlers, and `stops` holds what
+ *   running gives back;
  * - `snapshot` saves a run as bytes and restores it, checked, using the
  *   formats of `bytes` and the program's `fingerprint`;
  * - `call_log` records every host call a run makes and its answer;
@@ -20,7 +22,7 @@
  * - `replay` replays a run's call log against a changed program, moving
  *   the run to it or saying where they disagree;
  * - `assembler` turns assembly text into a program, through `asm_lexer`,
- *   `asm_reader` and `asm_operands`, with the errors of
+ *   `asm_reader`, `asm_handlers` and `asm_operands`, with the errors of
  *   `asm_error`;
  * - `disassembler` prints a program back as assembly text;
  * - `asm_names` says which words are names, for both;

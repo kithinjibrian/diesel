@@ -4,6 +4,9 @@ diesel is a small scripting VM for Lugha programs, as Lua is for C ones. A Lugha
 script, binds the functions the script may call, runs it, and may save a stopped run and carry it
 on later, in another process or under a changed script.
 
+It is also Lugha's laboratory: the place to try ideas Lugha's own restraint keeps out of it, such
+as effect handlers and continuations as values.
+
 The principles every design choice in diesel follows. A decision that doesn't fit them is either
 wrong or a reason to change a principle here first, on purpose.
 
@@ -35,6 +38,17 @@ everywhere.
 The limit: this holds for primitives, such as a kind of value or a basic operation. It does not
 hold for whole models, such as classes or exceptions, which other languages would have to fight
 against. For those, ask whether a smaller primitive lets a language build the model itself.
+
+### Prefer the more expressive primitive
+
+Lugha is deliberately small and plain. diesel is where that restraint doesn't apply: when two
+primitives would serve, diesel takes the one that lets a language build more on top of it.
+
+> **Between a narrow primitive and a more expressive one that costs about the same, take the more
+> expressive one.** Effect handlers, not exceptions; multi-shot continuations, not one-shot.
+
+The limit is the one above: a primitive, not a whole model, and still checked at load and never a
+crash.
 
 ### The host decides what touches the world
 
@@ -76,16 +90,22 @@ under very different hosts.
 VM
 ├── code     the instructions
 ├── stack    the values: every frame's registers, one window per call
-└── frames   one record per active call: { function, ip, base, result }
+└── frames   one record per active call: { function, ip, base, result, handler }
              the current ip and base are the top frame's;
-             result is the caller's register waiting for the return value
+             result is the caller's register waiting for the return value;
+             handler is the handler the frame runs under, when HANDLE started it
 ```
 
 - A frame's registers are a window of the stack starting at its `base`.
 - `CALL` pushes a frame whose `base` is past the caller's registers; `RET` pops it, and the caller
   carries on at its saved `ip` with its registers untouched.
 - The bytecode can't name `ip`, `base` or the frames: only jumps, calls and returns change them.
-- `CALLH` calls a host function: an inline one answers within the instruction; a yielding one
-  stops the VM, which is then a value the host can save, and carries on when it is answered.
+- `HANDLE` calls a function under a handler. `PERFORM` performs an operation: the nearest frame
+  whose handler takes it, and every frame above it, become a continuation, a value, and the
+  handler's clause runs in their place. `RESUME` puts a continuation's frames back on top of the
+  running one; resuming a copy again runs the rest again.
+- An operation no handler takes goes to the host, the outermost handler: an inline host function
+  answers within the instruction; a yielding one stops the VM, which is then a value the host can
+  save, and carries on when it is answered.
 - A program the VM can't run (a bad register, a jump outside the code, an operand of the wrong
   type) stops with an error saying what and where, never a crash.

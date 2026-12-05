@@ -9,7 +9,7 @@ fun int(n: i64): Value = Value.Int(n);
 
 fun str(s: string): Value = Value.Str(s);
 
-fun fetch(seq: i64): Call = Call { seq: seq, host: 1, name: "fetch", args: [str("rate")] };
+fun fetch(seq: i64): Call = Call { seq: seq, op: 1, name: "fetch", args: [str("rate")] };
 
 /** A log with an inline call answered, a yielding call answered, and one waiting. */
 fun sample(): CallLog {

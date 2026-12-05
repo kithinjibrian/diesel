@@ -3,13 +3,13 @@ import diesel.disassembler;
 import diesel.load;
 import diesel.asm_error { AsmError, AsmProblem };
 import diesel.instr { Instr };
-import diesel.program { Program, Host };
+import diesel.program { Program, Op };
 import diesel.value { Value };
 import diesel.vm { Vm };
 import diesel.bind;
 import diesel.stops { Stop, Call };
 
-// Host functions in assembly text: `.host` lines and the `CALLH` and
+// Host operations in assembly text: `.host` lines and the `PERFORM` and
 // `ISERR` instructions, read by the assembler and printed by the
 // disassembler.
 
@@ -32,7 +32,7 @@ fun approve_source(): string[] = [
     "",
     ".function main 0 2",
     "    LOADK    r0, 500",
-    "    CALLH    r0, approve",
+    "    PERFORM  r0, approve",
     "    ISERR    r1, r0",
     "    PRINT    r1",
     "    RETNIL",
@@ -46,19 +46,27 @@ fun host_lines_build_the_hosts_section_in_order() {
         ".host approve 1",
         ".host now 0",
         ".function main 0 1",
-        "    CALLH r0, now",
-        "    CALLH r0, approve",
+        "    PERFORM r0, now",
+        "    PERFORM r0, approve",
         "    RETNIL",
     ]);
-    assert_eq(p.hosts, [Host { name: "approve", params: 1 }, Host { name: "now", params: 0 }]);
-    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.CallH(0, 1)));
-    assert_eq(instr.decode(p.functions[0].code[1]), Ok(Instr.CallH(0, 0)));
+    assert_eq(p.ops, [
+        Op { name: "approve", params: 1, host: true },
+        Op { name: "now", params: 0, host: true },
+    ]);
+    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Perform(0, 1)));
+    assert_eq(instr.decode(p.functions[0].code[1]), Ok(Instr.Perform(0, 0)));
 }
 
 @test
 fun a_host_function_can_be_called_before_its_line() {
-    let p = assembled([".function main 0 1", "    CALLH r0, later", "    RETNIL", ".host later 1"]);
-    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.CallH(0, 0)));
+    let p = assembled([
+        ".function main 0 1",
+        "    PERFORM r0, later",
+        "    RETNIL",
+        ".host later 1",
+    ]);
+    assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Perform(0, 0)));
 }
 
 @test
@@ -67,7 +75,7 @@ fun a_host_line_inside_a_function_doesnt_end_it() {
         ".function main 0 1",
         "    LOADK r0, 1",
         ".host show 1",
-        "    CALLH r0, show",
+        "    PERFORM r0, show",
         "    RETNIL",
     ]);
     assert_eq(p.functions.len, 1);
@@ -80,13 +88,13 @@ fun a_host_function_and_a_function_may_share_a_name() {
         ".host work 0",
         ".function main 0 1",
         "    CALL r0, work",
-        "    CALLH r0, work",
+        "    PERFORM r0, work",
         "    RETNIL",
         ".function work 0 1",
         "    RETNIL",
     ]);
     assert_eq(instr.decode(p.functions[0].code[0]), Ok(Instr.Call(0, 1)));
-    assert_eq(instr.decode(p.functions[0].code[1]), Ok(Instr.CallH(0, 0)));
+    assert_eq(instr.decode(p.functions[0].code[1]), Ok(Instr.Perform(0, 0)));
 }
 
 // Errors.
@@ -100,10 +108,10 @@ fun a_bad_host_line_is_refused() {
         ".host approve 256",
         ".host approve 1 change",
     ] {
-        assert_eq(error_of([line]), at(1, 1, AsmProblem.BadHostLine));
+        assert_eq(error_of([line]), at(1, 1, AsmProblem.BadOpLine("host")));
     }
     assert_eq(
-        "{AsmProblem.BadHostLine}",
+        "{AsmProblem.BadOpLine("host")}",
         "a .host line needs a name and an argument count from 0 to 255",
     );
 }
@@ -116,31 +124,34 @@ fun a_host_name_shaped_like_a_register_is_refused() {
 @test
 fun two_host_functions_with_one_name_are_refused() {
     let e = error_of([".host approve 1", ".host approve 2"]);
-    assert_eq(e, at(2, 7, AsmProblem.DuplicateHost("approve")));
-    assert_eq("{e.problem}", "there is already a host function called approve");
+    assert_eq(e, at(2, 7, AsmProblem.DuplicateOp("approve")));
+    assert_eq("{e.problem}", "there is already an operation called approve");
 }
 
 @test
 fun a_host_function_never_declared_is_refused() {
-    let e = error_of([".function main 0 1", "    CALLH r0, approve", "    RETNIL"]);
-    assert_eq(e, at(2, 15, AsmProblem.UnknownHost("approve")));
-    assert_eq("{e.problem}", "no host function called approve");
+    let e = error_of([".function main 0 1", "    PERFORM r0, approve", "    RETNIL"]);
+    assert_eq(e, at(2, 17, AsmProblem.UnknownOp("approve")));
+    assert_eq("{e.problem}", "no operation called approve");
 }
 
 @test
-fun callh_needs_a_register_and_a_name() {
-    let e = error_of([".host now 0", ".function main 0 1", "    CALLH r0, 5", "    RETNIL"]);
-    assert_eq(e.problem, AsmProblem.Expected("a host function's name", "the number 5"));
-    let e2 = error_of([".host now 0", ".function main 0 1", "    CALLH r0", "    RETNIL"]);
-    assert_eq(e2.problem, AsmProblem.OperandCount("CALLH", 2, 1));
+fun perform_needs_a_register_and_a_name() {
+    let e = error_of([".host now 0", ".function main 0 1", "    PERFORM r0, 5", "    RETNIL"]);
+    assert_eq(e.problem, AsmProblem.Expected("an operation's name", "the number 5"));
+    let e2 = error_of([".host now 0", ".function main 0 1", "    PERFORM r0", "    RETNIL"]);
+    assert_eq(e2.problem, AsmProblem.OperandCount("PERFORM", 2, 1));
 }
 
 @test
-fun effect_lines_and_old_instructions_are_gone() {
-    let e = error_of([".effect approve 1 change"]);
-    assert_eq(e, at(1, 1, AsmProblem.UnknownDirective("effect")));
-    assert_eq("{e.problem}", ".effect is not a directive: use .function, .entry or .host");
-    for old of ["EFFECT r0, approve", "REFUSED r0, r0", "GATHER r0, approve"] {
+fun unknown_directives_and_old_instructions_are_refused() {
+    let e = error_of([".signal approve 1"]);
+    assert_eq(e, at(1, 1, AsmProblem.UnknownDirective("signal")));
+    assert_eq(
+        "{e.problem}",
+        ".signal is not a directive: use .function, .entry, .effect, .host, .handler or .on",
+    );
+    for old of ["CALLH r0, approve", "REFUSED r0, r0", "GATHER r0, approve"] {
         let e = error_of([".function main 0 1", "    " + old, "    RETNIL"]);
         assert_eq(e.line, 2);
     }
@@ -154,7 +165,7 @@ fun the_approve_program_runs_and_stops_at_the_call() {
     let mut machine = Vm.new(l, bind.yield_all(l)).unwrap();
     assert_eq(
         machine.run(),
-        Ok(Stop.Call(Call { seq: 0, host: 0, name: "approve", args: [Value.Int(500)] })),
+        Ok(Stop.Call(Call { seq: 0, op: 0, name: "approve", args: [Value.Int(500)] })),
     );
     assert_eq(machine.resume(Value.Err("declined")), Ok(Stop.Done(Value.Nil)));
     assert_eq(machine.output(), ["true"]);
@@ -174,7 +185,7 @@ fun host_lines_print_after_the_entry_line() {
         ".entry start",
         ".host now 0",
         ".function start 0 1",
-        "    CALLH r0, now",
+        "    PERFORM r0, now",
         "    RET r0",
     ]);
     let text = disassembler.disassemble(p).unwrap();
@@ -184,7 +195,7 @@ fun host_lines_print_after_the_entry_line() {
         ".host now 0",
         "",
         ".function start 0 1",
-        "    CALLH    r0, now",
+        "    PERFORM  r0, now",
         "    RET      r0",
     ]);
     assert_eq(assembler.assemble(text), Ok(p));

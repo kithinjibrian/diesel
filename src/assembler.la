@@ -10,10 +10,10 @@
 import asm_error { AsmError, AsmProblem };
 import asm_lexer { Token };
 import asm_names;
-import asm_reader { Reading, Draft, Pending, Callee, Target };
-import asm_operands;
+import asm_reader { Reading, Draft, Pending, Target };
+import asm_operands { Callee };
 import instr { Instr };
-import program { Program, Function };
+import program { Program, Function, Handler, Clause };
 
 /** The farthest a `JMP` reaches forwards: its distance has 24 signed bits. */
 const JMP_MAX: i64 = 8_388_607;
@@ -21,13 +21,13 @@ const JMP_MAX: i64 = 8_388_607;
 const JMP_MIN: i64 = -8_388_608;
 
 /**
- * Returns the program an assembly text describes: its functions, labels,
- * instructions and entry.
+ * Returns the program an assembly text describes: its operations,
+ * handlers, functions, labels, instructions and entry.
  *
  * Errors: an `AsmError` for the first problem in the text, with its line
  * and column: a character or number that can't be read, a line that
- * isn't right in itself, a name no function or label has, a jump too far
- * for its instruction, or no entry.
+ * isn't right in itself, a name no function, label, operation or handler
+ * has, a jump too far for its instruction, or no entry.
  */
 public fun assemble(text: string): Result<Program, AsmError> {
     let tokens = asm_lexer.lex(text)?;
@@ -36,11 +36,23 @@ public fun assemble(text: string): Result<Program, AsmError> {
     for n in 0..reading.drafts.len {
         functions.push(encode_function(reading, n)?);
     }
+    let mut handlers: Handler[] = [];
+    for h of reading.declared.handlers {
+        let mut clauses: Clause[] = [];
+        for c of h.clauses {
+            clauses.push(Clause {
+                op: numbered_name(reading.declared.op_numbers, c.op, c.token, "an operation")?,
+                function: function_number(reading, c.function)?,
+            });
+        }
+        handlers.push(Handler { body: function_number(reading, h.body)?, clauses: clauses });
+    }
     let entry = entry_of(reading)?;
     Ok(Program {
         constants: reading.constants,
         functions: functions,
-        hosts: reading.hosts,
+        ops: reading.declared.ops,
+        handlers: handlers,
         entry: entry,
         names: reading.drafts.map(fun(d) = d.name),
     })
@@ -74,18 +86,15 @@ fun resolve(
 ): Result<Instr, AsmError> = match p {
     .Ready(i) => Ok(i),
     .Call(a, c) => Ok(Instr.Call(a, function_number(reading, c)?)),
-    .CallH(a, name, token) => match reading.host_numbers.get(name) {
-        .Some(h) => match h.try_into<u16>() {
-            .Some(number) => Ok(Instr.CallH(a, number)),
-            .None => Err(
-                asm_operands.fail(
-                    token,
-                    AsmProblem.Expected("a host function among the first 65536", name),
-                ),
-            ),
-        },
-        .None => Err(asm_operands.fail(token, AsmProblem.UnknownHost(name))),
-    },
+    .Perform(a, name, token) => Ok(
+        Instr.Perform(a, numbered_name(reading.declared.op_numbers, name, token, "an operation")?),
+    ),
+    .Handle(a, name, token) => Ok(
+        Instr.Handle(
+            a,
+            numbered_name(reading.declared.handler_numbers, name, token, "a handler")?,
+        ),
+    ),
     .Jump(t) => {
         let distance = distance(d, n, at, t)?;
         if distance < JMP_MIN || distance > JMP_MAX {
@@ -134,6 +143,34 @@ fun numbered_function(
         ),
     },
     .None => Err(asm_operands.fail(token, AsmProblem.UnknownFunction(name))),
+};
+
+/**
+ * Returns the number of the operation or handler (`what`) called `name`,
+ * or `UnknownOp` or `UnknownHandler` at `token`.
+ */
+fun numbered_name(
+    numbers: Map<string, i64>,
+    name: string,
+    token: Token,
+    what: string,
+): Result<u16, AsmError> = match numbers.get(name) {
+    .Some(n) => match n.try_into<u16>() {
+        .Some(number) => Ok(number),
+        .None => Err(
+            asm_operands.fail(token, AsmProblem.Expected("{what} among the first 65536", name)),
+        ),
+    },
+    .None => Err(
+        asm_operands.fail(
+            token,
+            if what == "a handler" {
+                AsmProblem.UnknownHandler(name)
+            } else {
+                AsmProblem.UnknownOp(name)
+            },
+        ),
+    ),
 };
 
 /** Returns the entry's number: the function `.entry` names, or else the one called `main`. */

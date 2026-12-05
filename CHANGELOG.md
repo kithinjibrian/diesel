@@ -2,6 +2,24 @@
 
 What each finished piece of work changed, newest first.
 
+## A script handles operations itself, with effect handlers
+
+- A program declares operations: `.effect NAME N` for those its own handlers take, `.host NAME N`
+  for those the host takes when no handler does. `PERFORM rA, NAME` replaces `CALLH`.
+- `.handler NAME BODY` and its `.on OP FUNCTION` lines declare a handler; `HANDLE rA, NAME` calls
+  its body under it. An operation performed inside goes to the nearest handler with a clause for
+  it, whose function gets the arguments and the paused rest of the computation, a continuation.
+- `RESUME rA` carries a continuation on with the value in `rA+1`; what the handled body returns
+  lands in `rA`. A continuation can be resumed once, later, never (an exception) or many times
+  (`examples/choose.dasm`), and later operations reach the same handler.
+- A handler can take a `.host` operation, so a script can mock its host. An `.effect` no handler
+  takes is the fault `Unhandled`.
+- Continuations print as `<continuation>`, can't be passed to the host (`ToHost`), and can't be
+  saved yet: `snapshot.save` gives `Unsaveable`, and the host library refuses the step. Saved runs
+  are version 9 and keep each frame's handler.
+- Binding an `.effect`, or giving it a deadline, is refused (`NotHost`). Renamed: `Host` to `Op`,
+  `hosts()` to `ops()`, `Call.host` to `Call.op`, and the load and assembly errors with them.
+
 ## A host gives yielding calls deadlines
 
 - `Timers` set how long a yielding call may wait, and what it gets when its time is up:

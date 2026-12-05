@@ -218,9 +218,12 @@ fun every_instruction_survives_encode_then_decode() {
         Instr.Call(2, 1),
         Instr.Ret(1),
         Instr.RetNil,
-        Instr.CallH(4, 2),
-        Instr.CallH(255, 65535),
+        Instr.Perform(4, 2),
+        Instr.Perform(255, 65535),
         Instr.IsErr(1, 2),
+        Instr.Handle(0, 0),
+        Instr.Handle(255, 65535),
+        Instr.Resume(7),
     ];
     for i of all {
         let word = instr.encode(i).unwrap();
@@ -247,6 +250,8 @@ fun every_valid_word_survives_decode_then_encode() {
         0x00000113,
         0x00000014,
         0x00020415,
+        0x00010222,
+        0x00000323,
     ];
     for w of words {
         let i = instr.decode(w).unwrap();
@@ -263,7 +268,7 @@ fun opcode_zero_is_refused() {
 
 @test
 fun opcodes_past_the_last_are_refused() {
-    assert_eq(instr.decode(35), Err(DecodeError.UnknownOpcode(35)));
+    assert_eq(instr.decode(36), Err(DecodeError.UnknownOpcode(36)));
     assert_eq(instr.decode(255), Err(DecodeError.UnknownOpcode(255)));
 }
 
@@ -283,6 +288,9 @@ fun an_unused_field_that_isnt_zero_is_refused() {
     assert_eq(instr.decode(0x01000113), Err(DecodeError.UnusedField(19)));
     // RETNIL with A = 1
     assert_eq(instr.decode(0x00000114), Err(DecodeError.UnusedField(20)));
+    // RESUME with B = 1, and with C = 1
+    assert_eq(instr.decode(0x00010323), Err(DecodeError.UnusedField(35)));
+    assert_eq(instr.decode(0x01000323), Err(DecodeError.UnusedField(35)));
 }
 
 @test

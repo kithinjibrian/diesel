@@ -102,7 +102,7 @@ fun a_program_that_calls_the_host_is_unanswered() {
         ".function main 0 1",
         "    LOADK r0, 500",
         "    PRINT r0",
-        "    CALLH r0, approve",
+        "    PERFORM r0, approve",
         "    RETNIL",
     ]);
     assert_eq(outcome, Outcome { output: ["500"], result: Err(Failure.Unanswered("approve")) });

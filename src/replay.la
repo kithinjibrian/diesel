@@ -121,7 +121,7 @@ public fun replay(program: Loaded, b: Bindings, log: CallLog): Replayed {
             }
             _ => {}
         }
-        match bindings[c.host] {
+        match bindings[c.op] {
             .Yield => {
                 return Replayed.Moved(m);
             }

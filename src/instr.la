@@ -31,7 +31,7 @@ const OP_PRINT: u8 = 17;
 const OP_CALL: u8 = 18;
 const OP_RET: u8 = 19;
 const OP_RETNIL: u8 = 20;
-const OP_CALLH: u8 = 21;
+const OP_PERFORM: u8 = 21;
 const OP_CONCAT: u8 = 22;
 const OP_LEN: u8 = 23;
 const OP_STR: u8 = 24;
@@ -44,6 +44,8 @@ const OP_NEWREC: u8 = 30;
 const OP_SETF: u8 = 31;
 const OP_GETF: u8 = 32;
 const OP_HASF: u8 = 33;
+const OP_HANDLE: u8 = 34;
+const OP_RESUME: u8 = 35;
 
 /** One instruction, decoded: what it does and the operands it names. */
 public enum Instr {
@@ -87,8 +89,12 @@ public enum Instr {
     Ret(u8),
     /** Returns `nil` to the caller. */
     RetNil,
-    /** Calls host function `Bx` with the arguments in `rA` onwards; the answer lands in `rA`. */
-    CallH(u8, u16),
+    /**
+     * Performs operation `Bx` with the arguments in `rA` onwards: the
+     * nearest handler with a clause for it takes it, or else the host
+     * does; the answer lands in `rA`.
+     */
+    Perform(u8, u16),
     /** `rA = rB` joined with `rC`, both strings */
     Concat(u8, u8, u8),
     /** `rA` = how many characters the string `rB` holds */
@@ -113,6 +119,10 @@ public enum Instr {
     GetF(u8, u8, u8),
     /** `rA` = whether record `rB` has a field named by string `rC` */
     HasF(u8, u8, u8),
+    /** Calls handler `Bx`'s body with the arguments in `rA` onwards, under that handler; the result lands in `rA`. */
+    Handle(u8, u16),
+    /** Resumes the continuation in `rA` with the value in `rA+1`; what it returns lands in `rA`. */
+    Resume(u8),
 } with Eq
 
 /** Why an instruction can't be turned into a word. */
@@ -255,7 +265,7 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .Call(a, f) => Ok(abx(OP_CALL, a, f)),
     .Ret(a) => Ok(abc(OP_RET, a, 0, 0)),
     .RetNil => Ok(abc(OP_RETNIL, 0, 0, 0)),
-    .CallH(a, h) => Ok(abx(OP_CALLH, a, h)),
+    .Perform(a, op) => Ok(abx(OP_PERFORM, a, op)),
     .Concat(a, b, c) => Ok(abc(OP_CONCAT, a, b, c)),
     .Len(a, b) => Ok(abc(OP_LEN, a, b, 0)),
     .Str(a, b) => Ok(abc(OP_STR, a, b, 0)),
@@ -268,6 +278,8 @@ public fun encode(i: Instr): Result<u32, EncodeError> = match i {
     .SetF(a, b, c) => Ok(abc(OP_SETF, a, b, c)),
     .GetF(a, b, c) => Ok(abc(OP_GETF, a, b, c)),
     .HasF(a, b, c) => Ok(abc(OP_HASF, a, b, c)),
+    .Handle(a, h) => Ok(abx(OP_HANDLE, a, h)),
+    .Resume(a) => Ok(abc(OP_RESUME, a, 0, 0)),
 };
 
 /**
@@ -331,7 +343,7 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
             unused(op, c)?;
             Ok(Instr.RetNil)
         }
-        op if op == OP_CALLH => Ok(Instr.CallH(a, bx_of(w))),
+        op if op == OP_PERFORM => Ok(Instr.Perform(a, bx_of(w))),
         op if op == OP_CONCAT => Ok(Instr.Concat(a, b, c)),
         op if op == OP_LEN => {
             unused(op, c)?;
@@ -359,6 +371,12 @@ public fun decode(w: u32): Result<Instr, DecodeError> {
         op if op == OP_SETF => Ok(Instr.SetF(a, b, c)),
         op if op == OP_GETF => Ok(Instr.GetF(a, b, c)),
         op if op == OP_HASF => Ok(Instr.HasF(a, b, c)),
+        op if op == OP_HANDLE => Ok(Instr.Handle(a, bx_of(w))),
+        op if op == OP_RESUME => {
+            unused(op, b)?;
+            unused(op, c)?;
+            Ok(Instr.Resume(a))
+        }
         op => Err(DecodeError.UnknownOpcode(op)),
     }
 }

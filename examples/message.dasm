@@ -11,5 +11,5 @@
     PRINT   r2
     LOADK   r0, "ann@example.com"
     MOVE    r1, r2
-    CALLH   r0, email              ; email("ann@example.com", "Refunded $400")
+    PERFORM r0, email              ; email("ann@example.com", "Refunded $400")
     RETNIL

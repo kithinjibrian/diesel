@@ -103,15 +103,80 @@ fun broken_dasm(): string[] = [
 
 fun approve_dasm(): string[] = [
     "; Asks a manager to approve a refund of 500, and prints the answer.",
-    "; The runner answers no host calls, so it stops at CALLH and says so.",
+    "; The runner answers no host calls, so it stops at PERFORM and says so.",
     "",
     ".host approve 1",
     "",
     ".function main 0 1",
     "    LOADK   r0, 500",
-    "    CALLH   r0, approve",
+    "    PERFORM r0, approve",
     "    PRINT   r0",
     "    RETNIL",
+];
+
+fun greet_dasm(): string[] = [
+    "; greet asks for a name; the handler around it answers \"Ann\", and greet",
+    "; carries on as if the answer had always been there. Prints: hi Ann",
+    "",
+    ".effect ask 1",
+    "",
+    ".handler fixed greet",
+    ".on ask fixed_ask",
+    "",
+    ".function main 0 1",
+    "    HANDLE  r0, fixed           ; call greet with the handler around it",
+    "    PRINT   r0                  ; hi Ann",
+    "    RETNIL",
+    "",
+    ".function greet 0 2",
+    "    LOADK   r0, \"name?\"",
+    "    PERFORM r0, ask             ; greet pauses; fixed_ask runs",
+    "    LOADK   r1, \"hi \"",
+    "    CONCAT  r0, r1, r0",
+    "    RET     r0",
+    "",
+    ".function fixed_ask 2 3         ; ask's argument, then the paused rest of greet",
+    "    LOADK   r2, \"Ann\"",
+    "    RESUME  r1                  ; greet carries on with \"Ann\"; r1 = what greet returned",
+    "    RET     r1                  ; HANDLE's result",
+];
+
+fun choose_dasm(): string[] = [
+    "; pick asks for a number and multiplies it by 10. The handler resumes the",
+    "; same paused pick three times, with 1, 2 and 3, and collects what each",
+    "; run returns. Prints: [10, 20, 30]",
+    "",
+    ".effect choose 0",
+    "",
+    ".handler all pick",
+    ".on choose every",
+    "",
+    ".function main 0 1",
+    "    HANDLE  r0, all",
+    "    PRINT   r0                  ; [10, 20, 30]",
+    "    RETNIL",
+    "",
+    ".function pick 0 2",
+    "    PERFORM r0, choose          ; 1, then 2, then 3",
+    "    LOADK   r1, 10",
+    "    MUL     r0, r0, r1",
+    "    RET     r0",
+    "",
+    ".function every 1 4             ; the paused rest of pick in r0",
+    "    NEWARR  r1                  ; the results",
+    "    MOVE    r2, r0",
+    "    LOADK   r3, 1",
+    "    RESUME  r2                  ; r2 = pick's result with 1",
+    "    APPEND  r1, r2",
+    "    MOVE    r2, r0              ; the continuation is unchanged: resume it again",
+    "    LOADK   r3, 2",
+    "    RESUME  r2",
+    "    APPEND  r1, r2",
+    "    MOVE    r2, r0",
+    "    LOADK   r3, 3",
+    "    RESUME  r2",
+    "    APPEND  r1, r2",
+    "    RET     r1",
 ];
 
 /** Runs the lines of a program's text. */
@@ -166,4 +231,14 @@ fun refund_assembles_and_loads() {
         "    RETNIL",
     ].join("\n");
     assert(load.load(assembler.assemble(text).unwrap()).is_ok());
+}
+
+@test
+fun greet_is_answered_by_its_handler() {
+    assert_eq(run(greet_dasm()), Outcome { output: ["hi Ann"], result: Ok(Value.Nil) });
+}
+
+@test
+fun choose_resumes_one_continuation_three_times() {
+    assert_eq(run(choose_dasm()), Outcome { output: ["[10, 20, 30]"], result: Ok(Value.Nil) });
 }

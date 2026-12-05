@@ -30,10 +30,20 @@ fun encoded(p: Program): u8[] {
             put_len(mut out, w as i64);
         }
     }
-    put_len(mut out, p.hosts.len);
-    for h of p.hosts {
-        put_text(mut out, h.name);
-        put_u16(mut out, h.params);
+    put_len(mut out, p.ops.len);
+    for op of p.ops {
+        put_text(mut out, op.name);
+        put_u16(mut out, op.params);
+        put_u16(mut out, if op.host { 1 } else { 0 });
+    }
+    put_len(mut out, p.handlers.len);
+    for h of p.handlers {
+        put_u16(mut out, h.body);
+        put_len(mut out, h.clauses.len);
+        for c of h.clauses {
+            put_u16(mut out, c.op);
+            put_u16(mut out, c.function);
+        }
     }
     put_u16(mut out, p.entry);
     out

@@ -1,11 +1,14 @@
 import diesel.snapshot { RestoreError };
 import diesel.value { Value };
-import diesel.program { Program, Function, Host };
+import diesel.program { Program, Function, Op };
 import diesel.instr { Instr };
 import diesel.load { Loaded };
 import diesel.vm { Vm };
 import diesel.stops { Stop, Call, Fault, RunError, Logged };
 import diesel.bind { Bindings };
+import diesel.runner;
+import diesel.host { Refusal };
+import diesel.timers { Timers };
 
 // Helpers.
 
@@ -27,7 +30,11 @@ fun bindings(): Bindings = Bindings.new().yielding("approve").inline("double", d
 fun built(constants: Value[], functions: Function[]): Program = Program {
     constants: constants,
     functions: functions,
-    hosts: [Host { name: "approve", params: 1 }, Host { name: "double", params: 1 }],
+    ops: [
+        Op { name: "approve", params: 1, host: true },
+        Op { name: "double", params: 1, host: true },
+    ],
+    handlers: [],
     entry: 0,
     names: [],
 };
@@ -41,7 +48,7 @@ fun approval(): Loaded = loaded(
     built([int(500)], [
         function(0, 1, [
             Instr.LoadK(0, 0),
-            Instr.CallH(0, 0),
+            Instr.Perform(0, 0),
             Instr.JmpF(0, 1),
             Instr.Print(0),
             Instr.RetNil,
@@ -67,8 +74,8 @@ fun nested(): Loaded = loaded(
         function(1, 2, [Instr.Move(1, 0), Instr.Call(0, 2), Instr.Add(0, 0, 1), Instr.Ret(0)]),
         function(1, 2, [
             Instr.Move(1, 0),
-            Instr.CallH(0, 1),
-            Instr.CallH(0, 0),
+            Instr.Perform(0, 1),
+            Instr.Perform(0, 0),
             Instr.Add(0, 0, 1),
             Instr.Ret(0),
         ]),
@@ -105,7 +112,7 @@ fun a_waiting_run_saves_restores_and_carries_on() {
     let mut machine = Vm.new(l, bindings()).unwrap();
     assert_eq(
         machine.run(),
-        Ok(Stop.Call(Call { seq: 0, host: 0, name: "approve", args: [int(500)] })),
+        Ok(Stop.Call(Call { seq: 0, op: 0, name: "approve", args: [int(500)] })),
     );
     let b = saved(machine);
     let mut again = snapshot.restore(l, bindings(), b).unwrap();
@@ -186,7 +193,7 @@ fun an_unknown_state_or_value_tag_is_refused() {
     assert_eq(refused(nested(), with_byte(b, 37, 9)), RestoreError.BadTag("the run's state", 9));
     // The last register written is the last value of the stack, just before the output count:
     // find a value tag by changing the first stack value's tag.
-    let first_value = HEADER + 3 * 11 + 4;
+    let first_value = HEADER + 3 * 12 + 4;
     assert_eq(refused(nested(), with_byte(b, first_value, 9)), RestoreError.BadTag("a value", 9));
 }
 
@@ -194,10 +201,10 @@ fun an_unknown_state_or_value_tag_is_refused() {
 fun a_state_the_vm_couldnt_reach_is_refused() {
     let b = saved(nested_waiting());
     // The top frame's ip is 2 bytes into it, the third frame.
-    let top_ip = HEADER + 2 * 11 + 2;
+    let top_ip = HEADER + 2 * 12 + 2;
     let e = refused(nested(), with_byte(b, top_ip, 1));
-    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after a CALLH"));
-    assert_eq("{e}", "the VM can't be in this state: a waiting run isn't just after a CALLH");
+    assert_eq(e, RestoreError.Impossible("a waiting run isn't just after a PERFORM"));
+    assert_eq("{e}", "the VM can't be in this state: a waiting run isn't just after a PERFORM");
 }
 
 // No byte is trusted.
@@ -266,3 +273,97 @@ fun bindings_that_dont_fit_are_refused() {
  * then the frame count.
  */
 const HEADER: i64 = 4 + 1 + 32 + 1 + 8 + 8 + 4 + (4 + 6) + (4 + 9) + 9 + 4;
+
+// Handlers.
+
+/** Waits on `fetch` inside a body run under handler `first`; `second` runs the same body. */
+fun handled(): Loaded = runner.prepared(
+    [
+        ".host fetch 0",
+        ".handler first body",
+        ".handler second body",
+        ".function main 0 1",
+        "    HANDLE  r0, first",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function body 0 1",
+        "    PERFORM r0, fetch",
+        "    RET     r0",
+    ].join("\n"),
+).unwrap();
+
+fun fetch_yields(): Bindings = Bindings.new().yielding("fetch");
+
+fun handled_waiting(): u8[] {
+    let mut m = Vm.new(handled(), fetch_yields()).unwrap();
+    let _ = m.run();
+    saved(m)
+}
+
+@test
+fun a_run_waiting_inside_a_handled_body_saves_and_restores() {
+    let mut m = snapshot.restore(handled(), fetch_yields(), handled_waiting()).unwrap();
+    assert_eq(m.resume(Value.Str("1.08")), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["1.08"]);
+}
+
+@test
+fun a_frame_marked_with_a_handler_its_caller_didnt_handle_is_refused() {
+    // The header, no inline calls and the frame count come to 62 bytes;
+    // main's frame takes 12, so the body's handler number starts 12 bytes
+    // into the second frame.
+    let b = with_byte(handled_waiting(), 62 + 12 + 12, 1);
+    match snapshot.restore(handled(), fetch_yields(), b) {
+        .Err(e) => assert_eq(
+            e,
+            RestoreError.Impossible("frame 0 isn't paused just after a call of the frame above it"),
+        ),
+        .Ok(_) => panic("a body marked with the wrong handler restored"),
+    }
+}
+
+@test
+fun a_run_holding_a_continuation_cant_be_saved() {
+    let text = [
+        ".effect ask 0",
+        ".host fetch 0",
+        ".handler h body",
+        ".on ask hold",
+        ".function main 0 1",
+        "    HANDLE  r0, h",
+        "    RETNIL",
+        ".function body 0 1",
+        "    PERFORM r0, ask",
+        "    RET     r0",
+        ".function hold 1 2",
+        "    PERFORM r1, fetch",
+        "    RET     r1",
+    ].join("\n");
+    let mut m = Vm.new(runner.prepared(text).unwrap(), fetch_yields()).unwrap();
+    let _ = m.run();
+    let f = Fault.Unsaveable("it holds a continuation");
+    assert_eq(snapshot.save(m), Err(f));
+    assert_eq("{f}", "the run can't be saved: it holds a continuation");
+    // The host library refuses the step rather than lose the run.
+    assert_eq(
+        host.start(text, fetch_yields(), Timers.new(), 0),
+        host.Step.Refused(Refusal.Unsaveable("it holds a continuation")),
+    );
+}
+
+@test
+fun no_change_to_one_byte_of_a_handled_run_makes_one_that_panics() {
+    let b = handled_waiting();
+    for at in 0..b.len {
+        let changes: u8[] = [0, 1, 2, 3, 127, 255];
+        for to of changes {
+            match snapshot.restore(handled(), fetch_yields(), with_byte(b, at, to)) {
+                .Err(_) => {}
+                .Ok(m) => {
+                    let mut machine = m;
+                    let _ = machine.resume(int(10));
+                }
+            }
+        }
+    }
+}

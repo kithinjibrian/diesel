@@ -19,7 +19,8 @@ fun function(params: u16, registers: u16, is: Instr[]): Function = Function {
 fun loaded(constants: Value[], functions: Function[]): Loaded = load.load(Program {
     constants: constants,
     functions: functions,
-    hosts: [],
+    ops: [],
+    handlers: [],
     entry: 0,
     names: [],
 }).unwrap();

@@ -17,7 +17,8 @@ fun loaded(registers: u16, constants: Value[], is: Instr[]): Loaded {
     load.load(Program {
         constants: constants,
         functions: [f],
-        hosts: [],
+        ops: [],
+        handlers: [],
         entry: 0,
         names: [],
     }).unwrap()

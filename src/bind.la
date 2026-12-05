@@ -1,6 +1,7 @@
 /**
- * What a host gives a program's host functions: for each one it declares,
- * a closure to run inline, or a promise to answer when the VM stops.
+ * What a host gives a program's host operations: for each one it
+ * declares, a closure to run inline, or a promise to answer when the VM
+ * stops.
  *
  * Holds the host's closures but never runs them: the VM does, at the
  * instruction that calls one.
@@ -9,7 +10,7 @@
 import load { Loaded };
 import value { Value };
 
-/** How the host answers one host function. */
+/** How the host answers one host operation. */
 public enum Binding {
     /**
      * Runs this closure with the call's arguments, and puts its answer in
@@ -50,50 +51,61 @@ impl Bindings {
 
 /** Why a program and a host's bindings don't fit. */
 public enum BindError {
-    /** The program declares a host function that nothing is bound to; holds its name. */
+    /** The program declares a host operation that nothing is bound to; holds its name. */
     Unbound(string),
-    /** A binding names a function the program doesn't declare; holds its name. */
+    /** A binding names an operation the program doesn't declare; holds its name. */
     Undeclared(string),
+    /** A binding names an operation the script handles, not the host; holds its name. */
+    NotHost(string),
 } with Eq
 
 impl Display for BindError {
     fun show(self): string = match self {
         .Unbound(name) => "the program calls host function {name}, but nothing is bound to it",
         .Undeclared(name) => "host function {name} is bound, but the program doesn't declare it",
+        .NotHost(name) => "{name} is bound, but the program declares it .effect, for its own handlers",
     };
 }
 
 /**
- * Returns each declared host function's binding, by its number in the
- * program's hosts section.
+ * Returns each declared operation's binding, by its number in the
+ * program's operations section.
  *
- * Errors: `Unbound` for the first declared function with no binding;
+ * Errors: `Unbound` for the first host operation with no binding;
  * `Undeclared` for a binding naming none, so a host's misspelling is
- * found before the program runs.
+ * found before the program runs; `NotHost` for a binding naming an
+ * operation only the script handles.
  */
 public fun resolve(l: Loaded, b: Bindings): Result<Binding[], BindError> {
     let mut out: Binding[] = [];
-    for h of l.hosts() {
-        match b.get(h.name) {
-            .Some(binding) => out.push(binding),
-            .None => {
-                return Err(BindError.Unbound(h.name));
+    for op of l.ops() {
+        match b.get(op.name) {
+            .Some(binding) if op.host => out.push(binding),
+            .Some(_) => {
+                return Err(BindError.NotHost(op.name));
             }
+            .None if op.host => {
+                return Err(BindError.Unbound(op.name));
+            }
+            // A script operation never reaches the host, so its place is only kept.
+            .None => out.push(Binding.Yield),
         }
     }
     for (name, _) of b.map {
-        if !l.hosts().iter().any(fun(h) = h.name == name) {
+        if !l.ops().iter().any(fun(op) = op.name == name) {
             return Err(BindError.Undeclared(name));
         }
     }
     Ok(out)
 }
 
-/** Returns bindings that stop the VM at every function `l` declares: for a host that answers each itself. */
+/** Returns bindings that stop the VM at every host operation `l` declares: for a host that answers each itself. */
 public fun yield_all(l: Loaded): Bindings {
     let mut b = Bindings.new();
-    for h of l.hosts() {
-        b = b.yielding(h.name);
+    for op of l.ops() {
+        if op.host {
+            b = b.yielding(op.name);
+        }
     }
     b
 }

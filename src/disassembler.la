@@ -9,13 +9,15 @@
 import asm_names;
 import instr { Instr };
 import load { LoadError };
-import program { Program };
+import program { Program, Op };
 import value { Value };
 
 /**
  * Returns a program as assembly text: an `.entry` line when the entry
- * isn't `main`, a `.host` line for each host function, then each function
- * with its instructions, and a label `LN:` before every instruction a jump lands on.
+ * isn't `main`, an `.effect` or `.host` line for each operation, a
+ * `.handler` line for each handler, named `hN`, with its `.on` lines, then
+ * each function with its instructions, and a label `LN:` before every
+ * instruction a jump lands on.
  *
  * Errors: the `LoadError` of a program `load` refuses.
  */
@@ -30,15 +32,23 @@ public fun disassemble(p: Program): Result<string, LoadError> {
     if entry != "main" {
         text = text + ".entry {entry}\n\n";
     }
-    let hosts = loaded.hosts();
-    // Host functions belong to the program, so they print together, before any function.
-    for h of hosts {
-        text = text + ".host {h.name} {h.params}\n";
+    let ops = loaded.ops();
+    // Operations and handlers belong to the program, so they print together, before any function.
+    for op of ops {
+        text = text + ".{if op.host { "host" } else { "effect" }} {op.name} {op.params}\n";
     }
-    if hosts.len > 0 {
+    if ops.len > 0 {
         text = text + "\n";
     }
-    let host_names = hosts.map(fun(h) = h.name);
+    let op_names = ops.map(fun(op: Op): string = op.name);
+    // A program keeps no handler names, so each is named by its number.
+    for h in 0..p.handlers.len {
+        text = text + ".handler h{h} {names[p.handlers[h].body]}\n";
+        for c of p.handlers[h].clauses {
+            text = text + ".on {op_names[c.op]} {names[c.function]}\n";
+        }
+        text = text + "\n";
+    }
     for n in 0..functions.len {
         if n > 0 {
             text = text + "\n";
@@ -51,7 +61,7 @@ public fun disassemble(p: Program): Result<string, LoadError> {
             if landings.has(at) {
                 text = text + "L{at}:\n";
             }
-            text = text + line(code[at], at, constants, names, host_names) + "\n";
+            text = text + line(code[at], at, constants, names, op_names) + "\n";
         }
     }
     Ok(text)
@@ -103,7 +113,7 @@ fun line(
     at: i64,
     constants: Value[],
     names: string[],
-    hosts: string[],
+    ops: string[],
 ): string = match i {
     .Move(a, b) => op("MOVE", [reg(a), reg(b)]),
     .LoadK(a, k) => op("LOADK", [reg(a), constant(constants[k])]),
@@ -125,7 +135,7 @@ fun line(
     .Call(a, f) => op("CALL", [reg(a), names[f]]),
     .Ret(a) => op("RET", [reg(a)]),
     .RetNil => op("RETNIL", []),
-    .CallH(a, h) => op("CALLH", [reg(a), hosts[h]]),
+    .Perform(a, o) => op("PERFORM", [reg(a), ops[o]]),
     .Concat(a, b, c) => op("CONCAT", [reg(a), reg(b), reg(c)]),
     .Len(a, b) => op("LEN", [reg(a), reg(b)]),
     .Str(a, b) => op("STR", [reg(a), reg(b)]),
@@ -138,6 +148,8 @@ fun line(
     .SetF(a, b, c) => op("SETF", [reg(a), reg(b), reg(c)]),
     .GetF(a, b, c) => op("GETF", [reg(a), reg(b), reg(c)]),
     .HasF(a, b, c) => op("HASF", [reg(a), reg(b), reg(c)]),
+    .Handle(a, h) => op("HANDLE", [reg(a), "h{h}"]),
+    .Resume(a) => op("RESUME", [reg(a)]),
 };
 
 /**

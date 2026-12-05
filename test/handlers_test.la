@@ -1,0 +1,409 @@
+import diesel.bind { Bindings, BindError };
+import diesel.load { Loaded };
+import diesel.runner;
+import diesel.stops { Call, Fault, RunError, Stop };
+import diesel.timers { Timers, TimerError };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Effect handlers: a handler catches an operation, holds the paused rest of
+// the computation as a continuation, and may resume it once, later, never or
+// many times.
+
+fun loaded(lines: string[]): Loaded = runner.prepared(lines.join("\n")).unwrap();
+
+/** Runs a program whose host binds nothing, and gives back how it stopped and what it printed. */
+fun ran(lines: string[]): (Result<Stop, RunError>, string[]) {
+    let mut m = Vm.new(loaded(lines), Bindings.new()).unwrap();
+    let stop = m.run();
+    (stop, m.output())
+}
+
+fun fault_of(r: Result<Stop, RunError>): Fault = match r {
+    .Err(e) => e.fault,
+    .Ok(s) => panic("expected a fault, got {s.debug()}"),
+};
+
+fun call_of(r: Result<Stop, RunError>): Call = match r {
+    .Ok(.Call(c)) => c,
+    other => panic("expected a call, got {other.debug()}"),
+};
+
+/** The objective: greet asks for a name, and the handler answers "Ann". */
+fun objective(): string[] = [
+    ".effect ask 1",
+    ".host fetch 1",
+    ".handler fixed greet",
+    ".on ask fixed_ask",
+    ".function main 0 1",
+    "    HANDLE  r0, fixed",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function greet 0 2",
+    "    LOADK   r0, \"name?\"",
+    "    PERFORM r0, ask",
+    "    LOADK   r1, \"hi \"",
+    "    CONCAT  r0, r1, r0",
+    "    RET     r0",
+    ".function fixed_ask 2 3",
+    "    LOADK   r2, \"Ann\"",
+    "    RESUME  r1",
+    "    RET     r1",
+];
+
+@test
+fun a_handler_answers_an_operation_and_the_body_carries_on() {
+    let mut m = Vm.new(loaded(objective()), Bindings.new().yielding("fetch")).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["hi Ann"]);
+}
+
+@test
+fun a_clause_that_never_resumes_ends_handle_with_its_own_value() {
+    let (stop, output) = ran([
+        ".effect fail 1",
+        ".handler catch risky",
+        ".on fail caught",
+        ".function main 0 1",
+        "    HANDLE  r0, catch",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function risky 0 1",
+        "    LOADK   r0, \"boom\"",
+        "    PERFORM r0, fail",
+        "    LOADK   r0, \"never\"",
+        "    PRINT   r0",
+        "    RET     r0",
+        ".function caught 2 3",
+        "    LOADK   r2, \"caught: \"",
+        "    CONCAT  r2, r2, r0",
+        "    RET     r2",
+    ]);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["caught: boom"]);
+}
+
+@test
+fun a_continuation_resumed_many_times_runs_the_rest_each_time() {
+    let mut lines = [
+        ".effect choose 0",
+        ".handler all pick",
+        ".on choose every",
+        ".function main 0 1",
+        "    HANDLE  r0, all",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function pick 0 2",
+        "    PERFORM r0, choose",
+        "    LOADK   r1, 10",
+        "    MUL     r0, r0, r1",
+        "    RET     r0",
+        // The continuation in r0; each result is collected in r1.
+        ".function every 1 4",
+        "    NEWARR  r1",
+    ];
+    for n of ["1", "2", "3"] {
+        lines.push("    MOVE    r2, r0");
+        lines.push("    LOADK   r3, {n}");
+        lines.push("    RESUME  r2");
+        lines.push("    APPEND  r1, r2");
+    }
+    lines.push("    RET     r1");
+    let (stop, output) = ran(lines);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["[10, 20, 30]"]);
+}
+
+@test
+fun every_frame_between_the_handler_and_the_perform_is_paused_and_put_back() {
+    let (stop, output) = ran([
+        ".effect ask 0",
+        ".handler answered body",
+        ".on ask answer",
+        ".function main 0 2",
+        "    LOADK   r1, \"kept\"",
+        "    HANDLE  r0, answered",
+        "    PRINT   r0",
+        "    PRINT   r1",
+        "    RETNIL",
+        ".function body 0 1",
+        "    CALL    r0, middle",
+        "    RET     r0",
+        ".function middle 0 2",
+        "    LOADK   r1, 1",
+        "    CALL    r0, inner",
+        "    ADD     r0, r0, r1",
+        "    RET     r0",
+        ".function inner 0 1",
+        "    PERFORM r0, ask",
+        "    RET     r0",
+        ".function answer 1 3",
+        "    MOVE    r1, r0",
+        "    LOADK   r2, 42",
+        "    RESUME  r1",
+        "    RET     r1",
+    ]);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["43", "kept"]);
+}
+
+/** A body that performs `fetch` under a handler whose clauses are given; the host binds `fetch` to yield. */
+fun fetching(clauses: string[]): string[] {
+    let mut lines = [".host fetch 1", ".effect ask 0", ".handler around body"];
+    for c of clauses {
+        lines.push(c);
+    }
+    for l of [
+        ".function main 0 1",
+        "    HANDLE  r0, around",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function body 0 1",
+        "    LOADK   r0, \"rate\"",
+        "    PERFORM r0, fetch",
+        "    RET     r0",
+        ".function mock 2 3",
+        "    LOADK   r2, \"mocked\"",
+        "    RESUME  r1",
+        "    RET     r1",
+        ".function never 1 1",
+        "    RETNIL",
+    ] {
+        lines.push(l);
+    }
+    lines
+}
+
+@test
+fun a_handler_can_take_a_host_operation_and_the_host_is_never_called() {
+    let mut m = Vm.new(
+        loaded(fetching([".on fetch mock"])),
+        Bindings.new().yielding("fetch"),
+    ).unwrap();
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["mocked"]);
+    assert_eq(m.take_calls(), []);
+}
+
+@test
+fun a_host_operation_no_handler_takes_goes_to_the_host_from_inside_handled_code() {
+    let mut m = Vm.new(
+        loaded(fetching([".on ask never"])),
+        Bindings.new().yielding("fetch"),
+    ).unwrap();
+    let c = call_of(m.run());
+    assert_eq((c.seq, c.name, c.args), (0, "fetch", [Value.Str("rate")]));
+    assert_eq(m.resume(Value.Str("1.08")), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["1.08"]);
+}
+
+@test
+fun a_resumed_computation_can_wait_on_the_host_and_carry_on() {
+    let mut m = Vm.new(
+        loaded([
+            ".effect ask 0",
+            ".host fetch 1",
+            ".handler h body",
+            ".on ask answer",
+            ".function main 0 1",
+            "    HANDLE  r0, h",
+            "    PRINT   r0",
+            "    RETNIL",
+            ".function body 0 1",
+            "    PERFORM r0, ask",
+            "    PERFORM r0, fetch",
+            "    RET     r0",
+            ".function answer 1 3",
+            "    MOVE    r1, r0",
+            "    LOADK   r2, \"rate\"",
+            "    RESUME  r1",
+            "    RET     r1",
+        ]),
+        Bindings.new().yielding("fetch"),
+    ).unwrap();
+    assert_eq(call_of(m.run()).args, [Value.Str("rate")]);
+    assert_eq(m.resume(Value.Str("1.08")), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["1.08"]);
+}
+
+@test
+fun the_nearest_handler_takes_an_operation_and_a_clause_performing_reaches_the_next() {
+    let (stop, output) = ran([
+        ".effect ask 0",
+        ".handler outer outer_body",
+        ".on ask from_outer",
+        ".handler inner inner_body",
+        ".on ask from_inner",
+        ".function main 0 1",
+        "    HANDLE  r0, outer",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function outer_body 0 1",
+        "    HANDLE  r0, inner",
+        "    RET     r0",
+        ".function inner_body 0 1",
+        "    PERFORM r0, ask",
+        "    RET     r0",
+        ".function from_inner 1 4",
+        "    PERFORM r1, ask",
+        "    LOADK   r2, \"inner+\"",
+        "    CONCAT  r3, r2, r1",
+        "    MOVE    r2, r0",
+        "    RESUME  r2",
+        "    RET     r2",
+        ".function from_outer 1 3",
+        "    MOVE    r1, r0",
+        "    LOADK   r2, \"outer\"",
+        "    RESUME  r1",
+        "    RET     r1",
+    ]);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["inner+outer"]);
+}
+
+@test
+fun a_resumed_computation_that_performs_again_reaches_the_same_handler() {
+    let (stop, output) = ran([
+        ".effect scale 1",
+        ".handler tens body",
+        ".on scale times_ten",
+        ".function main 0 1",
+        "    HANDLE  r0, tens",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function body 0 2",
+        "    LOADK   r0, 1",
+        "    PERFORM r0, scale",
+        "    LOADK   r1, 2",
+        "    PERFORM r1, scale",
+        "    ADD     r0, r0, r1",
+        "    RET     r0",
+        ".function times_ten 2 4",
+        "    LOADK   r2, 10",
+        "    MUL     r3, r0, r2",
+        "    MOVE    r2, r1",
+        "    RESUME  r2",
+        "    RET     r2",
+    ]);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["30"]);
+}
+
+// Faults.
+
+@test
+fun a_script_operation_no_handler_takes_is_a_fault() {
+    let (stop, _) = ran([
+        ".effect ask 0",
+        ".function main 0 1",
+        "    PERFORM r0, ask",
+        "    RETNIL",
+    ]);
+    let f = fault_of(stop);
+    assert_eq(f, Fault.Unhandled("ask"));
+    assert_eq("{f}", "ask was performed, but no handler takes it");
+}
+
+@test
+fun resuming_anything_but_a_continuation_is_a_fault() {
+    let (stop, _) = ran([
+        ".function main 0 2",
+        "    LOADK   r0, 5",
+        "    RESUME  r0",
+        "    RETNIL",
+    ]);
+    let f = fault_of(stop);
+    assert_eq(f, Fault.NotAContinuation("RESUME", 0, Value.Int(5)));
+    assert_eq("{f}", "RESUME needs a continuation, but r0 holds int 5");
+}
+
+@test
+fun a_continuation_passed_to_the_host_is_a_fault() {
+    let lines = [
+        ".effect ask 0",
+        ".host log 1",
+        ".handler h body",
+        ".on ask leak",
+        ".function main 0 1",
+        "    HANDLE  r0, h",
+        "    RETNIL",
+        ".function body 0 1",
+        "    PERFORM r0, ask",
+        "    RET     r0",
+        ".function leak 1 1",
+        "    PERFORM r0, log",
+        "    RET     r0",
+    ];
+    let mut m = Vm.new(loaded(lines), Bindings.new().yielding("log")).unwrap();
+    let f = fault_of(m.run());
+    assert_eq(f, Fault.ToHost("log"));
+    assert_eq(
+        "{f}",
+        "a continuation was passed to host function log, but the host may not see one",
+    );
+}
+
+@test
+fun a_continuation_prints_as_one_and_is_a_value_like_any_other() {
+    let (stop, output) = ran([
+        ".effect ask 0",
+        ".handler h body",
+        ".on ask show",
+        ".function main 0 1",
+        "    HANDLE  r0, h",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function body 0 1",
+        "    PERFORM r0, ask",
+        "    RET     r0",
+        ".function show 1 3",
+        "    PRINT   r0",
+        "    MOVE    r1, r0",
+        "    EQ      r2, r0, r1",
+        "    PRINT   r2",
+        "    STR     r2, r0",
+        "    RET     r2",
+    ]);
+    assert_eq(stop, Ok(Stop.Done(Value.Nil)));
+    assert_eq(output, ["<continuation>", "true", "<continuation>"]);
+}
+
+@test
+fun resuming_past_the_frame_limit_is_a_fault() {
+    let l = loaded(objective());
+    let mut m = Vm.with_frame_limit(l, Bindings.new().yielding("fetch"), 2).unwrap();
+    match m.run() {
+        .Err(e) => {
+            assert_eq(e.fault, Fault.CallStackOverflow(2));
+            // fixed_ask is function 2; RESUME is its second instruction.
+            assert_eq((e.function, e.at), (2, 1));
+        }
+        other => panic("expected a fault, got {other.debug()}"),
+    }
+}
+
+// Binding.
+
+@test
+fun binding_an_operation_the_script_handles_is_refused() {
+    let l = loaded(objective());
+    let b = Bindings.new().yielding("fetch").yielding("ask");
+    let e = match Vm.new(l, b) {
+        .Err(e) => e,
+        .Ok(_) => panic("binding ask should be refused"),
+    };
+    assert_eq(e, BindError.NotHost("ask"));
+    assert_eq("{e}", "ask is bound, but the program declares it .effect, for its own handlers");
+}
+
+@test
+fun a_deadline_on_an_operation_the_script_handles_is_refused() {
+    let l = loaded(objective());
+    let t = Timers.new().after("ask", 5, Value.Nil);
+    let e = TimerError.NotHost("ask");
+    assert_eq(timers.check(l, Bindings.new().yielding("fetch"), t), Err(e));
+    assert_eq(
+        "{e}",
+        "a deadline is set for ask, but the program declares it .effect, for its own handlers",
+    );
+}

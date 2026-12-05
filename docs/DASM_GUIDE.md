@@ -1,15 +1,16 @@
 # Writing diesel assembly
 
 This guide is everything you need to write programs in diesel assembly (`.dasm`), and to run them
-from a Lugha program. It covers what a program can do, how it calls the program running it, and the
-mistakes the VM will refuse.
+from a Lugha program. It covers what a program can do, how it calls the program running it, how it
+handles its own operations, and the mistakes the VM will refuse.
 
 ## What a diesel program is
 
 diesel is a small scripting VM for Lugha programs, as Lua is for C ones. A diesel program computes
-with its own values and calls **host functions** for everything else: reading a file, asking a
+with its own values and performs **host operations** for everything else: reading a file, asking a
 person, fetching a page, getting the time. The program never touches the world directly. The Lugha
-program running it, the **host**, decides what each host function does.
+program running it, the **host**, decides what each host operation does. A program can also
+handle operations itself, with **handlers** (see below).
 
 The host can answer a call in two ways, and the script calls both the same way:
 - **inline:** the host's function runs within the instruction, and the answer is there at once;
@@ -20,20 +21,22 @@ The host can answer a call in two ways, and the script calls both the same way:
 
 ```
 ; A comment runs from ; to the end of the line.
-.host order 1                          ; host functions first: name, arguments
+.host order 1                          ; host operations first: name, arguments
 .host refund 2
 
 .function main 0 4                     ; name, parameters, registers
     LOADK   r0, 8812                   ; registers r0 to r3
-    CALLH   r0, order                  ; call the host; the answer lands in r0
+    PERFORM r0, order                  ; ask the host; the answer lands in r0
     MOVE    r1, r0
     LOADK   r0, 8812
-    CALLH   r0, refund                 ; refund(r0, r1): two arguments from r0
+    PERFORM r0, refund                 ; refund(r0, r1): two arguments from r0
     RETNIL
 ```
 
-- `.host NAME ARGUMENTS`: a function the host provides, taking 0 to 255 arguments. Its name is
+- `.host NAME ARGUMENTS`: an operation the host provides, taking 0 to 255 arguments. Its name is
   letters, digits and `_`. A `.host` line may come anywhere, but it belongs to the whole program.
+- `.effect NAME ARGUMENTS`: an operation the program's own handlers take. `.effect` and `.host`
+  names share one namespace.
 - `.function NAME PARAMS REGISTERS`: a function with `REGISTERS` registers, `r0` up to at most
   `r255`. Its parameters arrive in `r0` onwards. The program starts at `main`, which takes no
   parameters, or at the function `.entry NAME` names. Every function must end with a return or a
@@ -46,7 +49,9 @@ The host can answer a call in two ways, and the script calls both the same way:
 ## Values
 
 A register holds one of: an integer (64-bit), `true` or `false`, a string, `nil`, an **array**
-(values by position), a **record** (values by name), or an **error** (a failure, with its reason).
+(values by position), a **record** (values by name), an **error** (a failure, with its reason), or
+a **continuation** (the paused rest of a computation, which only a handler is given; it prints as
+`<continuation>`).
 
 Only `false`, `nil` and errors count as false in a test. `0` and `""` count as true. An error
 prints as `error: why`; find one with `ISERR` when the reason matters.
@@ -74,7 +79,9 @@ target register; any other register holding the old value still holds the old on
 | `JMPF rA, label` | jump if `rA` is `false`, `nil` or an error |
 | `CALL rA, name` | call function `name` with arguments from `rA` onwards (as many as it takes); the result lands in `rA` |
 | `RET rA` / `RETNIL` | return `rA` / return `nil` |
-| `CALLH rA, name` | call host function `name` with arguments from `rA` onwards (as many as it declares); the answer lands in `rA` |
+| `PERFORM rA, op` | perform operation `op` with arguments from `rA` onwards (as many as it declares): the nearest handler with a clause for it takes it, or else the host; the answer lands in `rA` |
+| `HANDLE rA, h` | call handler `h`'s body with arguments from `rA` onwards, under the handler; the result lands in `rA` |
+| `RESUME rA` | carry on the continuation in `rA` with the value in `rA+1`; what the handled body returns lands in `rA` |
 | `ISERR rA, rB` | `rA` = whether `rB` is an error |
 | `PRINT rA` | write `rA` as a line of output |
 | `CONCAT rA, rB, rC` | join two strings |
@@ -91,6 +98,49 @@ target register; any other register holding the old value still holds the old on
 
 Field names are strings in registers: `LOADK r2, "amount"` then `GETF r1, r0, r2`.
 
+## Handlers
+
+A handler catches operations performed inside the function it runs, however deep, and decides how
+each is answered.
+
+```
+.effect ask 1
+
+.handler fixed greet                   ; a handler: its name, and the function it runs
+.on ask fixed_ask                      ; ask performed inside it runs fixed_ask
+
+.function main 0 1
+    HANDLE  r0, fixed                  ; call greet with the handler around it
+    PRINT   r0                         ; hi Ann
+    RETNIL
+
+.function greet 0 2
+    LOADK   r0, "name?"
+    PERFORM r0, ask                    ; greet pauses; fixed_ask runs
+    LOADK   r1, "hi "
+    CONCAT  r0, r1, r0
+    RET     r0
+
+.function fixed_ask 2 3                ; ask's argument, then the paused rest of greet
+    LOADK   r2, "Ann"
+    RESUME  r1                         ; greet carries on with "Ann"; r1 = what greet returned
+    RET     r1                         ; HANDLE's result
+```
+
+- A clause's function takes the operation's arguments and then the **continuation**: one more
+  parameter than the operation.
+- **Resume it** with `RESUME`, putting the value in the register after it, and the body carries
+  on as if `PERFORM` had answered. Operations it performs later reach the same handler.
+- **Never resume it,** and the clause's result is `HANDLE`'s: an exception.
+- **Resume it again:** the continuation doesn't change, so a copy of it runs the rest again from
+  the same point. `examples/choose.dasm` resumes one three times.
+- **Handlers nest:** the nearest one with a clause for the operation takes it. A clause runs
+  outside its own handler, so an operation it performs goes to the handlers around it.
+- **A handler can take a `.host` operation:** the host is never asked. That is how a script mocks
+  its host in a test. An operation no handler takes goes to the host, the outermost handler; an
+  `.effect` no handler takes stops the program.
+- A continuation can't be passed to the host, and a run holding one can't be saved yet.
+
 ## Patterns
 
 **Handle a failure, and its reason:**
@@ -100,7 +150,7 @@ Field names are strings in registers: `LOADK r2, "amount"` then `GETF r1, r0, r2
 
 .function main 0 2
     LOADK   r0, "https://example.com/rate"
-    CALLH   r0, fetch             ; the page, or an error
+    PERFORM r0, fetch             ; the page, or an error
     ISERR   r1, r0
     JMPF    r1, ok
     PRINT   r0                    ; error: offline
@@ -120,7 +170,7 @@ host's choice. When the time is up, the host answers with an error such as `erro
 .host signoff 1
 
     LOADK   r0, 3141              ; the contract's number
-    CALLH   r0, signoff           ; true, false, or error: timed out
+    PERFORM r0, signoff           ; true, false, or error: timed out
 ```
 
 **Read an answer that is a record:** answers often come as records such as
@@ -144,32 +194,40 @@ let l = runner.prepared(text)?;                    // assembled and loaded, or w
 let b = Bindings.new()
     .inline("square", fun(args: Value[]): Value = square(args[0]))
     .yielding("fetch");
-let mut vm = Vm.new(l, b)?;                        // every .host bound, or a BindError
+let mut vm = Vm.new(l, b)?;                        // every .host bound, no .effect, or a BindError
 match vm.run()? {
     .Call(c) => vm.resume(Value.Err("offline")),   // c.name, c.args, c.seq
     .Done(v) => ...,
 }
 ```
 
-- Every declared host function must be bound, and every binding declared.
+- Every `.host` operation must be bound, every binding declared, and no `.effect` bound.
 - `vm.take_calls()` gives the inline calls made since it was last asked, for the call log.
 - `snapshot.save(vm)` and `snapshot.restore(l, b, bytes)` keep a run waiting at a call; closures
-  are never saved, so the host binds again on restore.
+  are never saved, so the host binds again on restore. A run holding a continuation can't be
+  saved yet: `save` gives `Unsaveable`.
 - The `host` module keeps a run and its call log together: `start`, `answer`, `tick` (with
   deadlines from `Timers`) and `check`. A run whose file is lost or behind is rebuilt by replaying
   its log, and no host function is called again for a call the log holds.
 
 ## Mistakes the VM refuses before running
 
-- A host function declared twice, a `CALLH` naming an undeclared one, or a `.host` line that
-  isn't a name and an argument count from 0 to 255.
+- An operation declared twice, a `PERFORM` naming an undeclared one, or a `.effect` or `.host`
+  line that isn't a name and an argument count from 0 to 255.
+- A `.handler` naming no function, an `.on` before any `.handler` or naming an unknown operation
+  or function, one operation in two `.on` lines of a handler, a clause function that doesn't take
+  the operation's arguments plus the continuation, or a `HANDLE` naming no handler.
+- A `RESUME` whose register, or the one after it, is past the function's count.
 - A register past the function's count, or a call whose arguments run past it.
 - A function that can run past its last instruction.
-- When binding: a declared host function left unbound, or a binding naming none.
+- When binding: a `.host` operation left unbound, a binding naming none, or one naming an
+  `.effect`.
 
 ## Mistakes that stop a running program
 
 Arithmetic overflow or division by zero; `LT` on values that aren't two integers or two strings;
 a string over 1 MiB; the wrong kind of value for an array or record instruction; an index outside
 an array; `GETF` on a missing field; an array over 65 536 elements, a record over 1 024 fields, or
-values nested over 32 deep; a host's answer that breaks one of those rules.
+values nested over 32 deep; a host's answer that breaks one of those rules; an `.effect` no
+handler takes; `RESUME` on anything but a continuation; a continuation passed to the host; calls
+or resumed frames deeper than the frame limit.

@@ -9,7 +9,7 @@
 
 import value { Value };
 import asm_names { is_name };
-import program { Program, Function, Host };
+import program { Program, Function, Op, Handler };
 import fingerprint;
 import text;
 import instr { Instr, DecodeError };
@@ -21,7 +21,8 @@ const MAX_REGISTERS: u16 = 256;
 public struct Loaded {
     private constants: Value[],
     private functions: LoadedFunction[],
-    private hosts: Host[],
+    private ops: Op[],
+    private handlers: Handler[],
     private entry: u16,
     private fingerprint: u8[],
 } with Eq
@@ -43,8 +44,11 @@ impl Loaded {
     /** Returns the number of the function that runs first. */
     fun entry(self): u16 = self.entry;
 
-    /** Returns the host functions the program may call, in their numbered order. */
-    public fun hosts(self): Host[] = self.hosts;
+    /** Returns the operations the program may perform, in their numbered order. */
+    public fun ops(self): Op[] = self.ops;
+
+    /** Returns the handlers, in their numbered order. */
+    fun handlers(self): Handler[] = self.handlers;
 
     /** Returns the program's fingerprint, which names it in saved runs. */
     public fun fingerprint(self): u8[] = self.fingerprint;
@@ -91,20 +95,43 @@ public enum Problem {
     JumpOutside(i64),
     /** A `CALL` names a function that doesn't exist; holds its number. */
     NoFunction(u16),
-    /** A `CALL`'s or `CALLH`'s arguments run past the window; holds `A` and how many. */
+    /**
+     * A `CALL`'s, `HANDLE`'s or `PERFORM`'s arguments, or `RESUME`'s two
+     * registers, run past the window; holds `A` and how many.
+     */
     ArgumentsOutside(u8, u16),
     /** A string constant longer than 1 MiB; holds its number. */
     ConstantTooLong(u16),
-    /** A `CALLH` names a host function that doesn't exist; holds its number. */
-    NoHost(u16),
-    /** A host function has an empty name; holds its number. */
-    HostUnnamed(i64),
-    /** Two host functions share a name; holds it. */
-    HostNamedTwice(string),
-    /** A host function's name can't be written as text; holds it. */
-    BadHostName(string),
-    /** More host functions than `CALLH` can name; holds how many. */
-    TooManyHosts(i64),
+    /** A `PERFORM` names an operation that doesn't exist; holds its number. */
+    NoOp(u16),
+    /** An operation has an empty name; holds its number. */
+    OpUnnamed(i64),
+    /** Two operations share a name; holds it. */
+    OpNamedTwice(string),
+    /** An operation's name can't be written as text; holds it. */
+    BadOpName(string),
+    /** More operations than `PERFORM` can name; holds how many. */
+    TooManyOps(i64),
+    /** A constant is a continuation, which only a running program can make; holds its number. */
+    ConstantIsContinuation(u16),
+    /** More handlers than `HANDLE` can name; holds how many. */
+    TooManyHandlers(i64),
+    /** A `HANDLE` names a handler that doesn't exist; holds its number. */
+    NoHandler(u16),
+    /** A handler's body is a function that doesn't exist; holds the handler's number and the function's. */
+    NoBody(i64, u16),
+    /** A handler's clause names an operation that doesn't exist; holds the handler's number and the operation's. */
+    ClauseNoOp(i64, u16),
+    /** A handler's clause runs a function that doesn't exist; holds the handler's number and the function's. */
+    ClauseNoFunction(i64, u16),
+    /** A handler has two clauses for one operation; holds the handler's number and the operation's name. */
+    OpInTwoClauses(i64, string),
+    /**
+     * A clause's function doesn't take the operation's arguments and the
+     * continuation; holds the handler's number, the operation's name, the
+     * parameters it should take and those it takes.
+     */
+    ClauseParams(i64, string, u16, u16),
     /** The last instruction can carry on past the end, or there are no instructions. */
     FallsOffEnd,
 } with Eq
@@ -122,11 +149,19 @@ impl Display for Problem {
         .NoFunction(f) => "function f{f} doesn't exist",
         .ArgumentsOutside(a, n) => "{n} arguments from r{a} run past the function's registers",
         .ConstantTooLong(k) => "constant k{k} is a string over 1 MiB",
-        .NoHost(h) => "host function h{h} doesn't exist",
-        .HostUnnamed(h) => "host function h{h} has no name",
-        .HostNamedTwice(name) => "two host functions are named \"{name}\"",
-        .BadHostName(name) => "\"{name}\" can't be a host function's name: it must be writable as text",
-        .TooManyHosts(n) => "{n} host functions, but CALLH can name at most 65536",
+        .NoOp(op) => "operation o{op} doesn't exist",
+        .OpUnnamed(op) => "operation o{op} has no name",
+        .OpNamedTwice(name) => "two operations are named \"{name}\"",
+        .BadOpName(name) => "\"{name}\" can't be an operation's name: it must be writable as text",
+        .TooManyOps(n) => "{n} operations, but PERFORM can name at most 65536",
+        .ConstantIsContinuation(k) => "constant k{k} is a continuation, which only a running program can make",
+        .TooManyHandlers(n) => "{n} handlers, but HANDLE can name at most 65536",
+        .NoHandler(h) => "handler h{h} doesn't exist",
+        .NoBody(h, f) => "handler h{h}'s body, function f{f}, doesn't exist",
+        .ClauseNoOp(h, op) => "handler h{h} has a clause for operation o{op}, which doesn't exist",
+        .ClauseNoFunction(h, f) => "handler h{h} has a clause running function f{f}, which doesn't exist",
+        .OpInTwoClauses(h, name) => "handler h{h} has two clauses for {name}",
+        .ClauseParams(h, name, want, got) => "handler h{h}'s clause for {name} must take {want} parameters, its arguments and the continuation, but takes {got}",
         .FallsOffEnd => "the last instruction isn't a jump or a return, so running can go past the end",
     };
 }
@@ -134,7 +169,7 @@ impl Display for Problem {
 impl Display for LoadError {
     fun show(self): string = match self.at {
         .Some(at) => "function {self.function}, instruction {at}: {self.problem}",
-        // A problem with the hosts or constants sections belongs to no function.
+        // A problem with the operations, handlers or constants sections belongs to no function.
         .None => if self.function < 0 {
             "{self.problem}"
         } else {
@@ -146,12 +181,18 @@ impl Display for LoadError {
 /**
  * Checks a program and gives it back ready to run.
  *
- * Errors: a `LoadError` for the first problem found, checking the hosts,
- * then the entry, then each function in order, then each instruction in
- * order.
+ * Errors: a `LoadError` for the first problem found, checking the
+ * operations, then the handlers, then the constants, then the entry, then
+ * each function in order, then each instruction in order.
  */
 public fun load(p: Program): Result<Loaded, LoadError> {
-    match check_hosts(p.hosts) {
+    match check_ops(p.ops) {
+        .Ok(_) => {}
+        .Err(problem) => {
+            return Err(LoadError { function: -1, at: None, problem: problem });
+        }
+    }
+    match check_handlers(p) {
         .Ok(_) => {}
         .Err(problem) => {
             return Err(LoadError { function: -1, at: None, problem: problem });
@@ -164,6 +205,15 @@ public fun load(p: Program): Result<Loaded, LoadError> {
                     function: -1,
                     at: None,
                     problem: Problem.ConstantTooLong(k.truncate<u16>()),
+                });
+            }
+            // Only a running program makes continuations; one in the
+            // constants could hold frames no run ever had.
+            .Cont(_) => {
+                return Err(LoadError {
+                    function: -1,
+                    at: None,
+                    problem: Problem.ConstantIsContinuation(k.truncate<u16>()),
                 });
             }
             _ => {}
@@ -187,31 +237,69 @@ public fun load(p: Program): Result<Loaded, LoadError> {
     Ok(Loaded {
         constants: p.constants,
         functions: functions,
-        hosts: p.hosts,
+        ops: p.ops,
+        handlers: p.handlers,
         entry: p.entry,
         fingerprint: fingerprint.fingerprint(p),
     })
 }
 
 /**
- * Checks the hosts section: as many functions as `CALLH` can name, each
- * with a name, unique and writable as text, since a host binds them by name.
+ * Checks the operations section: as many as `PERFORM` can name, each with
+ * a name, unique and writable as text, since a host binds them by name.
  */
-private fun check_hosts(hosts: Host[]): Result<(), Problem> {
-    if hosts.len > 65_536 {
-        return Err(Problem.TooManyHosts(hosts.len));
+private fun check_ops(ops: Op[]): Result<(), Problem> {
+    if ops.len > 65_536 {
+        return Err(Problem.TooManyOps(ops.len));
     }
     let mut seen: Set<string> = Set {};
-    for n in 0..hosts.len {
-        let h = hosts[n];
-        if h.name == "" {
-            return Err(Problem.HostUnnamed(n));
+    for n in 0..ops.len {
+        let op = ops[n];
+        if op.name == "" {
+            return Err(Problem.OpUnnamed(n));
         }
-        if !is_name(h.name) {
-            return Err(Problem.BadHostName(h.name));
+        if !is_name(op.name) {
+            return Err(Problem.BadOpName(op.name));
         }
-        if !seen.insert(h.name) {
-            return Err(Problem.HostNamedTwice(h.name));
+        if !seen.insert(op.name) {
+            return Err(Problem.OpNamedTwice(op.name));
+        }
+    }
+    Ok(())
+}
+
+/**
+ * Checks the handlers section: as many as `HANDLE` can name, each body a
+ * function, and each clause one operation, once, run by a function that
+ * takes its arguments and the continuation.
+ */
+private fun check_handlers(p: Program): Result<(), Problem> {
+    if p.handlers.len > 65_536 {
+        return Err(Problem.TooManyHandlers(p.handlers.len));
+    }
+    for n in 0..p.handlers.len {
+        let h = p.handlers[n];
+        if h.body as i64 >= p.functions.len {
+            return Err(Problem.NoBody(n, h.body));
+        }
+        let mut seen: Set<u16> = Set {};
+        for c of h.clauses {
+            if c.op as i64 >= p.ops.len {
+                return Err(Problem.ClauseNoOp(n, c.op));
+            }
+            if c.function as i64 >= p.functions.len {
+                return Err(Problem.ClauseNoFunction(n, c.function));
+            }
+            let op = p.ops[c.op];
+            if !seen.insert(c.op) {
+                return Err(Problem.OpInTwoClauses(n, op.name));
+            }
+            // Counted in i64: 65535 parameters plus the continuation pass a u16's range.
+            let want = op.params as i64 + 1;
+            let got = p.functions[c.function].params;
+            if got as i64 != want {
+                return Err(Problem.ClauseParams(n, op.name, want.truncate<u16>(), got));
+            }
         }
     }
     Ok(())
@@ -271,25 +359,33 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
             if callee as i64 >= p.functions.len {
                 return Err(Problem.NoFunction(callee));
             }
-            let n = p.functions[callee].params;
-            // Counted in i64: a register number plus a parameter count can pass a u16's range.
-            if a as i64 + n as i64 > f.registers as i64 {
-                return Err(Problem.ArgumentsOutside(a, n));
-            }
-            Ok(())
+            fits(a, p.functions[callee].params, f)
         }
-        .CallH(a, h) => {
-            if h as i64 >= p.hosts.len {
-                return Err(Problem.NoHost(h));
+        .Perform(a, op) => {
+            if op as i64 >= p.ops.len {
+                return Err(Problem.NoOp(op));
             }
-            let n = p.hosts[h].params;
-            if a as i64 + n as i64 > f.registers as i64 {
-                return Err(Problem.ArgumentsOutside(a, n));
-            }
-            Ok(())
+            fits(a, p.ops[op].params, f)
         }
+        .Handle(a, h) => {
+            if h as i64 >= p.handlers.len {
+                return Err(Problem.NoHandler(h));
+            }
+            fits(a, p.functions[p.handlers[h].body].params, f)
+        }
+        // The continuation in `rA`, the value to resume it with in `rA+1`.
+        .Resume(a) => fits(a, 2, f),
         _ => Ok(()),
     }
+}
+
+/** Returns `ArgumentsOutside` unless `n` registers from `a` are all in `f`'s window. */
+private fun fits(a: u8, n: u16, f: Function): Result<(), Problem> {
+    // Counted in i64: a register number plus a parameter count can pass a u16's range.
+    if a as i64 + n as i64 > f.registers as i64 {
+        return Err(Problem.ArgumentsOutside(a, n));
+    }
+    Ok(())
 }
 
 /** Returns `JumpOutside` unless a jump at `at` moving by `d` lands on one of `len` instructions. */
@@ -334,7 +430,7 @@ private fun registers(i: Instr): u8[] = match i {
     .Call(a, _) => [a],
     .Ret(a) => [a],
     .RetNil => [],
-    .CallH(a, _) => [a],
+    .Perform(a, _) | .Handle(a, _) | .Resume(a) => [a],
     .Concat(a, b, c) => [a, b, c],
     .Len(a, b) => [a, b],
     .Str(a, b) => [a, b],

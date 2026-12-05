@@ -16,6 +16,11 @@ const TAG_STR: u8 = 4;
 const TAG_ERR: u8 = 5;
 const TAG_ARR: u8 = 6;
 const TAG_REC: u8 = 7;
+/**
+ * A continuation: written alone, so a fingerprint tells one apart, and
+ * never read back, since a saved run or log can't hold one.
+ */
+const TAG_CONT: u8 = 8;
 
 /** Adds `n` as 2 little-endian bytes. */
 fun put_u16(mut out: u8[], n: u16) {
@@ -84,6 +89,7 @@ fun put_value(mut out: u8[], v: Value) {
                 put_value(mut out, f.value);
             }
         }
+        .Cont(_) => out.push(TAG_CONT),
     }
 }
 

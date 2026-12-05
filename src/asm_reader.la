@@ -1,16 +1,20 @@
 /**
  * The assembler's first pass: reads assembly tokens line by line into
- * host functions, functions, labels and instructions, finishing every instruction that
- * needs nothing from later lines.
+ * operations, handlers, functions, labels and instructions, finishing
+ * every instruction that needs nothing from later lines.
  *
- * Doesn't resolve the names of functions and labels, which may be
- * written later: that's the second pass, in `assembler`.
+ * Doesn't resolve the names of functions, labels, operations and
+ * handlers, which may be written later: that's the second pass, in
+ * `assembler`.
  */
 
 import asm_error { AsmError, AsmProblem };
-import asm_names { numbered, function_number, is_name };
+import asm_names { function_number, is_name };
 import asm_lexer { Token, Kind };
+import asm_handlers { Declared };
 import asm_operands {
+    Callee,
+    callee,
     count_at,
     operands,
     count,
@@ -22,7 +26,6 @@ import asm_operands {
     fail,
 };
 import instr { Instr };
-import program { Host };
 import value { Value };
 
 /** The most different `LOADK` values a program can have: a constant's number is 16 bits. */
@@ -53,18 +56,12 @@ enum Pending {
     /** A `JMPF`: the register tested, and the target. */
     JumpIfFalse(u8, Target),
     /**
-     * A `CALLH`: the register, and the host function's name, which may be
+     * A `PERFORM`: the register, and the operation's name, which may be
      * declared later, with its token.
      */
-    CallH(u8, string, Token),
-}
-
-/** The function a `CALL` names. */
-enum Callee {
-    /** By name, with the token that named it, for errors. */
-    Named(string, Token),
-    /** By number, written `fN`. */
-    Number(u16),
+    Perform(u8, string, Token),
+    /** A `HANDLE`: the register, and the handler's name, with its token. */
+    Handle(u8, string, Token),
 }
 
 /** Where a jump goes. */
@@ -81,10 +78,8 @@ struct Reading {
     drafts: Draft[],
     /** Each function's name, and its number. */
     numbers: Map<string, i64>,
-    /** The host functions, in the order their `.host` lines come. */
-    hosts: Host[],
-    /** Each host function's name, and its number. */
-    host_numbers: Map<string, i64>,
+    /** The operations and handlers. */
+    declared: Declared,
     /** The constants section, built from `LOADK` values in the order first used. */
     constants: Value[],
     /** Each constant's number, so a value used again is found without searching. */
@@ -106,8 +101,7 @@ fun first_pass(tokens: Token[]): Result<Reading, AsmError> {
     let mut reading = Reading {
         drafts: [],
         numbers: Map {},
-        hosts: [],
-        host_numbers: Map {},
+        declared: asm_handlers.none(),
         constants: [],
         numbered: Map {},
         entry: None,
@@ -136,7 +130,25 @@ fun read_statement(
     let first = tokens[start];
     match first.kind {
         .Directive(name) if name == "function" => read_function(mut reading, tokens, start, end),
-        .Directive(name) if name == "host" => read_host(mut reading, tokens, start, end),
+        .Directive(name) if name == "effect" || name == "host" => asm_handlers.read_op(
+            mut reading.declared,
+            tokens,
+            start,
+            end,
+            name == "host",
+        ),
+        .Directive(name) if name == "handler" => asm_handlers.read_handler(
+            mut reading.declared,
+            tokens,
+            start,
+            end,
+        ),
+        .Directive(name) if name == "on" => asm_handlers.read_on(
+            mut reading.declared,
+            tokens,
+            start,
+            end,
+        ),
         .Directive(name) if name == "entry" => {
             let name = name_at(tokens, start + 1, end, "a function's name")?;
             expect_end(tokens, start + 2, end)?;
@@ -169,39 +181,6 @@ fun read_statement(
             ),
         ),
     }
-}
-
-/**
- * Reads a `.host NAME N` line, declaring a host function that takes `N`
- * arguments. It belongs to the program, so it doesn't end the function
- * being read.
- */
-fun read_host(mut reading: Reading, tokens: Token[], start: i64, end: i64): Result<(), AsmError> {
-    let line = tokens[start];
-    if end - start != 3 {
-        return Err(fail(line, AsmProblem.BadHostLine));
-    }
-    let token = tokens[start + 1];
-    let name = match token.kind {
-        .Name(name) => name,
-        _ => {
-            return Err(fail(line, AsmProblem.BadHostLine));
-        }
-    };
-    check_name(name, token)?;
-    // A call passes its arguments in registers, and a window has at most 256.
-    let params = match count_at(tokens[start + 2], line) {
-        .Ok(n) if n <= 255 => n,
-        _ => {
-            return Err(fail(line, AsmProblem.BadHostLine));
-        }
-    };
-    if reading.host_numbers.has(name) {
-        return Err(fail(token, AsmProblem.DuplicateHost(name)));
-    }
-    reading.host_numbers[name] = reading.hosts.len;
-    reading.hosts.push(Host { name: name, params: params });
-    Ok(())
 }
 
 /** Reads a `.function NAME PARAMS REGISTERS` line, starting a new function. */
@@ -376,13 +355,35 @@ fun read_instruction(
                 _ => Instr.HasF(a, b, c),
             })
         }
-        "CALLH" => {
+        "PERFORM" | "HANDLE" => {
             count(mnemonic, at, o, 2)?;
             let a = reg(o[0])?;
             match o[1].kind {
-                .Name(name) if is_name(name) => Ok(Pending.CallH(a, name, o[1])),
-                _ => Err(fail(o[1], AsmProblem.Expected("a host function's name", "{o[1].kind}"))),
+                .Name(name) if is_name(name) => Ok(
+                    if mnemonic == "PERFORM" {
+                        Pending.Perform(a, name, o[1])
+                    } else {
+                        Pending.Handle(a, name, o[1])
+                    },
+                ),
+                _ => Err(
+                    fail(
+                        o[1],
+                        AsmProblem.Expected(
+                            if mnemonic == "PERFORM" {
+                                "an operation's name"
+                            } else {
+                                "a handler's name"
+                            },
+                            "{o[1].kind}",
+                        ),
+                    ),
+                ),
             }
+        }
+        "RESUME" => {
+            count(mnemonic, at, o, 1)?;
+            ready(Instr.Resume(reg(o[0])?))
         }
         _ => Err(fail(at, AsmProblem.UnknownMnemonic(mnemonic))),
     }
@@ -433,25 +434,6 @@ fun target(t: Token): Result<Target, AsmError> = match t.kind {
         fail(t, AsmProblem.Expected("a label, or a distance with its sign such as +3", "{t.kind}")),
     ),
 };
-
-/** Returns the function a `CALL` names: by name, or `fN`. */
-fun callee(t: Token): Result<Callee, AsmError> {
-    match t.kind {
-        .Name(word) if word.starts_with("f") && numbered(word).is_some() => {
-            match numbered(word).unwrap_or(-1).try_into<u16>() {
-                .Some(n) => {
-                    return Ok(Callee.Number(n));
-                }
-                .None => {}
-            }
-        }
-        .Name(word) if is_name(word) => {
-            return Ok(Callee.Named(word, t));
-        }
-        _ => {}
-    }
-    Err(fail(t, AsmProblem.Expected("a function, by name or as f0 to f65535", "{t.kind}")))
-}
 
 /** Returns the position of the function being read, or `OutsideFunction` before the first. */
 fun current(reading: Reading, at: Token): Result<i64, AsmError> {

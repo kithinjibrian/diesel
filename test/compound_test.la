@@ -248,10 +248,10 @@ fun order_then_note(): (Loaded, Vm) {
         ".host note 1",
         ".function main 0 4",
         "    LOADK   r0, 8812",
-        "    CALLH   r0, order",
+        "    PERFORM r0, order",
         "    LOADK   r1, \"amount\"",
         "    GETF    r2, r0, r1",
-        "    CALLH   r2, note",
+        "    PERFORM r2, note",
         "    RETNIL",
     ]);
     let mut m = Vm.new(l, bind.yield_all(l)).unwrap();
@@ -304,7 +304,7 @@ fun order_fields(v2: bool): string {
         ".host refund 2",
         ".function main 0 4",
         "    LOADK   r0, 8812",
-        "    CALLH   r0, order",
+        "    PERFORM r0, order",
         "    MOVE    r3, r0",
         "    LOADK   r2, \"amount\"",
         "    GETF    r1, r3, r2",
@@ -321,7 +321,7 @@ fun order_fields(v2: bool): string {
             lines.push(l);
         }
     }
-    for l of ["    LOADK   r0, 8812", "    CALLH   r0, refund", "    PRINT   r0", "    RETNIL"] {
+    for l of ["    LOADK   r0, 8812", "    PERFORM r0, refund", "    PRINT   r0", "    RETNIL"] {
         lines.push(l);
     }
     lines.join("\n")

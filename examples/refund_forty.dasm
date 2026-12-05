@@ -8,11 +8,11 @@
 
 .function main 0 3
     LOADK   r0, 400
-    CALLH   r0, approve        ; r0 = approve(400)
+    PERFORM r0, approve        ; r0 = approve(400)
     JMPF    r0, declined
     LOADK   r1, 8812
     LOADK   r2, 40
-    CALLH   r1, refund         ; r1 = refund(8812, 40)
+    PERFORM r1, refund         ; r1 = refund(8812, 40)
     PRINT   r1
     RETNIL
 declined:

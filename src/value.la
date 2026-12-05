@@ -4,7 +4,10 @@
  * Doesn't do arithmetic or comparisons on them: that's the run loop.
  */
 
-/** A value in a register: an int, a bool, a string, an error, nil, an array or a record. */
+/**
+ * A value in a register: an int, a bool, a string, an error, nil, an
+ * array, a record or a continuation.
+ */
 public enum Value {
     /** A 64-bit whole number. Instructions say whether to read it as signed. */
     Int(i64),
@@ -24,6 +27,37 @@ public enum Value {
      * Never changed: changing one makes a new record.
      */
     Rec(Field[]),
+    /**
+     * The paused rest of a computation, which a handler's clause is given
+     * and may resume once, later, never or many times. Only a running
+     * program makes one, and it never reaches the host.
+     */
+    Cont(Continuation),
+} with Key
+
+/**
+ * The frames a `PERFORM` paused, from the handled one up, with their
+ * registers: enough to put them back on any stack and carry on.
+ */
+public struct Continuation {
+    /** The paused frames, the handled one first and the one that performed last. */
+    frames: ContFrame[],
+    /** Their registers, one window after another, the first frame's at 0. */
+    registers: Value[],
+    /** The register of the last frame that waits for the value it is resumed with. */
+    at: u8,
+} with Key
+
+/** One paused frame: as a running frame, but its registers counted from the continuation's first. */
+struct ContFrame {
+    function: u16,
+    ip: i64,
+    /** Where its registers start among the continuation's. */
+    base: i64,
+    /** The register below waiting for its result; the first frame's is replaced when resumed. */
+    result: u8,
+    /** The handler it runs under, or -1. */
+    handler: i64,
 } with Key
 
 /** The most elements an array may hold. */
@@ -66,6 +100,7 @@ fun inner(v: Value): string = match v {
     .Nil => "nil",
     .Arr(items) => "[" + items.map(fun(x) = inner(x)).join(", ") + "]",
     .Rec(fields) => "{{" + fields.map(fun(f) = "{f.name}: {inner(f.value)}").join(", ") + "}}",
+    .Cont(_) => "<continuation>",
 };
 
 impl Value {
@@ -80,7 +115,7 @@ impl Value {
 
     /**
      * Returns the name of the value's kind, for messages: `int`, `bool`,
-     * `string`, `error`, `nil`, `array` or `record`.
+     * `string`, `error`, `nil`, `array`, `record` or `continuation`.
      */
     public fun kind(self): string = match self {
         .Int(_) => "int",
@@ -90,6 +125,7 @@ impl Value {
         .Nil => "nil",
         .Arr(_) => "array",
         .Rec(_) => "record",
+        .Cont(_) => "continuation",
     };
 }
 
@@ -98,14 +134,16 @@ const MAX_STRING_BYTES: i64 = 1_048_576;
 
 /**
  * Returns which rule a value from outside breaks, if it breaks one: the
- * rules every value a program makes keeps. A host's answer is checked
- * with it, since a host's closure can build any value at all.
+ * rules every value a program makes keeps, and that only values a host
+ * may see are given to it. A host's answer is checked with it, since a
+ * host's closure can build any value at all.
  */
 fun broken(v: Value): Option<string> = broken_at(v, 0);
 
 fun broken_at(v: Value, depth: i64): Option<string> {
     match v {
         .Str(s) | .Err(s) if s.len > MAX_STRING_BYTES => Some("a string over 1 MiB"),
+        .Cont(_) => Some("a continuation"),
         .Arr(items) => {
             if depth >= MAX_DEPTH {
                 return Some("values nested over {MAX_DEPTH} deep");
@@ -147,3 +185,11 @@ fun broken_at(v: Value, depth: i64): Option<string> {
         _ => None,
     }
 }
+
+/** Returns whether a value is, or holds, a continuation: one the host may not see. */
+fun holds_continuation(v: Value): bool = match v {
+    .Cont(_) => true,
+    .Arr(items) => items.iter().any(fun(x) = holds_continuation(x)),
+    .Rec(fields) => fields.iter().any(fun(f) = holds_continuation(f.value)),
+    _ => false,
+};

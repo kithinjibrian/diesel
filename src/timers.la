@@ -97,6 +97,8 @@ public enum TimerError {
     Negative(string, i64),
     /** A timer's answer breaks a rule values keep: the function's name and which. */
     BadAnswer(string, string),
+    /** A deadline for an operation the script handles, which never reaches the host; holds its name. */
+    NotHost(string),
 } with Eq
 
 impl Display for TimerError {
@@ -106,6 +108,7 @@ impl Display for TimerError {
         .NoArgument(name, p) => "the deadline for {name} is read from argument {p}, which it doesn't take",
         .Negative(name, s) => "the deadline for {name} is {s} seconds, but it can't be below 0",
         .BadAnswer(name, why) => "the answer when {name}'s time is up can't be a value: {why}",
+        .NotHost(name) => "a deadline is set for {name}, but the program declares it .effect, for its own handlers",
     };
 }
 
@@ -117,8 +120,11 @@ impl Display for TimerError {
  */
 public fun check(l: Loaded, b: Bindings, t: Timers): Result<(), TimerError> {
     for (name, timer) of t.map {
-        let host = match l.hosts().iter().find(fun(h) = h.name == name) {
-            .Some(h) => h,
+        let host = match l.ops().iter().find(fun(op) = op.name == name) {
+            .Some(op) if op.host => op,
+            .Some(_) => {
+                return Err(TimerError.NotHost(name));
+            }
             .None => {
                 return Err(TimerError.Undeclared(name));
             }
