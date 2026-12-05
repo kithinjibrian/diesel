@@ -139,7 +139,8 @@ each is answered.
 - **A handler can take a `.host` operation:** the host is never asked. That is how a script mocks
   its host in a test. An operation no handler takes goes to the host, the outermost handler; an
   `.effect` no handler takes stops the program.
-- A continuation can't be passed to the host, and a run holding one can't be saved yet.
+- A continuation can't be passed to the host. A run holding one saves like any other, while a
+  clause waits on the host with it (`examples/later.dasm`).
 
 ## Patterns
 
@@ -204,8 +205,8 @@ match vm.run()? {
 - Every `.host` operation must be bound, every binding declared, and no `.effect` bound.
 - `vm.take_calls()` gives the inline calls made since it was last asked, for the call log.
 - `snapshot.save(vm)` and `snapshot.restore(l, b, bytes)` keep a run waiting at a call; closures
-  are never saved, so the host binds again on restore. A run holding a continuation can't be
-  saved yet: `save` gives `Unsaveable`.
+  are never saved, so the host binds again on restore. Continuations are saved with the run and
+  checked frame by frame on restore; nested over 32 deep, `save` gives `Unsaveable`.
 - The `host` module keeps a run and its call log together: `start`, `answer`, `tick` (with
   deadlines from `Timers`) and `check`. A run whose file is lost or behind is rebuilt by replaying
   its log, and no host function is called again for a call the log holds.

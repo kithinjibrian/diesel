@@ -245,4 +245,6 @@ fun read<T>(r: Result<T, ReadError>): Result<T, LogRestoreError> = match r {
     .Err(.BadValueTag(t)) => Err(LogRestoreError.BadTag("a value", t)),
     .Err(.BadText) => Err(LogRestoreError.BadText),
     .Err(.BadValue(why)) => Err(LogRestoreError.BadValue(why)),
+    // A log holds no frames: only a continuation has them, and the log never reads one.
+    .Err(.BadHandlerTag(t)) => Err(LogRestoreError.BadTag("a frame's handler", t)),
 };

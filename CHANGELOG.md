@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## A run holding a continuation saves and restores like any other
+
+- A handler's clause can keep its continuation while the run waits on the host: the run saves
+  with the continuation inside it, and carries on in another process (`examples/later.dasm`).
+- Restoring checks every continuation against the program as strictly as the run's own frames: a
+  handled frame first, each frame above started by the one below, the top one paused at the
+  `PERFORM` its handler took, nearest first, and registers that fit. Anything else is refused.
+- Continuations nest at most 32 deep in a saved run; deeper, `save` gives `Unsaveable`. Saved
+  runs are version 10. The call log still never holds a continuation.
+- Fixed on the way: a string over 1 MiB inside an array or record of a saved run is now refused,
+  not only one directly in a register.
+
 ## A script handles operations itself, with effect handlers
 
 - A program declares operations: `.effect NAME N` for those its own handlers take, `.host NAME N`

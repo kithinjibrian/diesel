@@ -1,0 +1,27 @@
+; A handler's clause keeps the paused rest of body while the run waits on
+; the host. The run saves with the continuation inside it, and carries on
+; in another process when the host answers. Answered "Ann", it prints:
+; got Ann
+
+.effect ask 0
+.host wait 0
+
+.handler later body
+.on ask hold
+
+.function main 0 1
+    HANDLE  r0, later
+    PRINT   r0                  ; got Ann
+    RETNIL
+
+.function body 0 2
+    PERFORM r0, ask             ; body pauses; hold runs
+    LOADK   r1, "got "
+    CONCAT  r0, r1, r0
+    RET     r0
+
+.function hold 1 3              ; the paused rest of body in r0
+    PERFORM r2, wait            ; the run waits here, holding the continuation
+    MOVE    r1, r0
+    RESUME  r1                  ; body carries on with the host's answer
+    RET     r1

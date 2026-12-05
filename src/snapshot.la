@@ -4,27 +4,26 @@
  * that hasn't started or is waiting for a host call, each frame's handler,
  * and the inline calls the host hasn't yet taken. It holds the names of
  * host operations, never their closures: whoever restores a run binds them
- * again. A run holding a continuation can't be saved yet.
+ * again. The continuations its registers hold are saved with it, frames
+ * and all.
  *
  * Trusts no byte: `restore` accepts only bytes that describe a state the VM
  * could have reached with that exact program, so a restored run can't read
  * outside its program or registers, however the bytes were made.
  */
 
-import bytes { Reader, ReadError, put_u16, put_len, put_i64, put_value, put_text };
-import instr { Instr };
+import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text, put_frame };
 import load { Loaded };
-import value { Value, holds_continuation };
+import value { Value, continuation_depth, MAX_DEPTH };
 import vm { Vm };
-import effects { Run };
-import text;
+import restore_check { Saved };
 import stops { Fault, Frame, Logged };
 import bind { Binding, Bindings, BindError };
 
 /** The first bytes of every saved run. */
 const MAGIC: string = "DSLR";
 /** The format this module writes and reads. */
-const VERSION: u8 = 9;
+const VERSION: u8 = 10;
 /** The two states a saved run can be in. */
 const NOT_STARTED: u8 = 0;
 const WAITING: u8 = 1;
@@ -70,15 +69,16 @@ impl Display for RestoreError {
  * host call.
  *
  * Errors: `Finished` when the program has returned or stopped at a fault,
- * since such a run can't go on; `Unsaveable` when a register holds a
- * continuation.
+ * since such a run can't go on; `Unsaveable` when continuations nest
+ * over 32 deep, more than a saved run may hold.
  */
 public fun save(machine: Vm): Result<u8[], Fault> {
     if machine.is_finished() {
         return Err(Fault.Finished);
     }
-    if machine.stack().iter().any(fun(v) = holds_continuation(v)) {
-        return Err(Fault.Unsaveable("it holds a continuation"));
+    // Running doesn't limit how deep continuations nest; reading them back must.
+    if machine.stack().iter().any(fun(v) = continuation_depth(v) > MAX_DEPTH) {
+        return Err(Fault.Unsaveable("continuations nested over {MAX_DEPTH} deep"));
     }
     let mut out = MAGIC.to_bytes();
     out.push(VERSION);
@@ -101,16 +101,7 @@ public fun save(machine: Vm): Result<u8[], Fault> {
     let frames = machine.frames();
     put_len(mut out, frames.len);
     for f of frames {
-        put_u16(mut out, f.function);
-        put_len(mut out, f.ip);
-        put_len(mut out, f.base);
-        out.push(f.result);
-        if f.handler < 0 {
-            out.push(0);
-        } else {
-            out.push(1);
-            put_u16(mut out, f.handler.truncate<u16>());
-        }
+        put_frame(mut out, f.function, f.ip, f.base, f.result, f.handler);
     }
     let stack = machine.stack();
     put_len(mut out, stack.len);
@@ -163,17 +154,7 @@ public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, Restor
     }
     let mut frames: Frame[] = [];
     for _ in 0..read(r.len())? {
-        let function = read(r.short())?;
-        let ip = read(r.len())?;
-        let base = read(r.len())?;
-        let result = read(r.byte())?;
-        let handler = match read(r.byte())? {
-            0 => -1,
-            1 => read(r.short())? as i64,
-            t => {
-                return Err(RestoreError.BadTag("a frame's handler", t));
-            }
-        };
+        let (function, ip, base, result, handler) = read(r.frame())?;
         frames.push(Frame {
             function: function,
             ip: ip,
@@ -184,7 +165,7 @@ public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, Restor
     }
     let mut stack: Value[] = [];
     for _ in 0..read(r.len())? {
-        stack.push(read(r.value())?);
+        stack.push(read(r.run_value())?);
     }
     let mut output: string[] = [];
     for _ in 0..read(r.len())? {
@@ -202,7 +183,9 @@ public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, Restor
         stack: stack,
         output: output,
     };
-    check(program, bindings, saved_run)?;
+    restore_check.check(program, bindings, saved_run).map_err(
+        fun(why) = RestoreError.Impossible(why),
+    )?;
     Ok(
         Vm.from_saved(
             program,
@@ -218,17 +201,6 @@ public fun restore(program: Loaded, b: Bindings, saved: u8[]): Result<Vm, Restor
     )
 }
 
-/** A run's parts as read from its bytes, before they are checked. */
-struct Saved {
-    waiting: bool,
-    limit: i64,
-    calls: i64,
-    inline: Logged[],
-    frames: Frame[],
-    stack: Value[],
-    output: string[],
-}
-
 /** A reading error, as a restore error. */
 fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
     .Ok(x) => Ok(x),
@@ -236,143 +208,5 @@ fun read<T>(r: Result<T, ReadError>): Result<T, RestoreError> = match r {
     .Err(.BadValueTag(t)) => Err(RestoreError.BadTag("a value", t)),
     .Err(.BadText) => Err(RestoreError.BadText),
     .Err(.BadValue(why)) => Err(RestoreError.Impossible(why)),
+    .Err(.BadHandlerTag(t)) => Err(RestoreError.BadTag("a frame's handler", t)),
 };
-
-/** Checks that a run's parts describe a state the VM could have reached with `program`. */
-fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), RestoreError> {
-    let (limit, frames, stack) = (s.limit, s.frames, s.stack);
-    let impossible = fun(why: string): RestoreError = RestoreError.Impossible(why);
-    if limit < 1 {
-        return Err(impossible("its frame limit is below 1"));
-    }
-    if frames.len == 0 || frames.len > limit {
-        return Err(impossible("it has {frames.len} frames, but needs 1 to {limit}"));
-    }
-    let functions = program.functions();
-    if frames[0].function != program.entry() {
-        return Err(impossible("its first frame doesn't run the entry function"));
-    }
-    let mut end: i64 = 0;
-    for i in 0..frames.len {
-        let f = frames[i];
-        if f.function as i64 >= functions.len {
-            return Err(impossible("frame {i} runs function {f.function}, which doesn't exist"));
-        }
-        if f.base != end {
-            return Err(impossible("frame {i}'s registers don't start where its caller's end"));
-        }
-        if f.handler >= program.handlers().len || i == 0 && f.handler >= 0 {
-            return Err(impossible("frame {i} runs under handler {f.handler}, which it can't"));
-        }
-        end = f.base + functions[f.function].registers() as i64;
-    }
-    for v of stack {
-        match v {
-            .Str(t) | .Err(t) if t.len > text.MAX_BYTES => {
-                return Err(impossible("a register holds a string over 1 MiB"));
-            }
-            _ => {}
-        }
-    }
-    if stack.len != end {
-        return Err(impossible("it holds {stack.len} registers, but its frames need {end}"));
-    }
-    for i in 0..frames.len - 1 {
-        if !started(program, frames[i], frames[i + 1]) {
-            return Err(
-                impossible("frame {i} isn't paused just after a call of the frame above it"),
-            );
-        }
-    }
-    check_inline(program, s)?;
-    let top = frames[frames.len - 1];
-    if !s.waiting {
-        let fresh = frames.len == 1 && top.ip == 0 && s.output.len == 0 && s.calls == 0 && stack.iter().all(
-            fun(v) = v == Value.Nil,
-        );
-        if !fresh {
-            return Err(
-                impossible(
-                    "a run not yet started must be at its first instruction, with every register nil",
-                ),
-            );
-        }
-        return Ok(());
-    }
-    if s.calls < s.inline.len + 1 {
-        return Err(impossible("a waiting run has made fewer calls than it holds"));
-    }
-    match before(program, top) {
-        .Some(.Perform(_, op)) => {
-            let name = program.ops()[op].name;
-            if !program.ops()[op].host || effects.handler_for(
-                program,
-                Run { frames: frames, stack: [] },
-                op,
-            ).is_some() {
-                return Err(impossible("the run waits on {name}, which a handler takes"));
-            }
-            match bindings[op] {
-                .Yield => Ok(()),
-                // The new bindings decide: a run can't wait on a function now answered inline.
-                .Inline(_) => Err(impossible("the run waits on {name}, which is now bound inline")),
-            }
-        }
-        _ => Err(impossible("a waiting run isn't just after a PERFORM")),
-    }
-}
-
-/**
- * Returns whether frame `f` is paused just after starting frame `g`, the
- * way the VM starts frames: a `CALL` of its function; a `HANDLE` of its
- * handler's body, or of a handler with a clause it runs, once the body
- * performed; a `RESUME` of a handled frame, or of one that performed and
- * whose clause it runs.
- */
-fun started(program: Loaded, f: Frame, g: Frame): bool {
-    let handlers = program.handlers();
-    let runs_clause = fun(h: u16): bool = handlers[h].clauses.iter().any(
-        fun(c) = c.function == g.function,
-    );
-    match before(program, f) {
-        .Some(.Call(a, callee)) => a == g.result && callee == g.function && g.handler < 0,
-        .Some(.Handle(a, h)) => a == g.result && if g.handler < 0 {
-            runs_clause(h)
-        } else {
-            g.handler == h as i64 && handlers[h].body == g.function
-        },
-        .Some(.Resume(a)) => a == g.result && if g.handler < 0 {
-            handlers.iter().any(fun(h) = h.clauses.iter().any(fun(c) = c.function == g.function))
-        } else {
-            handlers[g.handler].body == g.function
-        },
-        _ => false,
-    }
-}
-
-/** Checks that each untaken inline call names a host function, with its number of arguments. */
-fun check_inline(program: Loaded, s: Saved): Result<(), RestoreError> {
-    if s.inline.len > s.calls {
-        return Err(RestoreError.Impossible("it holds more inline calls than it has made"));
-    }
-    for c of s.inline {
-        let fits = program.ops().iter().any(
-            fun(op) = op.host && op.name == c.name && op.params as i64 == c.args.len,
-        );
-        if !fits {
-            return Err(
-                RestoreError.Impossible("it holds a call of {c.name} the program can't make"),
-            );
-        }
-    }
-    Ok(())
-}
-
-/** Returns the instruction just before a frame's `ip`: the one it is paused after, if there is one. */
-fun before(program: Loaded, f: Frame): Option<Instr> {
-    let code = program.functions()[f.function].code();
-    if f.ip < 1 || f.ip > code.len {
-        return None;
-    }
-    Some(code[f.ip - 1])
-}

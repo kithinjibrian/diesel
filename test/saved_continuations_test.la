@@ -1,0 +1,201 @@
+import diesel.bind { Bindings };
+import diesel.host { Refusal };
+import diesel.runner;
+import diesel.snapshot;
+import diesel.stops { Fault, Stop };
+import diesel.timers { Timers };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Saving a run that holds continuations: they are saved frames and all,
+// restored, and resumed as before.
+
+fun int(n: i64): Value = Value.Int(n);
+
+fun saved(machine: Vm): u8[] = snapshot.save(machine).unwrap();
+
+/** The bytes with one changed. */
+fun with_byte(b: u8[], at: i64, to: u8): u8[] {
+    let mut out = b;
+    out[at] = to;
+    out
+}
+
+/** The objective: a clause keeps the continuation while the run waits on `wait`. */
+fun later_text(): string = [
+    ".effect ask 0",
+    ".host wait 0",
+    ".handler later body",
+    ".on ask hold",
+    ".function main 0 1",
+    "    HANDLE  r0, later",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function body 0 2",
+    "    PERFORM r0, ask",
+    "    LOADK   r1, \"got \"",
+    "    CONCAT  r0, r1, r0",
+    "    RET     r0",
+    ".function hold 1 3",
+    "    PERFORM r2, wait",
+    "    MOVE    r1, r0",
+    "    RESUME  r1",
+    "    RET     r1",
+].join("\n");
+
+fun wait_yields(): Bindings = Bindings.new().yielding("wait");
+
+/** Runs a program's text with `wait` yielding until it waits, and gives back the run saved. */
+fun saved_at_wait(text: string): u8[] {
+    let mut m = Vm.new(runner.prepared(text).unwrap(), wait_yields()).unwrap();
+    let _ = m.run();
+    saved(m)
+}
+
+/** Restores a run saved from `text`, answers its wait with `v`, and gives back what it printed. */
+fun answered(text: string, b: u8[], v: Value): string[] {
+    let mut m = snapshot.restore(runner.prepared(text).unwrap(), wait_yields(), b).unwrap();
+    assert_eq(m.resume(v), Ok(Stop.Done(Value.Nil)));
+    m.output()
+}
+
+@test
+fun a_run_holding_a_continuation_saves_restores_and_resumes_it() {
+    let b = saved_at_wait(later_text());
+    assert_eq(answered(later_text(), b, Value.Str("Ann")), ["got Ann"]);
+}
+
+@test
+fun a_restored_continuation_can_still_be_resumed_many_times() {
+    let text = [
+        ".effect ask 0",
+        ".host wait 0",
+        ".handler h body",
+        ".on ask hold",
+        ".function main 0 1",
+        "    HANDLE  r0, h",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function body 0 2",
+        "    PERFORM r0, ask",
+        "    LOADK   r1, 10",
+        "    MUL     r0, r0, r1",
+        "    RET     r0",
+        ".function hold 1 5",
+        "    PERFORM r4, wait",
+        "    NEWARR  r1",
+        "    MOVE    r2, r0",
+        "    MOVE    r3, r4",
+        "    RESUME  r2",
+        "    APPEND  r1, r2",
+        "    MOVE    r2, r0",
+        "    LOADK   r3, 1",
+        "    ADD     r3, r4, r3",
+        "    RESUME  r2",
+        "    APPEND  r1, r2",
+        "    RET     r1",
+    ].join("\n");
+    assert_eq(answered(text, saved_at_wait(text), int(2)), ["[20, 30]"]);
+}
+
+/**
+ * A continuation inside an array, and one inside another: the outer
+ * clause keeps its continuation in an array and handles a body given it,
+ * whose own operation is cut off holding it.
+ */
+fun nested_text(): string = [
+    ".effect ask 0",
+    ".host wait 0",
+    ".handler outer body1",
+    ".on ask c1",
+    ".handler inner body2",
+    ".on ask c2",
+    ".function main 0 1",
+    "    HANDLE  r0, outer",
+    "    PRINT   r0",
+    "    RETNIL",
+    ".function body1 0 2",
+    "    PERFORM r0, ask",
+    "    LOADK   r1, \"got \"",
+    "    CONCAT  r0, r1, r0",
+    "    RET     r0",
+    ".function c1 1 2",
+    "    NEWARR  r1",
+    "    APPEND  r1, r0",
+    "    HANDLE  r0, inner",
+    "    RET     r0",
+    ".function body2 1 2",
+    "    PERFORM r1, ask",
+    "    RESUME  r0",
+    "    RET     r0",
+    ".function c2 1 3",
+    "    PERFORM r2, wait",
+    "    MOVE    r1, r0",
+    "    RESUME  r1",
+    "    RET     r1",
+].join("\n");
+
+@test
+fun continuations_inside_arrays_and_other_continuations_round_trip() {
+    let b = saved_at_wait(nested_text());
+    assert_eq(answered(nested_text(), b, Value.Str("Ann")), ["got Ann"]);
+}
+
+@test
+fun no_change_to_one_byte_of_a_run_holding_continuations_makes_one_that_panics() {
+    let l = runner.prepared(nested_text()).unwrap();
+    let b = saved_at_wait(nested_text());
+    for at in 0..b.len {
+        let changes: u8[] = [0, 1, 2, 3, 127, 255];
+        for to of changes {
+            match snapshot.restore(l, wait_yields(), with_byte(b, at, to)) {
+                .Err(_) => {}
+                .Ok(m) => {
+                    let mut machine = m;
+                    let _ = machine.resume(Value.Str("Ann"));
+                }
+            }
+        }
+    }
+}
+
+/** Makes continuations nested `n` deep, each holding the last, then waits. */
+fun nesting(n: i64): string = [
+    ".effect ask 0",
+    ".host wait 0",
+    ".handler h body",
+    ".on ask keep",
+    ".function main 0 4",
+    "    LOADK   r0, {n}",
+    "    LOADK   r3, 0",
+    "again:",
+    "    HANDLE  r1, h",
+    "    LOADK   r2, 1",
+    "    SUB     r0, r0, r2",
+    "    LT      r2, r3, r0",
+    "    JMPF    r2, done",
+    "    JMP     again",
+    "done:",
+    "    PERFORM r2, wait",
+    "    RETNIL",
+    ".function body 1 1",
+    "    PERFORM r0, ask",
+    "    RET     r0",
+    ".function keep 1 1",
+    "    RET     r0",
+].join("\n");
+
+@test
+fun continuations_nested_over_32_deep_cant_be_saved() {
+    let deep = saved_at_wait(nesting(32));
+    assert(snapshot.restore(runner.prepared(nesting(32)).unwrap(), wait_yields(), deep).is_ok());
+    let mut m = Vm.new(runner.prepared(nesting(33)).unwrap(), wait_yields()).unwrap();
+    let _ = m.run();
+    let f = Fault.Unsaveable("continuations nested over 32 deep");
+    assert_eq(snapshot.save(m), Err(f));
+    assert_eq("{f}", "the run can't be saved: continuations nested over 32 deep");
+    assert_eq(
+        host.start(nesting(33), wait_yields(), Timers.new(), 0),
+        host.Step.Refused(Refusal.Unsaveable("continuations nested over 32 deep")),
+    );
+}

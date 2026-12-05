@@ -1387,3 +1387,23 @@ host operations.
 **Rules out, for now:** closures as clauses, return clauses, shallow handlers, saving
 continuations (they need their frames checked on restore), and any change to the call log or
 replay.
+
+### 50. A saved run holds its continuations, each checked frame by frame on restore
+
+**Decision:** A run whose registers hold continuations saves like any other, the continuations
+written in full: their frames, registers and waiting register. Restoring accepts a continuation
+only if the VM could have cut it: its first frame runs its handler's body, each frame above was
+started by the one below as the VM starts frames, its top frame is paused just after a `PERFORM`
+that its first frame's handler takes and no frame above it takes, and its registers fit its
+frames. Continuations nest at most 32 deep in a saved run. The call log still never holds one.
+This lifts decision 49's "can't be saved yet".
+
+**Why:** A clause that keeps its continuation while the host answers is the point of handlers in
+an embedded VM, and such a run has to survive a restart as every waiting run does. A restored
+continuation becomes frames of the run when resumed, so it must be trusted no more than the
+run's own frames. The VM doesn't limit how deep continuations nest while running, so the limit
+is set where bytes from outside are read.
+
+**Rules out, for now:** continuations to or from the host, and sharing a continuation stored
+twice in the bytes.
+

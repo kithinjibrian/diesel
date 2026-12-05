@@ -5,7 +5,7 @@
  * Doesn't decide what the bytes mean: the formats that use it do.
  */
 
-import value { Value, Field, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
+import value { Value, Field, Continuation, ContFrame, MAX_ITEMS, MAX_FIELDS, MAX_DEPTH };
 
 /** A value's tag in bytes: what kind of value follows. */
 const TAG_NIL: u8 = 0;
@@ -16,10 +16,7 @@ const TAG_STR: u8 = 4;
 const TAG_ERR: u8 = 5;
 const TAG_ARR: u8 = 6;
 const TAG_REC: u8 = 7;
-/**
- * A continuation: written alone, so a fingerprint tells one apart, and
- * never read back, since a saved run or log can't hold one.
- */
+/** A continuation: read back only among a saved run's registers, since the host never sees one. */
 const TAG_CONT: u8 = 8;
 
 /** Adds `n` as 2 little-endian bytes. */
@@ -55,7 +52,8 @@ fun put_len(mut out: u8[], n: i64) {
 /**
  * Adds a value: its tag, then 8 bytes for an int, the text for a string,
  * or the count and each part for an array or a record, a field as its name
- * then its value.
+ * then its value; for a continuation, its waiting register, its frames and
+ * its registers.
  */
 fun put_value(mut out: u8[], v: Value) {
     match v {
@@ -89,7 +87,35 @@ fun put_value(mut out: u8[], v: Value) {
                 put_value(mut out, f.value);
             }
         }
-        .Cont(_) => out.push(TAG_CONT),
+        .Cont(k) => {
+            out.push(TAG_CONT);
+            out.push(k.at);
+            put_len(mut out, k.frames.len);
+            for f of k.frames {
+                put_frame(mut out, f.function, f.ip, f.base, f.result, f.handler);
+            }
+            put_len(mut out, k.registers.len);
+            for v of k.registers {
+                put_value(mut out, v);
+            }
+        }
+    }
+}
+
+/**
+ * Adds a frame: its function, `ip`, base and result register, then 0 for
+ * no handler, or 1 and the handler's number.
+ */
+fun put_frame(mut out: u8[], function: u16, ip: i64, base: i64, result: u8, handler: i64) {
+    put_u16(mut out, function);
+    put_len(mut out, ip);
+    put_len(mut out, base);
+    out.push(result);
+    if handler < 0 {
+        out.push(0);
+    } else {
+        out.push(1);
+        put_u16(mut out, handler.truncate<u16>());
     }
 }
 
@@ -112,6 +138,8 @@ enum ReadError {
     BadText,
     /** An array or record that breaks a rule values keep; holds which. */
     BadValue(string),
+    /** A frame's handler tag is neither 0 nor 1; holds it. */
+    BadHandlerTag(u8),
 }
 
 /** Reads from bytes in order, from a position that moves forward. */
@@ -177,14 +205,61 @@ impl Reader {
         Ok(n as i64)
     }
 
-    fun value(mut self): Result<Value, ReadError> = self.nested(0);
+    /** Reads a value a host could have seen: never a continuation. */
+    fun value(mut self): Result<Value, ReadError> = self.nested(0, -1);
+
+    /** Reads a value from a saved run's registers, which may hold continuations. */
+    fun run_value(mut self): Result<Value, ReadError> = self.nested(0, 0);
 
     /**
-     * Reads a value inside `depth` arrays and records, refusing one that
-     * breaks the rules running keeps: too many parts, too deep, or a
-     * record's fields out of order or named twice.
+     * Returns a frame as `put_frame` wrote it: function, `ip`, base,
+     * result, and handler, -1 for none.
      */
-    fun nested(mut self, depth: i64): Result<Value, ReadError> = match self.byte()? {
+    fun frame(mut self): Result<(u16, i64, i64, u8, i64), ReadError> {
+        let function = self.short()?;
+        let ip = self.len()?;
+        let base = self.len()?;
+        let result = self.byte()?;
+        let handler = match self.byte()? {
+            0 => -1,
+            1 => self.short()? as i64,
+            t => {
+                return Err(ReadError.BadHandlerTag(t));
+            }
+        };
+        Ok((function, ip, base, result, handler))
+    }
+
+    /**
+     * Reads a value inside `depth` arrays and records and `conts`
+     * continuations, refusing one that breaks the rules running keeps: too
+     * many parts, too deep, or a record's fields out of order or named
+     * twice. A `conts` below 0 refuses continuations altogether.
+     */
+    fun nested(mut self, depth: i64, conts: i64): Result<Value, ReadError> = match self.byte()? {
+        t if t == TAG_CONT && conts >= 0 => {
+            if conts >= MAX_DEPTH {
+                return Err(ReadError.BadValue("continuations nest over {MAX_DEPTH} deep"));
+            }
+            let at = self.byte()?;
+            let mut frames: ContFrame[] = [];
+            for _ in 0..self.len()? {
+                let (function, ip, base, result, handler) = self.frame()?;
+                frames.push(ContFrame {
+                    function: function,
+                    ip: ip,
+                    base: base,
+                    result: result,
+                    handler: handler,
+                });
+            }
+            let mut registers: Value[] = [];
+            // A continuation's registers start a new count of array depth, as they do running.
+            for _ in 0..self.len()? {
+                registers.push(self.nested(0, conts + 1)?);
+            }
+            Ok(Value.Cont(Continuation { frames: frames, registers: registers, at: at }))
+        }
         t if t == TAG_ARR || t == TAG_REC => {
             if depth >= MAX_DEPTH {
                 return Err(ReadError.BadValue("values nest over {MAX_DEPTH} deep"));
@@ -196,7 +271,7 @@ impl Reader {
                 }
                 let mut items: Value[] = [];
                 for _ in 0..n {
-                    items.push(self.nested(depth + 1)?);
+                    items.push(self.nested(depth + 1, conts)?);
                 }
                 return Ok(Value.Arr(items));
             }
@@ -210,7 +285,7 @@ impl Reader {
                 if fields.len > 0 && fields[fields.len - 1].name >= name {
                     return Err(ReadError.BadValue("a record's fields are out of order"));
                 }
-                fields.push(Field { name: name, value: self.nested(depth + 1)? });
+                fields.push(Field { name: name, value: self.nested(depth + 1, conts)? });
             }
             Ok(Value.Rec(fields))
         }

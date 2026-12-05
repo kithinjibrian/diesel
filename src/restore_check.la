@@ -1,0 +1,263 @@
+/**
+ * Checks that a run read back from bytes is one the VM could have
+ * reached with its program: its frames, its registers, the call it waits
+ * on, and every continuation it holds, frame by frame. A run that passes
+ * can't make the VM read outside its program or registers when it runs
+ * on, however the bytes were made.
+ *
+ * Says only why a run fails, as a sentence; `snapshot` turns it into a
+ * restore error.
+ */
+
+import instr { Instr };
+import load { Loaded };
+import value { Value, Continuation, ContFrame };
+import effects { Run };
+import text;
+import stops { Frame, Logged };
+import bind { Binding };
+
+/** A run's parts as read from its bytes, before they are checked. */
+struct Saved {
+    waiting: bool,
+    limit: i64,
+    calls: i64,
+    inline: Logged[],
+    frames: Frame[],
+    stack: Value[],
+    output: string[],
+}
+
+/** Checks that a run's parts describe a state the VM could have reached with `program`. */
+fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
+    let (limit, frames, stack) = (s.limit, s.frames, s.stack);
+    if limit < 1 {
+        return Err("its frame limit is below 1");
+    }
+    if frames.len == 0 || frames.len > limit {
+        return Err("it has {frames.len} frames, but needs 1 to {limit}");
+    }
+    let functions = program.functions();
+    if frames[0].function != program.entry() {
+        return Err("its first frame doesn't run the entry function");
+    }
+    let mut end: i64 = 0;
+    for i in 0..frames.len {
+        let f = frames[i];
+        if f.function as i64 >= functions.len {
+            return Err("frame {i} runs function {f.function}, which doesn't exist");
+        }
+        if f.base != end {
+            return Err("frame {i}'s registers don't start where its caller's end");
+        }
+        if f.handler >= program.handlers().len || i == 0 && f.handler >= 0 {
+            return Err("frame {i} runs under handler {f.handler}, which it can't");
+        }
+        end = f.base + functions[f.function].registers() as i64;
+    }
+    for v of stack {
+        check_value(program, limit, v)?;
+    }
+    if stack.len != end {
+        return Err("it holds {stack.len} registers, but its frames need {end}");
+    }
+    for i in 0..frames.len - 1 {
+        if !started(program, frames[i], frames[i + 1]) {
+            return Err(
+                "frame {i} isn't paused just after a call of the frame above it",
+            );
+        }
+    }
+    check_inline(program, s)?;
+    let top = frames[frames.len - 1];
+    if !s.waiting {
+        let fresh = frames.len == 1 && top.ip == 0 && s.output.len == 0 && s.calls == 0 && stack.iter().all(
+            fun(v) = v == Value.Nil,
+        );
+        if !fresh {
+            return Err(
+                "a run not yet started must be at its first instruction, with every register nil",
+            );
+        }
+        return Ok(());
+    }
+    if s.calls < s.inline.len + 1 {
+        return Err("a waiting run has made fewer calls than it holds");
+    }
+    match before(program, top) {
+        .Some(.Perform(_, op)) => {
+            let name = program.ops()[op].name;
+            if !program.ops()[op].host || effects.handler_for(
+                program,
+                Run { frames: frames, stack: [] },
+                op,
+            ).is_some() {
+                return Err("the run waits on {name}, which a handler takes");
+            }
+            match bindings[op] {
+                .Yield => Ok(()),
+                // The new bindings decide: a run can't wait on a function now answered inline.
+                .Inline(_) => Err("the run waits on {name}, which is now bound inline"),
+            }
+        }
+        _ => Err("a waiting run isn't just after a PERFORM"),
+    }
+}
+
+/**
+ * Returns whether frame `f` is paused just after starting frame `g`, the
+ * way the VM starts frames: a `CALL` of its function; a `HANDLE` of its
+ * handler's body, or of a handler with a clause it runs, once the body
+ * performed; a `RESUME` of a handled frame, or of one that performed and
+ * whose clause it runs.
+ */
+fun started(program: Loaded, f: Frame, g: Frame): bool {
+    let handlers = program.handlers();
+    let runs_clause = fun(h: u16): bool = handlers[h].clauses.iter().any(
+        fun(c) = c.function == g.function,
+    );
+    match before(program, f) {
+        .Some(.Call(a, callee)) => a == g.result && callee == g.function && g.handler < 0,
+        .Some(.Handle(a, h)) => a == g.result && if g.handler < 0 {
+            runs_clause(h)
+        } else {
+            g.handler == h as i64 && handlers[h].body == g.function
+        },
+        .Some(.Resume(a)) => a == g.result && if g.handler < 0 {
+            handlers.iter().any(fun(h) = h.clauses.iter().any(fun(c) = c.function == g.function))
+        } else {
+            handlers[g.handler].body == g.function
+        },
+        _ => false,
+    }
+}
+
+/** Checks that each untaken inline call names a host function, with its number of arguments. */
+fun check_inline(program: Loaded, s: Saved): Result<(), string> {
+    if s.inline.len > s.calls {
+        return Err("it holds more inline calls than it has made");
+    }
+    for c of s.inline {
+        let fits = program.ops().iter().any(
+            fun(op) = op.host && op.name == c.name && op.params as i64 == c.args.len,
+        );
+        if !fits {
+            return Err("it holds a call of {c.name} the program can't make");
+        }
+    }
+    Ok(())
+}
+
+/** Returns the instruction just before a frame's `ip`: the one it is paused after, if there is one. */
+fun before(program: Loaded, f: Frame): Option<Instr> {
+    let code = program.functions()[f.function].code();
+    if f.ip < 1 || f.ip > code.len {
+        return None;
+    }
+    Some(code[f.ip - 1])
+}
+
+/**
+ * Checks a value read back from bytes: no string over 1 MiB at any depth,
+ * and every continuation in it one the VM could have captured.
+ */
+fun check_value(program: Loaded, limit: i64, v: Value): Result<(), string> {
+    match v {
+        .Str(t) | .Err(t) if t.len > text.MAX_BYTES => Err("a register holds a string over 1 MiB"),
+        .Arr(items) => {
+            for x of items {
+                check_value(program, limit, x)?;
+            }
+            Ok(())
+        }
+        .Rec(fields) => {
+            for f of fields {
+                check_value(program, limit, f.value)?;
+            }
+            Ok(())
+        }
+        .Cont(k) => check_continuation(program, limit, k),
+        _ => Ok(()),
+    }
+}
+
+/**
+ * Checks that a continuation describes frames the VM could have cut off
+ * a run with at most `limit` frames: a handled frame first, each frame
+ * above started by the one below, the top one paused at the `PERFORM`
+ * its first frame's handler took, nearest first, and registers that fit.
+ */
+fun check_continuation(program: Loaded, limit: i64, k: Continuation): Result<(), string> {
+    let n = k.frames.len;
+    if n == 0 || n > limit {
+        return Err("a continuation has {n} frames, but needs 1 to {limit}");
+    }
+    let functions = program.functions();
+    let handlers = program.handlers();
+    let frames = k.frames.map(fun(f: ContFrame): Frame = as_frame(f));
+    let mut end: i64 = 0;
+    for i in 0..n {
+        let f = frames[i];
+        if f.function as i64 >= functions.len {
+            return Err(
+                "a continuation's frame {i} runs function {f.function}, which doesn't exist",
+            );
+        }
+        if f.base != end {
+            return Err(
+                "a continuation's frame {i} has registers that don't follow the frame below",
+            );
+        }
+        if f.handler >= handlers.len {
+            return Err(
+                "a continuation's frame {i} runs under handler {f.handler}, which doesn't exist",
+            );
+        }
+        end = f.base + functions[f.function].registers() as i64;
+    }
+    if k.registers.len != end {
+        return Err("a continuation holds {k.registers.len} registers, but its frames need {end}");
+    }
+    let first = frames[0];
+    if first.handler < 0 || handlers[first.handler].body != first.function {
+        return Err("a continuation's first frame isn't one a handler runs");
+    }
+    for i in 0..n - 1 {
+        if !started(program, frames[i], frames[i + 1]) {
+            return Err(
+                "a continuation's frame {i} isn't paused just after a call of the one above it",
+            );
+        }
+    }
+    let op = match before(program, frames[n - 1]) {
+        .Some(.Perform(a, op)) if a == k.at => op,
+        _ => {
+            return Err(
+                "a continuation's last frame isn't paused just after the PERFORM it waits on",
+            );
+        }
+    };
+    let takes = fun(h: i64): bool = h >= 0 && handlers[h].clauses.iter().any(fun(c) = c.op == op);
+    if !takes(first.handler) {
+        return Err("a continuation's handler doesn't take the operation it was cut at");
+    }
+    // An operation goes to the nearest handler that takes it, so none above the first can.
+    for i in 1..n {
+        if takes(frames[i].handler) {
+            return Err("a continuation was cut below a nearer handler of its operation");
+        }
+    }
+    for v of k.registers {
+        check_value(program, limit, v)?;
+    }
+    Ok(())
+}
+
+/** Returns a paused frame as a running one, at the same relative base. */
+fun as_frame(f: ContFrame): Frame = Frame {
+    function: f.function,
+    ip: f.ip,
+    base: f.base,
+    result: f.result,
+    handler: f.handler,
+};

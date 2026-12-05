@@ -7,8 +7,6 @@ import diesel.vm { Vm };
 import diesel.stops { Stop, Call, Fault, RunError, Logged };
 import diesel.bind { Bindings };
 import diesel.runner;
-import diesel.host { Refusal };
-import diesel.timers { Timers };
 
 // Helpers.
 
@@ -320,35 +318,6 @@ fun a_frame_marked_with_a_handler_its_caller_didnt_handle_is_refused() {
         ),
         .Ok(_) => panic("a body marked with the wrong handler restored"),
     }
-}
-
-@test
-fun a_run_holding_a_continuation_cant_be_saved() {
-    let text = [
-        ".effect ask 0",
-        ".host fetch 0",
-        ".handler h body",
-        ".on ask hold",
-        ".function main 0 1",
-        "    HANDLE  r0, h",
-        "    RETNIL",
-        ".function body 0 1",
-        "    PERFORM r0, ask",
-        "    RET     r0",
-        ".function hold 1 2",
-        "    PERFORM r1, fetch",
-        "    RET     r1",
-    ].join("\n");
-    let mut m = Vm.new(runner.prepared(text).unwrap(), fetch_yields()).unwrap();
-    let _ = m.run();
-    let f = Fault.Unsaveable("it holds a continuation");
-    assert_eq(snapshot.save(m), Err(f));
-    assert_eq("{f}", "the run can't be saved: it holds a continuation");
-    // The host library refuses the step rather than lose the run.
-    assert_eq(
-        host.start(text, fetch_yields(), Timers.new(), 0),
-        host.Step.Refused(Refusal.Unsaveable("it holds a continuation")),
-    );
 }
 
 @test

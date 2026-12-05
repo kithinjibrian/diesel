@@ -193,3 +193,14 @@ fun holds_continuation(v: Value): bool = match v {
     .Rec(fields) => fields.iter().any(fun(f) = holds_continuation(f.value)),
     _ => false,
 };
+
+/**
+ * Returns how deep continuations nest in a value: 0 with none, one more
+ * than the deepest inside a continuation's registers for one.
+ */
+fun continuation_depth(v: Value): i64 = match v {
+    .Cont(k) => 1 + k.registers.iter().fold(0, fun(d, x) = bigger(d, continuation_depth(x))),
+    .Arr(items) => items.iter().fold(0, fun(d, x) = bigger(d, continuation_depth(x))),
+    .Rec(fields) => fields.iter().fold(0, fun(d, f) = bigger(d, continuation_depth(f.value))),
+    _ => 0,
+};

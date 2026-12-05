@@ -13,8 +13,9 @@
  * - `vm` runs a loaded program, `effects` starts calls and moves frames
  *   into continuations and back for its handlers, and `stops` holds what
  *   running gives back;
- * - `snapshot` saves a run as bytes and restores it, checked, using the
- *   formats of `bytes` and the program's `fingerprint`;
+ * - `snapshot` saves a run as bytes and restores it, checked by
+ *   `restore_check`, using the formats of `bytes` and the program's
+ *   `fingerprint`;
  * - `call_log` records every host call a run makes and its answer;
  * - `host` keeps a run and its call log together for a host: starting a
  *   program, and carrying a saved run on with an answer;

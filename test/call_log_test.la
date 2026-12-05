@@ -125,3 +125,15 @@ fun restore_errors_read_as_sentences() {
     assert_eq("{LogRestoreError.NotALog}", "these bytes aren't a saved call log");
     assert_eq("{LogRestoreError.Truncated}", "the call log ends too soon");
 }
+
+@test
+fun a_log_holding_a_continuation_is_refused() {
+    let mut b = sample().save();
+    // The first answer's tag: after the header (9 bytes), "square" (10), the argument
+    // count (4) and one int argument (9).
+    let answer = 9 + 10 + 4 + 9;
+    assert_eq(b[answer], 3);
+    // Tag 8 is a continuation, which the host never sees and no log holds.
+    b[answer] = 8;
+    assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 8)));
+}
