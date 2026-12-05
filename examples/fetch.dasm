@@ -1,0 +1,19 @@
+; Two host calls in flight at once, their answers taken as they come.
+; Run it with fetch started and next the collector:
+;
+;   DIESEL_STARTED='fetch' DIESEL_NEXT='next' \
+;     lughac run examples/host.la -- start examples/fetch.dasm w
+
+.host fetch 1
+.host next 0
+
+.function main 0 3
+    LOADK   r0, "a.com"
+    PERFORM r0, fetch           ; started: r0 = 0, its ticket
+    LOADK   r1, "b.com"
+    PERFORM r1, fetch           ; started: r1 = 1; both are in flight
+    PERFORM r2, next            ; whichever finishes first
+    PRINT   r2
+    PERFORM r2, next            ; the other
+    PRINT   r2
+    RETNIL

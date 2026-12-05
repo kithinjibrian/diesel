@@ -26,6 +26,14 @@
  * since 1970, or DIESEL_NOW's when it is set, so a demonstration can skip
  * days. Give every command of a run the same DIESEL_TIMERS.
  *
+ * DIESEL_STARTED lists, space-separated, the operations whose calls are
+ * started: each is answered at once with its ticket, its own call number,
+ * and the run goes on. DIESEL_NEXT names the collector: a call of it waits
+ * until `answer` gives one started call its answer, by that call's number,
+ * and the program gets `{ticket: N, value: V}`. The wait line lists the
+ * started calls not yet collected. Give every command of a run the same
+ * DIESEL_STARTED and DIESEL_NEXT.
+ *
  * If PROGRAM has changed since the run was saved, `answer` moves the run
  * to it by replaying its call log, and refuses when the run's past
  * doesn't fit; `check` says which, and changes nothing. A run file that
@@ -40,6 +48,7 @@
  * written.
  */
 
+import diesel.async_calls { Async };
 import diesel.bind { Bindings };
 import diesel.host { Step, Waiting, Check };
 import diesel.runner { Outcome };
@@ -78,6 +87,7 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             return 2;
         }
     };
+    let a = async_of(env.get("DIESEL_STARTED").unwrap_or(""), env.get("DIESEL_NEXT").unwrap_or(""));
     let (program, run) = (args[2], args[3]);
     let dir = fs.cwd();
     let text = match dir.read_file(program) {
@@ -99,7 +109,7 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             console.eprintln("{run}: a run of that name exists already");
             return 1;
         }
-        return keep(console, dir, program, run, host.start(text, b, t, now));
+        return keep(console, dir, program, run, host.start(text, b, t, a, now));
     }
     let log = match saved_log {
         .Some(l) => l,
@@ -114,7 +124,7 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
     // A missing or unreadable run file is rebuilt from the log.
     let saved_run = dir.read_bytes("{run}.run").unwrap_or([]);
     if ticking {
-        return keep(console, dir, program, run, host.tick(text, b, t, saved_run, log, now));
+        return keep(console, dir, program, run, host.tick(text, b, t, a, saved_run, log, now));
     }
     let given = if args.len == 7 && args[5] == "error" {
         Some(Value.Err(args[6]))
@@ -132,12 +142,12 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             return 2;
         }
     };
-    if host.late(t, log, seq, now) {
+    if host.late(t, a, log, seq, now) {
         console.println(
             "call {seq} was answered after its deadline; the run took its timer's answer",
         );
     }
-    keep(console, dir, program, run, host.answer(text, b, t, saved_run, log, seq, answer, now))
+    keep(console, dir, program, run, host.answer(text, b, t, a, saved_run, log, seq, answer, now))
 }
 
 /**
@@ -169,6 +179,15 @@ fun timers_of(spec: string): Result<Timers, string> {
         };
     }
     Ok(t)
+}
+
+/** Returns the started calls DIESEL_STARTED lists and the collector DIESEL_NEXT names. */
+fun async_of(started: string, next: string): Async {
+    let mut a = Async.new().collector(next.trim());
+    for name of started.split_whitespace() {
+        a = a.started(name);
+    }
+    a
 }
 
 /**
@@ -217,7 +236,7 @@ fun report(console: Console, program: string, run: string, step: Step): i32 {
             for line of w.printed {
                 console.println(line);
             }
-            console.println("{waits(w)}; saved to {run}.log and {run}.run");
+            console.println("{waits(w)}{started(w)}; saved to {run}.log and {run}.run");
             0
         }
         .Ended(outcome) => {
@@ -267,6 +286,15 @@ fun waits(w: Waiting): string {
     let until = if w.due >= 0 { ", until {w.due}" } else { "" };
     "call {c.seq} waits: {c.name}(" + c.args.map(fun(v) = "{v}").join(", ") + "){until}"
 }
+
+/** Returns the started calls not yet collected, as `; started: 0 name(arg), 1 name(arg)`, if any. */
+fun started(w: Waiting): string = if w.pending.len == 0 {
+    ""
+} else {
+    "; started: " + w.pending.map(
+        fun(c) = "{c.seq} {c.name}(" + c.args.map(fun(v) = "{v}").join(", ") + ")",
+    ).join(", ")
+};
 
 /**
  * Returns the value an answer on the command line names, if it names one:

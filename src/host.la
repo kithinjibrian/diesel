@@ -13,6 +13,9 @@
  * Deadlines are the host's too: a call with a timer is answered by it once
  * its time is up, by `tick`, or in place of an answer that came too late.
  * The time is given by whoever calls, in whole seconds since 1970.
+ *
+ * So are started calls: one the host starts is answered at once with its
+ * ticket, and the collector waits for the next started call answered.
  */
 
 import bind { Bindings, BindError };
@@ -23,6 +26,7 @@ import runner { Outcome, Failure };
 import snapshot;
 import stops { Stop, RunError, Call };
 import timers { Timers, TimerError };
+import async_calls { Async, AsyncError };
 import value { Value, broken };
 import vm { Vm };
 
@@ -40,6 +44,8 @@ public struct Waiting {
     public rebuilt: string,
     /** When the call's timer answers it, in seconds since 1970; -1 when it has none. */
     public due: i64,
+    /** The started calls not yet answered, in order; answer one by its number. */
+    public pending: Call[],
 } with Eq
 
 /** Why a host refused to go on; nothing changed, and there is nothing to save. */
@@ -58,6 +64,10 @@ public enum Refusal {
     BadAnswer(string),
     /** The deadlines don't fit the program or its bindings. */
     Timer(TimerError),
+    /** The started calls and collector don't fit the program, its bindings or its deadlines. */
+    Async(AsyncError),
+    /** The run waits on the collector, and the call answered isn't a started one in flight; holds its number. */
+    NotStarted(i64),
     /** The run reached a wait it can't be saved at, such as one holding a continuation; holds why. */
     Unsaveable(string),
 } with Eq
@@ -71,6 +81,8 @@ impl Display for Refusal {
         .Diverged(d) => "this run doesn't fit the program {d}",
         .BadAnswer(why) => "the answer can't be a value: {why}",
         .Timer(e) => "{e}",
+        .Async(e) => "{e}",
+        .NotStarted(seq) => "call {seq} isn't a started call waiting for its answer",
         .Unsaveable(why) => "the run waits, but can't be saved: {why}",
     };
 }
@@ -86,11 +98,11 @@ public enum Step {
 } with Eq
 
 /**
- * Assembles, loads and runs a program with bindings `b` and deadlines `t`,
- * at time `now`, until it ends or a call waits.
+ * Assembles, loads and runs a program with bindings `b`, deadlines `t`
+ * and started calls `a`, at time `now`, until it ends or a call waits.
  */
-public fun start(text: string, b: Bindings, t: Timers, now: i64): Step {
-    let loaded = match prepared(text, b, t) {
+public fun start(text: string, b: Bindings, t: Timers, a: Async, now: i64): Step {
+    let loaded = match prepared(text, b, t, a) {
         .Ok(l) => l,
         .Err(r) => {
             return Step.Refused(r);
@@ -103,42 +115,61 @@ public fun start(text: string, b: Bindings, t: Timers, now: i64): Step {
         }
     };
     let stop = machine.run();
-    go(machine, CallLog.new(), 0, stop, t, now)
+    go(machine, CallLog.new(), 0, stop, t, a, now)
 }
 
-/** Returns a program's text loaded, checked against bindings `b` and deadlines `t`. */
-fun prepared(text: string, b: Bindings, t: Timers): Result<Loaded, Refusal> {
+/** Returns a program's text loaded, checked against bindings `b`, deadlines `t` and started calls `a`. */
+fun prepared(text: string, b: Bindings, t: Timers, a: Async): Result<Loaded, Refusal> {
     let loaded = runner.prepared(text).map_err(fun(f) = Refusal.Failed(f))?;
     bind.resolve(loaded, b).map_err(fun(e) = Refusal.Binding(e))?;
     timers.check(loaded, b, t).map_err(fun(e) = Refusal.Timer(e))?;
+    async_calls.check(loaded, b, t, a).map_err(fun(e) = Refusal.Async(e))?;
     Ok(loaded)
 }
 
 /**
  * Restores a run and its log, records `given` as the answer to call
- * `seq`, which must be the one waiting, and runs on with bindings `b`
- * until another call waits or the run ends. An answer at or after the
- * call's deadline is recorded as its timer's answer instead, so every
- * recovery sees the same outcome.
+ * `seq`, and runs on with bindings `b` until another call waits or the
+ * run ends. Call `seq` must be the one waiting or, while the run waits on
+ * the collector, a started call in flight, which the collector is then
+ * answered with. An answer at or after the waiting call's deadline is
+ * recorded as its timer's answer instead, so every recovery sees the same
+ * outcome.
  */
 public fun answer(
     text: string,
     b: Bindings,
     t: Timers,
+    a: Async,
     saved_run: u8[],
     saved_log: u8[],
     seq: i64,
     given: Value,
     now: i64,
-): Step = match restored(text, b, t, saved_run, saved_log, now) {
+): Step = match restored(text, b, t, a, saved_run, saved_log, now) {
     .Ok((m, log, rebuilt)) => {
-        let answer = match timed_out(t, log, now) {
-            .Some(v) if seq == next_of(log) => v,
-            _ => given,
+        let waits = next_of(log);
+        let (to, value) = if collecting(a, log) {
+            if !a.in_flight(m.program(), log).iter().any(fun(c) = c.seq == seq) {
+                return Step.Refused(Refusal.NotStarted(seq));
+            }
+            (waits, async_calls.collected(seq, given))
+        } else {
+            (seq, given)
         };
-        noted(answer_restored(m, log, seq, answer, t, now), rebuilt)
+        let answer = match timed_out(t, log, now) {
+            .Some(v) if to == waits => v,
+            _ => value,
+        };
+        noted(answer_restored(m, log, to, answer, t, a, now), rebuilt)
     }
     .Err(step) => step,
+};
+
+/** Returns whether the log's waiting call is the collector. */
+fun collecting(a: Async, log: CallLog): bool = match log.waiting {
+    .Some(c) => a.is_collector(c.name),
+    .None => false,
 };
 
 /**
@@ -150,14 +181,15 @@ public fun tick(
     text: string,
     b: Bindings,
     t: Timers,
+    a: Async,
     saved_run: u8[],
     saved_log: u8[],
     now: i64,
-): Step = match restored(text, b, t, saved_run, saved_log, now) {
+): Step = match restored(text, b, t, a, saved_run, saved_log, now) {
     .Ok((m, log, rebuilt)) => noted(
         match timed_out(t, log, now) {
-            .Some(v) => answer_restored(m, log, next_of(log), v, t, now),
-            .None => waiting(m, log, m.output().len, t),
+            .Some(v) => answer_restored(m, log, next_of(log), v, t, a, now),
+            .None => waiting(m, log, m.output().len, t, a),
         },
         rebuilt,
     ),
@@ -166,12 +198,20 @@ public fun tick(
 
 /**
  * Returns whether an answer to call `seq` of a saved log, given at `now`,
- * comes at or after its deadline and would be taken as its timer's.
+ * comes at or after the waiting call's deadline and would be taken as its
+ * timer's: `seq` is the waiting call or, while it is the collector, any
+ * started call.
  */
-public fun late(t: Timers, saved_log: u8[], seq: i64, now: i64): bool = match call_log.restore(
+public fun late(
+    t: Timers,
+    a: Async,
+    saved_log: u8[],
+    seq: i64,
+    now: i64,
+): bool = match call_log.restore(
     saved_log,
 ) {
-    .Ok(log) => seq == next_of(log) && timed_out(t, log, now).is_some(),
+    .Ok(log) => (seq == next_of(log) || collecting(a, log)) && timed_out(t, log, now).is_some(),
     .Err(_) => false,
 };
 
@@ -202,6 +242,7 @@ fun answer_restored(
     seq: i64,
     given: Value,
     t: Timers,
+    a: Async,
     now: i64,
 ): Step {
     let mut m = machine;
@@ -220,7 +261,7 @@ fun answer_restored(
     }
     let already = m.output().len;
     let stop = m.resume(given);
-    go(m, log, already, stop, t, now)
+    go(m, log, already, stop, t, a, now)
 }
 
 /**
@@ -233,11 +274,12 @@ fun restored(
     text: string,
     b: Bindings,
     t: Timers,
+    a: Async,
     saved_run: u8[],
     saved_log: u8[],
     now: i64,
 ): Result<(Vm, CallLog, string), Step> {
-    let loaded = prepared(text, b, t).map_err(fun(r) = Step.Refused(r))?;
+    let loaded = prepared(text, b, t, a).map_err(fun(r) = Step.Refused(r))?;
     let mut log = call_log.restore(saved_log).map_err(
         fun(e) = Step.Refused(Refusal.LogRestoring(e)),
     )?;
@@ -270,13 +312,18 @@ fun restored(
     match m.waiting() {
         // A call the log already holds keeps the start it was logged with.
         .Some(c) => match log.wait(c, now) {
+            // A run rebuilt at a call the host library answers itself carries on from it.
+            .Ok(_) if answers_itself(a, m, log).is_some() => {
+                let already = m.output().len;
+                Err(go(m, log, already, Ok(Stop.Call(c)), t, a, now))
+            }
             .Ok(_) => Ok((m, log, rebuilt)),
             .Err(e) => Err(Step.Refused(Refusal.Log(e))),
         },
         // A run saved before it started: run it to its first call.
         .None => {
             let stop = m.run();
-            Err(go(m, log, 0, stop, t, now))
+            Err(go(m, log, 0, stop, t, a, now))
         }
     }
 }
@@ -297,8 +344,10 @@ fun noted(step: Step, rebuilt: string): Step = match step {
 
 /**
  * Carries the run on from `stop`, adding its calls to the log, until a
- * call waits or the run ends. A call whose deadline has passed already,
- * when it starts waiting at `now`, is answered by its timer at once.
+ * call waits or the run ends. A started call is answered at once with
+ * its ticket, a collector with nothing in flight with an error, and a
+ * call whose deadline has passed already, when it starts waiting at
+ * `now`, by its timer.
  */
 fun go(
     machine: Vm,
@@ -306,6 +355,7 @@ fun go(
     already: i64,
     stop_in: Result<Stop, RunError>,
     t: Timers,
+    a: Async,
     now: i64,
 ): Step {
     let mut m = machine;
@@ -333,21 +383,42 @@ fun go(
                 return Step.Refused(Refusal.Log(e));
             }
         }
-        match timed_out(t, log, now) {
+        let own = match answers_itself(a, m, log) {
+            .Some(v) => Some(v),
+            .None => timed_out(t, log, now),
+        };
+        match own {
             .Some(v) => {
-                // `timers.check` made sure the answer is a value, so this can't fail.
+                // `timers.check` made sure a timer's answer is a value, and a
+                // ticket or an error always is, so this can't fail.
                 let _ = log.answer(c.seq, v);
                 stop = m.resume(v);
             }
             .None => {
-                return waiting(m, log, already, t);
+                return waiting(m, log, already, t, a);
             }
         }
     }
 }
 
+/**
+ * Returns the answer the host library gives the log's waiting call itself,
+ * if it gives one: a started call's ticket, or an error for a collector
+ * with nothing in flight.
+ */
+fun answers_itself(a: Async, m: Vm, log: CallLog): Option<Value> {
+    let c = log.waiting?;
+    if a.is_started(c.name) {
+        return Some(Value.Int(c.seq));
+    }
+    if a.is_collector(c.name) && a.in_flight(m.program(), log).len == 0 {
+        return Some(Value.Err("nothing started is waiting for an answer"));
+    }
+    None
+}
+
 /** The step of a run waiting at the log's waiting call, with the run and its log saved. */
-fun waiting(m: Vm, log: CallLog, already: i64, t: Timers): Step {
+fun waiting(m: Vm, log: CallLog, already: i64, t: Timers, a: Async): Step {
     let c = match log.waiting {
         .Some(c) => c,
         .None => panic("a waiting run's log holds no waiting call"),
@@ -364,6 +435,7 @@ fun waiting(m: Vm, log: CallLog, already: i64, t: Timers): Step {
             printed: since(m, already),
             rebuilt: "",
             due: due,
+            pending: if a.is_collector(c.name) { a.in_flight(m.program(), log) } else { [] },
         }),
         // A waiting run is never finished, so only what it holds can stop it saving.
         .Err(.Unsaveable(why)) => Step.Refused(Refusal.Unsaveable(why)),

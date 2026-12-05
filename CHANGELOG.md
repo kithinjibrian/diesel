@@ -2,6 +2,24 @@
 
 What each finished piece of work changed, newest first.
 
+## A script starts several host calls and collects their answers as they arrive
+
+- A host can mark `.host` operations as started: performing one starts its work in the host and
+  answers at once with a ticket, the call's own number, and the run goes on.
+- One operation is the collector: performing it waits until the host answers a started call in
+  flight, by its number, and gives the script `{ticket: N, value: V}`. With nothing in flight it
+  answers the error "nothing started is waiting for an answer".
+- `host.start`, `answer` and `tick` take an `Async` (built with `Async.new().started(…)
+  .collector(…)`) after the timers; `Waiting.pending` lists the started calls not yet collected.
+  Answering any other call while the collector waits is `Refusal.NotStarted`; an `Async` that
+  doesn't fit the program, its bindings or deadlines is `Refusal.Async`.
+- The calls in flight are read from the call log, so a run rebuilt or replayed has the same ones.
+  The VM, the bindings and the formats of saved runs and logs are unchanged.
+- The example host takes `DIESEL_STARTED` and `DIESEL_NEXT`, and lists the started calls in
+  flight on its wait line (`examples/fetch.dasm`). `examples/fibers.dasm` hides the tickets
+  behind a scheduler built from handlers.
+- Not yet: deadlines on started calls (refused), and cancelling one.
+
 ## A run holding a continuation saves and restores like any other
 
 - A handler's clause can keep its continuation while the run waits on the host: the run saves

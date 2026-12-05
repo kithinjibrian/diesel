@@ -27,16 +27,6 @@ fault after too many instructions without a stop, and if so, how many, and shoul
 to set it? An embedded script's host usually wants a budget, but a long computation may be
 legitimate.
 
-### Waiting on several host calls at once
-
-A diesel program runs on one thread (decision 51), so a script waits on several host calls through
-the host: how should a host operation start work and let the script collect answers in whatever
-order they arrive? The direction found so far needs no change to the VM: an inline operation that
-starts the work and answers a ticket, and a yielding one that answers whichever started call
-finished first. The call log records those answers in arrival order, so replay stays exact; the
-host library would track what is in flight and rebuild it from the log. A fiber scheduler built
-from handlers can hide the tickets from the script. Settled by its PRP.
-
 ---
 
 ## DEFERRED
@@ -1426,3 +1416,34 @@ numerical language.
 **Rules out, for now:** threads, shared memory or locks in the VM, and parallel runs started by a
 script.
 
+### 52. Several host calls wait at once through started calls and one collector, kept by the host
+
+**Decision:** A host says which `.host` operations are started and which one collects, as it says
+which have deadlines; the program declares ordinary host operations either way. Performing a
+started call logs it and answers it at once with a ticket, its own call number, in the same step.
+Performing the collector waits until the host answers one started call in flight, by that call's
+number, and answers `{ticket: N, value: V}`; with nothing in flight it answers the error value
+"nothing started is waiting for an answer". Both are bound to yield and answered by the host
+library, so the VM, the bindings and the formats of saved runs and logs are unchanged. The calls
+in flight are read from the call log alone: the started calls less those a collector's answer
+names.
+
+**Why:**
+- **One thread per run** (decision 51): the host does the work in parallel, and the script takes
+  the answers one at a time, in an order the call log records, so replay stays exact.
+- **The policy is the host's:** a script can move between started and waiting calls without
+  changing, and the program text holds no host policy, as with deadlines (decision 46).
+- **Call numbers as tickets** are already given to every call and reproduced by replay, and a host
+  already answers calls by them; no new counter has to be saved.
+- **No state outside the log:** every recovery, rebuild or replay finds the same calls in flight.
+- **A record answer** is one value, as every operation gives, with fields a script reads by name;
+  an empty collector answers an error value, since errors are values a script can check.
+- **Fibers from handlers** hide the tickets: a clause starts the call and parks the continuation,
+  and a scheduler resumes whichever comes back (`examples/fibers.dasm`).
+
+**The trade:** started calls can't have deadlines yet, and are refused if given one; a deadline on
+the collector is allowed and answers it itself. A started call can't be cancelled, and a script
+keeps its own tickets: it can't ask which calls are in flight.
+
+**Rules out, for now:** a new kind of binding for asynchronous calls, and any VM instruction for
+them.

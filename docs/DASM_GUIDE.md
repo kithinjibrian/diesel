@@ -211,6 +211,44 @@ match vm.run()? {
   deadlines from `Timers`) and `check`. A run whose file is lost or behind is rebuilt by replaying
   its log, and no host function is called again for a call the log holds.
 
+## Several host calls at once
+
+A run is one thread, but the host can do several calls' work at once. The host says which `.host`
+operations are **started** and which one is the **collector**; the program declares them as any
+other host operation:
+
+```
+.host fetch 1
+.host next 0
+
+.function main 0 3
+    LOADK   r0, "a.com"
+    PERFORM r0, fetch           ; started: answered at once, r0 = 0, its ticket
+    LOADK   r1, "b.com"
+    PERFORM r1, fetch           ; r1 = 1; both are in flight
+    PERFORM r2, next            ; {ticket: N, value: V}, whichever is answered first
+    PRINT   r2
+    PERFORM r2, next            ; the other
+    PRINT   r2
+    RETNIL
+```
+
+```lugha
+let a = Async.new().started("fetch").collector("next");
+let w = host.start(text, b, t, a, now);     // waits on next; w.pending: fetch 0 and fetch 1
+host.answer(text, b, t, a, w.run, w.log, 1, Value.Str("B"), now);  // next gets {ticket: 1, …}
+```
+
+- A ticket is the started call's own number; the host answers a started call by it.
+- The collector with nothing in flight answers the error "nothing started is waiting for an
+  answer"; answering a call that isn't in flight is `Refusal.NotStarted`.
+- Both must be declared `.host` and bound to yield; the collector takes no arguments; started
+  calls need a collector and can't have deadlines yet. A deadline on the collector answers it.
+- With the example host: `DIESEL_STARTED='fetch' DIESEL_NEXT='next'` (`examples/fetch.dasm`).
+- To hide the tickets, a handler's clause performs the started call and returns the continuation
+  with its ticket; a scheduler resumes whichever continuation's answer comes back
+  (`examples/fibers.dasm`).
+
 ## Mistakes the VM refuses before running
 
 - An operation declared twice, a `PERFORM` naming an undeclared one, or a `.effect` or `.host`

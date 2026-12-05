@@ -1,0 +1,83 @@
+; Two workers fetch a page each, written as if get waited for it. A
+; scheduler built from a handler starts each fetch in the host, parks the
+; worker, and resumes whichever worker's page comes back first. Both
+; fetches are in flight at once; neither worker sees a ticket. Run it with
+; fetch started and next the collector:
+;
+;   DIESEL_STARTED='fetch' DIESEL_NEXT='next' \
+;     lughac run examples/host.la -- start examples/fibers.dasm w
+
+.effect get 1
+.host fetch 1
+.host next 0
+
+.handler fiber worker
+.on get park
+
+.function main 0 8
+    NEWREC  r0                  ; the parked workers, by ticket as text
+    LOADK   r1, 2               ; workers not finished
+    LOADK   r2, "a.com"
+    HANDLE  r2, fiber           ; runs until the worker parks: r2 = {k, ticket}
+    MOVE    r3, r0
+    MOVE    r4, r2
+    CALL    r3, shelve
+    MOVE    r0, r3
+    LOADK   r2, "b.com"
+    HANDLE  r2, fiber
+    MOVE    r3, r0
+    MOVE    r4, r2
+    CALL    r3, shelve
+    MOVE    r0, r3
+    LOADNIL r7
+loop:
+    LOADK   r6, 0
+    LT      r6, r6, r1          ; any worker left?
+    JMPF    r6, done
+    PERFORM r2, next            ; {ticket, value}, whichever came first
+    LOADK   r3, "ticket"
+    GETF    r3, r2, r3
+    STR     r3, r3
+    GETF    r4, r0, r3          ; the worker parked on that ticket
+    LOADK   r5, "value"
+    GETF    r5, r2, r5
+    RESUME  r4                  ; it carries on with its page, until it ends or parks again
+    EQ      r6, r4, r7
+    JMPF    r6, parked
+    LOADK   r6, 1               ; it ended
+    SUB     r1, r1, r6
+    JMP     loop
+parked:
+    MOVE    r3, r0
+    CALL    r3, shelve
+    MOVE    r0, r3
+    JMP     loop
+done:
+    RETNIL
+
+.function worker 1 3            ; r0 = the address
+    MOVE    r1, r0
+    PERFORM r1, get             ; reads as if it waited: r1 = the page
+    LOADK   r2, ": "
+    CONCAT  r2, r0, r2
+    CONCAT  r2, r2, r1
+    PRINT   r2
+    RETNIL
+
+.function park 2 4              ; the worker's address in r0, its paused rest in r1
+    PERFORM r0, fetch           ; started in the host: r0 = its ticket
+    NEWREC  r2
+    LOADK   r3, "k"
+    SETF    r2, r3, r1
+    LOADK   r3, "ticket"
+    SETF    r2, r3, r0
+    RET     r2                  ; the worker's HANDLE or RESUME returns {k, ticket}
+
+.function shelve 2 4            ; parked workers in r0, a {k, ticket} in r1
+    LOADK   r2, "ticket"
+    GETF    r2, r1, r2
+    STR     r2, r2
+    LOADK   r3, "k"
+    GETF    r3, r1, r3
+    SETF    r0, r2, r3
+    RET     r0

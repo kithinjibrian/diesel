@@ -1,0 +1,333 @@
+import diesel.async_calls { Async, AsyncError };
+import diesel.bind { Bindings };
+import diesel.host { Step, Waiting, Refusal };
+import diesel.stops { Call };
+import diesel.timers { Timers };
+import diesel.value { Value };
+
+// Started calls: the host starts some calls' work and answers them at once
+// with a ticket, and one collector takes their answers in whatever order
+// they come.
+
+const NOW: i64 = 1_700_000_000;
+
+/** The objective's program: starts two fetches, then collects both. */
+fun fetches(): string = [
+    ".host fetch 1",
+    ".host next 0",
+    ".function main 0 3",
+    "    LOADK   r0, \"a.com\"",
+    "    PERFORM r0, fetch",
+    "    LOADK   r1, \"b.com\"",
+    "    PERFORM r1, fetch",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    PERFORM r2, next",
+    "    PRINT   r2",
+    "    RETNIL",
+].join("\n");
+
+/** Collects once, having started nothing, and prints what it got. */
+fun collects_nothing(): string = [
+    ".host fetch 1",
+    ".host next 0",
+    ".function main 0 1",
+    "    PERFORM r0, next",
+    "    PRINT   r0",
+    "    RETNIL",
+].join("\n");
+
+fun bound(): Bindings = Bindings.new().yielding("fetch").yielding("next");
+
+fun started(): Async = Async.new().started("fetch").collector("next");
+
+fun start(text: string, t: Timers, a: Async): Step = host.start(text, bound(), t, a, NOW);
+
+fun answer(text: string, w: Waiting, seq: i64, v: Value): Step = host.answer(
+    text,
+    bound(),
+    Timers.new(),
+    started(),
+    w.run,
+    w.log,
+    seq,
+    v,
+    NOW,
+);
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+fun output_of(s: Step): string[] = match s {
+    .Ended(o) => o.output,
+    other => panic("expected the run to end, got {other.debug()}"),
+};
+
+fun fetch(seq: i64, url: string): Call = Call {
+    seq: seq,
+    op: 0,
+    name: "fetch",
+    args: [Value.Str(url)],
+};
+
+fun refusal(text: string, b: Bindings, t: Timers, a: Async): Refusal = match host.start(
+    text,
+    b,
+    t,
+    a,
+    NOW,
+) {
+    .Refused(r) => r,
+    other => panic("expected a refusal, got {other.debug()}"),
+};
+
+// Starting and collecting.
+
+@test
+fun two_started_calls_are_collected_in_the_order_they_are_answered() {
+    let w = waiting(start(fetches(), Timers.new(), started()));
+    assert_eq(w.call.seq, 2);
+    assert_eq(w.call.name, "next");
+    let second = waiting(answer(fetches(), w, 1, Value.Str("B")));
+    assert_eq(second.printed, ["{{ticket: 1, value: \"B\"}}"]);
+    let out = output_of(answer(fetches(), second, 0, Value.Str("A")));
+    assert_eq(out, ["{{ticket: 0, value: \"A\"}}"]);
+}
+
+@test
+fun pending_lists_the_started_calls_not_yet_collected() {
+    let w = waiting(start(fetches(), Timers.new(), started()));
+    assert_eq(w.pending, [fetch(0, "a.com"), fetch(1, "b.com")]);
+    let second = waiting(answer(fetches(), w, 1, Value.Str("B")));
+    assert_eq(second.pending, [fetch(0, "a.com")]);
+}
+
+@test
+fun a_call_that_waits_on_its_own_has_nothing_pending() {
+    let w = waiting(start(fetches(), Timers.new(), Async.new()));
+    assert_eq(w.call.name, "fetch");
+    assert_eq(w.pending, []);
+}
+
+@test
+fun a_collector_with_nothing_in_flight_answers_an_error() {
+    let out = output_of(start(collects_nothing(), Timers.new(), started()));
+    assert_eq(out, ["error: nothing started is waiting for an answer"]);
+}
+
+@test
+fun answering_a_call_not_in_flight_is_refused() {
+    let w = waiting(start(fetches(), Timers.new(), started()));
+    let second = waiting(answer(fetches(), w, 1, Value.Str("B")));
+    assert_eq(answer(fetches(), second, 1, Value.Str("B")), Step.Refused(Refusal.NotStarted(1)));
+    assert_eq(answer(fetches(), second, 7, Value.Str("B")), Step.Refused(Refusal.NotStarted(7)));
+}
+
+@test
+fun answering_the_collector_itself_is_refused() {
+    let w = waiting(start(fetches(), Timers.new(), started()));
+    assert_eq(answer(fetches(), w, 2, Value.Str("B")), Step.Refused(Refusal.NotStarted(2)));
+}
+
+@test
+fun the_calls_in_flight_survive_a_run_rebuilt_from_its_log() {
+    let w = waiting(start(fetches(), Timers.new(), started()));
+    let lost = Waiting {
+        call: w.call,
+        run: [],
+        log: w.log,
+        printed: w.printed,
+        rebuilt: w.rebuilt,
+        due: w.due,
+        pending: w.pending,
+    };
+    let second = waiting(answer(fetches(), lost, 1, Value.Str("B")));
+    assert_eq(second.pending, [fetch(0, "a.com")]);
+    let out = output_of(answer(fetches(), second, 0, Value.Str("A")));
+    assert_eq(out, ["{{ticket: 0, value: \"A\"}}"]);
+}
+
+@test
+fun a_deadline_on_the_collector_answers_it() {
+    let t = Timers.new().after("next", 60, Value.Err("timed out"));
+    let w = waiting(start(fetches(), t, started()));
+    assert_eq(w.due, NOW + 60);
+    let s = host.tick(fetches(), bound(), t, started(), w.run, w.log, NOW + 60);
+    let second = waiting(s);
+    assert_eq(second.printed, ["error: timed out"]);
+    // The fetches are still in flight: a timed-out collector took no ticket.
+    assert_eq(second.pending, [fetch(0, "a.com"), fetch(1, "b.com")]);
+}
+
+// Checked before anything runs.
+
+@test
+fun a_name_the_program_does_not_declare_is_refused() {
+    let a = Async.new().started("fetch").collector("wait");
+    assert_eq(
+        refusal(fetches(), bound(), Timers.new(), a),
+        Refusal.Async(AsyncError.Undeclared("wait")),
+    );
+}
+
+@test
+fun a_started_call_bound_inline_is_refused() {
+    let b = Bindings.new().inline("fetch", fun(_) = Value.Nil).yielding("next");
+    assert_eq(
+        refusal(fetches(), b, Timers.new(), started()),
+        Refusal.Async(AsyncError.Inline("fetch")),
+    );
+}
+
+@test
+fun started_calls_with_no_collector_are_refused() {
+    let a = Async.new().started("fetch");
+    assert_eq(refusal(fetches(), bound(), Timers.new(), a), Refusal.Async(AsyncError.NoCollector));
+}
+
+@test
+fun a_collector_that_takes_arguments_is_refused() {
+    let a = Async.new().collector("fetch");
+    assert_eq(
+        refusal(fetches(), bound(), Timers.new(), a),
+        Refusal.Async(AsyncError.CollectorTakesArguments("fetch", 1)),
+    );
+}
+
+@test
+fun one_operation_started_and_collecting_is_refused() {
+    let a = Async.new().started("next").collector("next");
+    assert_eq(
+        refusal(fetches(), bound(), Timers.new(), a),
+        Refusal.Async(AsyncError.Both("next")),
+    );
+}
+
+@test
+fun a_deadline_on_a_started_call_is_refused() {
+    let t = Timers.new().after("fetch", 60, Value.Err("timed out"));
+    assert_eq(
+        refusal(fetches(), bound(), t, started()),
+        Refusal.Async(AsyncError.Timed("fetch")),
+    );
+}
+
+@test
+fun each_async_error_says_what_is_wrong() {
+    assert_eq(
+        "{AsyncError.Undeclared("wait")}",
+        "wait is started or collects, but the program doesn't declare it .host",
+    );
+    assert_eq(
+        "{AsyncError.Inline("fetch")}",
+        "fetch is started or collects, so it must be bound to yield, not inline",
+    );
+    assert_eq(
+        "{AsyncError.NoCollector}",
+        "calls are started, but no collector takes their answers",
+    );
+    assert_eq(
+        "{AsyncError.CollectorTakesArguments("fetch", 1)}",
+        "the collector fetch takes 1 arguments, but it must take none",
+    );
+    assert_eq("{AsyncError.Both("next")}", "next is both started and the collector");
+    assert_eq(
+        "{AsyncError.Timed("fetch")}",
+        "fetch is started, and started calls can't have deadlines yet",
+    );
+}
+
+// A scheduler from handlers: workers perform `get` as if it waited.
+
+/**
+ * Two workers each perform `get`; the handler's clause starts a fetch and
+ * parks the worker, and main resumes whichever worker's page comes first.
+ */
+fun fibers(): string = [
+    ".effect get 1",
+    ".host fetch 1",
+    ".host next 0",
+    ".handler fiber worker",
+    ".on get park",
+    ".function main 0 8",
+    "    NEWREC  r0",
+    "    LOADK   r1, 2",
+    "    LOADK   r2, \"a.com\"",
+    "    HANDLE  r2, fiber",
+    "    MOVE    r3, r0",
+    "    MOVE    r4, r2",
+    "    CALL    r3, shelve",
+    "    MOVE    r0, r3",
+    "    LOADK   r2, \"b.com\"",
+    "    HANDLE  r2, fiber",
+    "    MOVE    r3, r0",
+    "    MOVE    r4, r2",
+    "    CALL    r3, shelve",
+    "    MOVE    r0, r3",
+    "    LOADNIL r7",
+    "loop:",
+    "    LOADK   r6, 0",
+    "    LT      r6, r6, r1",
+    "    JMPF    r6, done",
+    "    PERFORM r2, next",
+    "    LOADK   r3, \"ticket\"",
+    "    GETF    r3, r2, r3",
+    "    STR     r3, r3",
+    "    GETF    r4, r0, r3",
+    "    LOADK   r5, \"value\"",
+    "    GETF    r5, r2, r5",
+    "    RESUME  r4",
+    "    EQ      r6, r4, r7",
+    "    JMPF    r6, parked",
+    "    LOADK   r6, 1",
+    "    SUB     r1, r1, r6",
+    "    JMP     loop",
+    "parked:",
+    "    MOVE    r3, r0",
+    "    CALL    r3, shelve",
+    "    MOVE    r0, r3",
+    "    JMP     loop",
+    "done:",
+    "    RETNIL",
+    ".function worker 1 3",
+    "    MOVE    r1, r0",
+    "    PERFORM r1, get",
+    "    LOADK   r2, \": \"",
+    "    CONCAT  r2, r0, r2",
+    "    CONCAT  r2, r2, r1",
+    "    PRINT   r2",
+    "    RETNIL",
+    ".function park 2 4",
+    "    PERFORM r0, fetch",
+    "    NEWREC  r2",
+    "    LOADK   r3, \"k\"",
+    "    SETF    r2, r3, r1",
+    "    LOADK   r3, \"ticket\"",
+    "    SETF    r2, r3, r0",
+    "    RET     r2",
+    ".function shelve 2 4",
+    "    LOADK   r2, \"ticket\"",
+    "    GETF    r2, r1, r2",
+    "    STR     r2, r2",
+    "    LOADK   r3, \"k\"",
+    "    GETF    r3, r1, r3",
+    "    SETF    r0, r2, r3",
+    "    RET     r0",
+].join("\n");
+
+@test
+fun workers_behind_a_scheduler_fetch_at_once_and_each_gets_its_own_page() {
+    let w = waiting(start(fibers(), Timers.new(), started()));
+    assert_eq(w.call.name, "next");
+    // fetch is the program's second operation, after the effect get.
+    assert_eq(w.pending.map(fun(c) = (c.seq, c.op, c.args)), [
+        (0, 1, [Value.Str("a.com")]),
+        (1, 1, [Value.Str("b.com")]),
+    ]);
+    let second = waiting(answer(fibers(), w, 1, Value.Str("page B")));
+    assert_eq(second.printed, ["b.com: page B"]);
+    let out = output_of(answer(fibers(), second, 0, Value.Str("page A")));
+    assert_eq(out, ["a.com: page A"]);
+}
