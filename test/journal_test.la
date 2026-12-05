@@ -165,10 +165,9 @@ fun bytes_that_arent_a_journal_are_refused() {
             e == Err(JournalRestoreError.Truncated) || e == Err(JournalRestoreError.NotAJournal),
         );
     }
-    // The last entry's state, pending, comes before the four bytes each of no
-    // history and no compensations.
+    // The last entry's state, pending, is the journal's last byte.
     let mut state = b;
-    state[b.len - 9] = 7;
+    state[b.len - 1] = 7;
     assert_eq(journal.restore(state), Err(JournalRestoreError.BadTag("an entry's state", 7)));
 }
 

@@ -1,7 +1,6 @@
 import diesel.assembler;
-import diesel.compensate { Undo };
 import diesel.disassembler;
-import diesel.journal { Journal, Begin, Intent, Compensation, Entry, EntryState, Reply, After };
+import diesel.journal { Journal, Begin, Intent, Entry, EntryState, Reply, After };
 import diesel.load { Problem };
 import diesel.program { EffectKind, Doubt };
 import diesel.stops { Request };
@@ -107,48 +106,5 @@ fun a_lifetime_that_isnt_one_is_refused_on_load() {
     match load.load(p) {
         .Err(e) => assert_eq(e.problem, Problem.BadKeys("refund", -2)),
         .Ok(_) => panic("expected a refusal"),
-    }
-}
-
-/** A journal holding one compensation, sent at `T` with no answer, keyed with `keys`. */
-fun compensating(keys: i64): Journal {
-    let mut j = Journal.new("r");
-    j.compensations.push(Compensation {
-        seq: 0,
-        entry: Entry {
-            effect: "reverse_refund",
-            kind: EffectKind.Change,
-            doubt: Doubt.Ask,
-            timeout: 0,
-            keys: keys,
-            sent_at: T,
-            answered_at: 0,
-            fresh: [],
-            depends: [],
-            untrusted: false,
-            vouches: false,
-            trusted: false,
-            tainted: false,
-            taint_from: "",
-            args: [Value.Int(8812)],
-            key: "undo:refund/8812",
-            group: -1,
-            state: EntryState.Pending,
-        },
-    });
-    j
-}
-
-@test
-fun a_compensation_follows_the_same_rule() {
-    let mut unknown = compensating(0);
-    match compensate.next(mut unknown, T + 1) {
-        .Some(.InDoubt(_)) => {}
-        other => panic("expected InDoubt, got {other.debug()}"),
-    }
-    let mut kept = compensating(FOREVER);
-    match compensate.next(mut kept, T + 1) {
-        .Some(.Send(_)) => {}
-        other => panic("expected Send, got {other.debug()}"),
     }
 }

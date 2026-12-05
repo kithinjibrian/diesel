@@ -4,14 +4,14 @@
  */
 
 import bytes { Reader, ReadError, put_len, put_i64, put_value, put_text };
-import journal { Journal, Entry, EntryState, JournalRestoreError, SetAside, Compensation };
+import journal { Journal, Entry, EntryState, JournalRestoreError };
 import program { EffectKind, Doubt, Fresh };
 import value { Value };
 
 /** The first bytes of every saved journal. */
 const MAGIC: string = "DSLJ";
 /** The format this module writes and reads. */
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 
 /** Returns a journal as bytes. */
 fun encode(j: Journal): u8[] {
@@ -21,18 +21,6 @@ fun encode(j: Journal): u8[] {
     put_len(mut out, j.entries.len);
     for e of j.entries {
         put_entry(mut out, e);
-    }
-    put_len(mut out, j.history.len);
-    for h of j.history {
-        put_i64(mut out, h.seq);
-        put_entry(mut out, h.entry);
-        put_text(mut out, h.reason);
-        put_i64(mut out, h.set_aside_at);
-    }
-    put_len(mut out, j.compensations.len);
-    for c of j.compensations {
-        put_i64(mut out, c.seq);
-        put_entry(mut out, c.entry);
     }
     out
 }
@@ -97,27 +85,10 @@ fun decode(saved: u8[]): Result<Journal, JournalRestoreError> {
     for _ in 0..read(r.len())? {
         entries.push(get_entry(mut r)?);
     }
-    let mut history: SetAside[] = [];
-    for _ in 0..read(r.len())? {
-        let seq = read(r.int())?;
-        let entry = get_entry(mut r)?;
-        let reason = read(r.text())?;
-        history.push(SetAside {
-            seq: seq,
-            entry: entry,
-            reason: reason,
-            set_aside_at: read(r.int())?,
-        });
-    }
-    let mut compensations: Compensation[] = [];
-    for _ in 0..read(r.len())? {
-        let seq = read(r.int())?;
-        compensations.push(Compensation { seq: seq, entry: get_entry(mut r)? });
-    }
     if r.left() > 0 {
         return Err(JournalRestoreError.TrailingBytes(r.left()));
     }
-    Ok(Journal { run: run, entries: entries, history: history, compensations: compensations })
+    Ok(Journal { run: run, entries: entries })
 }
 
 /** Reads one entry. */

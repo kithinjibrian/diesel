@@ -21,7 +21,6 @@ import journal {
     Reply,
     After,
 };
-import compensate;
 import host_group { Gathered };
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
@@ -50,12 +49,6 @@ public struct Waiting {
     /** The lines printed since the run started or was restored. */
     public printed: string[],
     /**
-     * Whether it is a compensation a repair sends, answered with
-     * `host_repair.answer_undo`; its intent's `seq` is the place of the
-     * effect it answers. The run is then kept only by its journal.
-     */
-    public undoing: bool,
-    /**
      * Why the saved run couldn't be read, when it was rebuilt from its
      * journal instead; empty when it was read.
      */
@@ -76,16 +69,6 @@ public enum Refusal {
     Failed(Failure),
     /** The saved run belongs to an older program, and its past doesn't fit this one. */
     Diverged(Divergence),
-    /** Another host holds the run's lease: who, and until when. */
-    Busy(string, i64),
-    /** This host's lease was taken over; the run's token is now this. Nothing was written. */
-    Fenced(i64),
-    /** A run of that name exists already. */
-    Exists,
-    /** There is no run of that name. */
-    NoRun,
-    /** A repair's compensation for effect `seq` waits, and must be done before the run goes on. */
-    Undoing(i64),
 } with Eq
 
 impl Display for Refusal {
@@ -96,11 +79,6 @@ impl Display for Refusal {
         .Journal(e) => "{e}",
         .Failed(f) => "{f}",
         .Diverged(d) => "this run doesn't fit the new program {d}",
-        .Busy(holder, until) => "the run is held by {holder} until {until}",
-        .Fenced(token) => "the run was taken over (its token is now {token}); nothing was written",
-        .Exists => "a run of that name exists already",
-        .NoRun => "there is no run of that name",
-        .Undoing(seq) => "the compensation for effect {seq} waits; answer it with undo first",
     };
 }
 
@@ -248,13 +226,6 @@ fun restored(
             return Err(Step.Refused(Refusal.JournalRestoring(e)));
         }
     };
-    // A repair's compensations go before anything the run does.
-    match compensate.waiting(log) {
-        .Some(seq) => {
-            return Err(Step.Refused(Refusal.Undoing(seq)));
-        }
-        .None => {}
-    }
     // The saved run is a cache of the journal: when the program changed since
     // it was saved, or it can't be read at all, replaying the journal rebuilds
     // it, if its past fits the program.
@@ -398,7 +369,6 @@ fun waiting(
         run: run,
         journal: j.save(),
         printed: since(m, already),
-        undoing: false,
         rebuilt: "",
     }),
     // A run waiting for an effect always saves.

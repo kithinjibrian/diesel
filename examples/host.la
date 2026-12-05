@@ -9,39 +9,27 @@
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ unknown
  *     lughac run examples/host.la -- check PROGRAM RUN
  *     lughac run examples/host.la -- tick PROGRAM RUN
- *     lughac run examples/host.la -- repair PROGRAM RUN [--apply]
- *     lughac run examples/host.la -- answer PROGRAM RUN undo SEQ (VALUE | refused REASON | unknown)
  *
  * `start` runs the program until an effect waits, records it in the
- * journal, saves the run and its journal together in `RUN.record`, and
- * exits. `answer`
- * gives effect SEQ what the world replied: done, with VALUE (true, false,
- * nil, an integer, "text", or JSON for a record or an array); `refused` with a reason; or `unknown`, which
- * leaves a keyed effect waiting to be sent again with the same key and an
- * irreversible one to its doubt policy. It then carries on the same way; answering an effect twice is refused. When the
- * run ends, its record is emptied. `tick` lets time pass: a wait past
- * its deadline times out and the run goes on.
+ * journal, saves the journal in `RUN.journal` and then the run in
+ * `RUN.run`, and exits. `answer` gives effect SEQ what the world replied:
+ * done, with VALUE (true, false, nil, an integer, "text", or JSON for a
+ * record or an array); `refused` with a reason; or `unknown`, which leaves
+ * a keyed effect waiting to be sent again with the same key and an
+ * irreversible one to its doubt policy. It then carries on the same way;
+ * answering an effect twice is refused. When the run ends, both files are
+ * removed. `tick` lets time pass: a wait past its deadline times out and
+ * the run goes on.
  *
  * The time is the system clock's, in seconds since 1970, or the value of
- * DIESEL_NOW when it is set, so a demonstration can skip days. Each command
- * holds the run's lease for five minutes, as the host named by DIESEL_HOST
- * (`host` when unset): another host answering the same run meanwhile is
- * told it is busy, and a host whose lease was taken over writes nothing.
+ * DIESEL_NOW when it is set, so a demonstration can skip days. If PROGRAM
+ * has changed since the run was saved, `answer` moves the run to it by
+ * replaying its journal, and refuses when the run's past doesn't fit;
+ * `check` says which, and changes nothing. A run file that can't be read
+ * is rebuilt from the journal the same way.
  *
- * Runs live in a folder store: one file per run, written by
- * compare-and-set under a lock folder, `RUN.lock`, held only while one
- * record is written. A host that dies holding it leaves the folder, which
- * must then be removed by hand. DIESEL_DIE_HOLDING, when set, makes the
- * host take the run's lease and stop, to show what other hosts then see. If PROGRAM has changed since the run
- * was saved, `answer` moves the run to it by replaying its journal, and
- * refuses when the run's past doesn't fit; `check` says which, and
- * changes nothing. `repair` says how a run that doesn't fit would be
- * repaired: the reads from where it diverges set aside, and the program
- * taking over from there; or which effect, done or maybe done, stops it.
- * With `--apply` it makes the repair: running it is the approval. Effects
- * the old code did, answered by a compensation the program declares, wait
- * first as `compensation for effect SEQ`; `answer … undo SEQ` answers one,
- * and after the last the run goes on.
+ * Each file is written aside and renamed into place, so a reader never
+ * sees half of one; one host at a time may work on a run.
  *
  * The host performs nothing itself: a person answers each effect. Exits 0
  * when an effect waits or the run returned; 1 when a stage refused the
@@ -50,16 +38,12 @@
  */
 
 import diesel.host { Step, Waiting, Check };
-import diesel.host_repair { Repaired };
-import diesel.repair { Plan };
-import diesel.runs;
-import diesel.store { Store, Stored, Conflict };
 import diesel.journal { Reply };
 import diesel.runner { Outcome };
 import diesel.json_values;
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN | repair PROGRAM RUN [--apply] | answer PROGRAM RUN undo SEQ (VALUE | refused REASON | unknown)";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | refused REASON | unknown) | check PROGRAM RUN | tick PROGRAM RUN";
 
 fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
     let now = match env.get("DIESEL_NOW") {
@@ -72,17 +56,12 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
         },
         .None => clock.now_ms() / 1000,
     };
-    let me = env.get("DIESEL_HOST").unwrap_or("host");
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
-    // `answer PROGRAM RUN undo SEQ …` answers a repair's compensation: the reply is one word on.
-    let undoing = args.len >= 5 && args[4] == "undo";
-    let at = if undoing { 5 } else { 4 };
-    let answering = (args.len == at + 2 || args.len == at + 3) && args[1] == "answer";
+    let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
     let checking = args.len == 4 && args[1] == "check";
     let ticking = args.len == 4 && args[1] == "tick";
-    let repairing = (args.len == 4 || args.len == 5 && args[4] == "--apply") && args[1] == "repair";
-    if !starting && !answering && !checking && !ticking && !repairing {
+    if !starting && !answering && !checking && !ticking {
         console.eprintln(USAGE);
         return 2;
     }
@@ -95,42 +74,39 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
             return 2;
         }
     };
-    let mut st = FolderStore { dir: dir };
-    // For a demonstration: take the run's lease and stop, as a host that
-    // crashed in the middle of a command would.
-    if env.get("DIESEL_DIE_HOLDING").is_some() {
-        match runs.acquire(mut st, run, me, now, LEASE) {
-            .Ok(h) => console.println("{me} took {run} (token {h.token}) and died holding it"),
-            .Err(r) => console.eprintln("{run}: {r}"),
+    let saved_journal = dir.read_bytes("{run}.journal").ok();
+    if starting {
+        if saved_journal.is_some() {
+            console.eprintln("{run}: a run of that name exists already");
+            return 1;
         }
-        return 1;
+        return keep(console, dir, program, run, host.start(text, run, now));
     }
+    let log = match saved_journal {
+        .Some(j) => j,
+        .None => {
+            console.eprintln("{run}: there is no run of that name");
+            return 1;
+        }
+    };
     if checking {
-        return check(console, st, text, run);
+        return check(console, text, run, log);
     }
-    let step = if repairing {
-        match runs.repair(mut st, text, run, me, args.len == 5, now, LEASE) {
-            .Applied(s) => s,
-            .Preview(p) => {
-                return preview(console, run, p);
-            }
-            .Refused(r) => Step.Refused(r),
-        }
-    } else if starting {
-        runs.start(mut st, text, run, me, now, LEASE)
-    } else if ticking {
-        runs.tick(mut st, text, run, me, now, LEASE)
+    // A missing or unreadable run file is rebuilt from the journal.
+    let saved_run = dir.read_bytes("{run}.run").unwrap_or([]);
+    let step = if ticking {
+        host.tick(text, saved_run, log, now)
     } else {
-        let reply = if args.len == at + 3 && args[at + 1] == "refused" {
-            Some(Reply.NotDone(args[at + 2]))
-        } else if args.len == at + 2 && args[at + 1] == "unknown" {
+        let reply = if args.len == 7 && args[5] == "refused" {
+            Some(Reply.NotDone(args[6]))
+        } else if args.len == 6 && args[5] == "unknown" {
             Some(Reply.Unknown)
-        } else if args.len == at + 2 {
-            value_of(args[at + 1]).map(fun(v) = Reply.Done(v))
+        } else if args.len == 6 {
+            value_of(args[5]).map(fun(v) = Reply.Done(v))
         } else {
             None
         };
-        let (seq, given) = match (parse_i64(args[at]), reply) {
+        let (seq, given) = match (parse_i64(args[4]), reply) {
             (.Some(s), .Some(r)) => (s, r),
             _ => {
                 console.eprintln(
@@ -139,26 +115,43 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
                 return 2;
             }
         };
-        if undoing {
-            return report(
-                console,
-                program,
-                run,
-                runs.answer_undo(mut st, text, run, me, seq, given, now, LEASE),
-            );
+        if host.late(log, seq, now) {
+            console.println("effect {seq} came after its deadline; the run took it as timed out");
         }
-        match runs.journal_of(st, run) {
-            .Some(j) if host.late(j, seq, now) => {
-                console.println(
-                    "effect {seq} came after its deadline; the run took it as timed out",
-                );
-            }
-            _ => {}
-        }
-        runs.answer(mut st, text, run, me, seq, given, now, LEASE)
+        host.answer(text, saved_run, log, seq, given, now)
     };
+    keep(console, dir, program, run, step)
+}
+
+/**
+ * Saves what a step leaves to keep, the journal before the run, so the
+ * journal is never behind it; removes both when the run has ended. Then
+ * reports the step.
+ */
+fun keep(console: Console, dir: Dir, program: string, run: string, step: Step): i32 {
+    let ok = match step {
+        .Waiting(w) => put(dir, "{run}.journal", w.journal) && put(dir, "{run}.run", w.run),
+        .Ended(_) => {
+            let _ = dir.remove_file("{run}.run");
+            dir.remove_file("{run}.journal").is_ok()
+        }
+        .Refused(_) => true,
+    };
+    if !ok {
+        console.eprintln("{run}: its files couldn't be written");
+        return 2;
+    }
     report(console, program, run, step)
 }
+
+/** Writes `bytes` to `name` aside, then renames it into place; returns whether both worked. */
+fun put(dir: Dir, name: string, bytes: u8[]): bool = dir.write_bytes(
+    "{name}.new",
+    bytes,
+).is_ok() && dir.rename(
+    "{name}.new",
+    name,
+).is_ok();
 
 /** Prints where a run has got to, and returns the exit code. */
 fun report(console: Console, program: string, run: string, step: Step): i32 {
@@ -172,7 +165,7 @@ fun report(console: Console, program: string, run: string, step: Step): i32 {
             for line of w.printed {
                 console.println(line);
             }
-            console.println("{waits(w)}; saved to {run}.record");
+            console.println("{waits(w)}; saved to {run}.journal and {run}.run");
             0
         }
         .Ended(outcome) => {
@@ -197,12 +190,9 @@ fun report(console: Console, program: string, run: string, step: Step): i32 {
     }
 }
 
-/** How long a command holds a run's lease: five minutes. */
-const LEASE: i64 = 300;
-
 /** Says whether a run's past fits the program, changing nothing. */
-fun check(console: Console, st: FolderStore, text: string, run: string): i32 {
-    match runs.check(st, text, run) {
+fun check(console: Console, text: string, run: string, log: u8[]): i32 {
+    match host.check(text, log) {
         .Fits(seq) => {
             let where = if seq < 0 { "and ends" } else { "with effect {seq} waiting" };
             console.println("{run} fits the new program: it moves to it, {where}");
@@ -219,83 +209,6 @@ fun check(console: Console, st: FolderStore, text: string, run: string): i32 {
     }
 }
 
-/** Prints what a repair would do; exits 0 only when it can be made. */
-fun preview(console: Console, run: string, p: Plan): i32 = match p {
-    .Repair(_) => {
-        console.println("{run} {p}");
-        console.println("run again with --apply to repair it.");
-        0
-    }
-    _ => {
-        console.println("{run} {p}");
-        1
-    }
-};
-
-/**
- * A store in a folder: each record in a file `KEY.record`, its version in
- * the first line. A write is a compare-and-set made atomic across
- * processes by a lock folder, `KEY.lock`: making a folder fails if it
- * exists, so only one host at a time can be inside.
- */
-struct FolderStore {
-    dir: Dir,
-}
-
-impl Store for FolderStore {
-    fun get(self, key: string): Option<Stored> = match self.dir.read_bytes("{key}.record") {
-        .Ok(b) => split(b),
-        .Err(_) => None,
-    };
-
-    fun put_if(mut self, key: string, bytes: u8[], expected: i64): Result<i64, Conflict> {
-        let lock = "{key}.lock";
-        match self.dir.make_dir(lock) {
-            .Ok(_) => {}
-            // Another host is writing this record now: its version is about to change.
-            .Err(_) => {
-                return Err(Conflict { found: -1 });
-            }
-        }
-        let found = match self.get(key) {
-            .Some(s) => s.version,
-            .None => 0,
-        };
-        let result: Result<i64, Conflict> = if found != expected {
-            Err(Conflict { found: found })
-        } else {
-            let mut out = "{found + 1}\n".to_bytes();
-            for b of bytes {
-                out.push(b);
-            }
-            // Written aside, then renamed into place, so a reader never sees half a record.
-            let ok = self.dir.write_bytes("{key}.new", out).is_ok() && self.dir.rename(
-                "{key}.new",
-                "{key}.record",
-            ).is_ok();
-            if ok { Ok(found + 1) } else { Err(Conflict { found: found }) }
-        };
-        let _ = self.dir.remove_dir(lock);
-        result
-    }
-}
-
-/** Returns a record file's version and bytes: the version is its first line. */
-fun split(b: u8[]): Option<Stored> {
-    let mut digits = "";
-    let mut at = 0;
-    while at < b.len && b[at] != 10 {
-        digits = digits + "{b[at] - 48}";
-        at += 1;
-    }
-    let version = parse_i64(digits)?;
-    let mut rest: u8[] = [];
-    for i in at + 1..b.len {
-        rest.push(b[i]);
-    }
-    Some(Stored { bytes: rest, version: version })
-}
-
 /**
  * Returns what waits, as `effect 0 waits: name(arg, arg), key K`, one line
  * per effect of a group, noting a doubt.
@@ -306,10 +219,9 @@ fun waits(w: Waiting): string {
     } else {
         ""
     };
-    let what = if w.undoing { "compensation for effect" } else { "effect" };
     w.intents.map(fun(i) {
         let call = "{i.effect}(" + i.args.map(fun(v) = "{v}").join(", ") + ")";
-        "{what} {i.seq} waits: {call}, key {i.key}{doubt}"
+        "effect {i.seq} waits: {call}, key {i.key}{doubt}"
     }).join("\n")
 }
 

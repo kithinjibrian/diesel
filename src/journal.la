@@ -145,32 +145,6 @@ public struct Journal {
     public run: string,
     /** One entry per effect asked, in order. */
     public entries: Entry[],
-    /** Entries set aside by repairs, oldest first: no longer the run's past, but asked all the same. */
-    public history: SetAside[],
-    /**
-     * Effects a repair sends to answer what the run did wrongly, in the
-     * order they go; the run waits until all are done.
-     */
-    public compensations: Compensation[],
-} with Eq
-
-/** An effect a repair sends to answer one the run did wrongly. */
-public struct Compensation {
-    /** The place of the effect it answers, now in the history. */
-    public seq: i64,
-    /** The effect sent: unsent while `sent_at` is 0; a refusal leaves it in doubt. */
-    public entry: Entry,
-} with Eq
-
-/** An entry a repair took out of a run's past, kept so the journal still says everything it asked. */
-public struct SetAside {
-    /** The place it held among the run's effects. */
-    public seq: i64,
-    public entry: Entry,
-    /** Why it was set aside. */
-    public reason: string,
-    /** When, in seconds since 1970. */
-    public set_aside_at: i64,
 } with Eq
 
 impl Journal {
@@ -178,8 +152,6 @@ impl Journal {
     public fun new(run: string): Self = Self {
         run: run,
         entries: [],
-        history: [],
-        compensations: [],
     };
 
     /**
@@ -359,17 +331,13 @@ impl Journal {
         };
         // A refused use happened nowhere, so a new one may try again; it needs
         // a key of its own, since the other side remembers the refusal under
-        // the old one. A set-aside entry was sent under its key too, so that
-        // key is never used for a different effect.
+        // the old one.
         let refused = if r.identity.len > 0 {
             self.entries.iter().filter(fun(e) = is_refused(e) && attempt_of(e.key) == base).count()
         } else {
             0
         };
-        let before = refused + self.history.iter().filter(
-            fun(h) = attempt_of(h.entry.key) == base,
-        ).count();
-        if before == 0 { base } else { "{base}~{before}" }
+        if refused == 0 { base } else { "{base}~{refused}" }
     }
 
     /** Returns a new entry for `r`, its taint taken from what it rests on unless it vouches. */
