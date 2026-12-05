@@ -9,6 +9,10 @@
  * one that can't be read, is rebuilt by replaying the log, calling no
  * host function for a call the log holds. Takes no capabilities: a host
  * reads and writes the bytes where it keeps its runs.
+ *
+ * Deadlines are the host's too: a call with a timer is answered by it once
+ * its time is up, by `tick`, or in place of an answer that came too late.
+ * The time is given by whoever calls, in whole seconds since 1970.
  */
 
 import bind { Bindings, BindError };
@@ -18,6 +22,7 @@ import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot;
 import stops { Stop, RunError, Call };
+import timers { Timers, TimerError };
 import value { Value, broken };
 import vm { Vm };
 
@@ -33,6 +38,8 @@ public struct Waiting {
     public printed: string[],
     /** Why the saved run couldn't be read, when it was rebuilt from its log; empty otherwise. */
     public rebuilt: string,
+    /** When the call's timer answers it, in seconds since 1970; -1 when it has none. */
+    public due: i64,
 } with Eq
 
 /** Why a host refused to go on; nothing changed, and there is nothing to save. */
@@ -49,6 +56,8 @@ public enum Refusal {
     Diverged(Divergence),
     /** The answer breaks a rule values keep; holds which. */
     BadAnswer(string),
+    /** The deadlines don't fit the program or its bindings. */
+    Timer(TimerError),
 } with Eq
 
 impl Display for Refusal {
@@ -59,6 +68,7 @@ impl Display for Refusal {
         .Binding(e) => "{e}",
         .Diverged(d) => "this run doesn't fit the program {d}",
         .BadAnswer(why) => "the answer can't be a value: {why}",
+        .Timer(e) => "{e}",
     };
 }
 
@@ -72,12 +82,15 @@ public enum Step {
     Refused(Refusal),
 } with Eq
 
-/** Assembles, loads and runs a program with bindings `b`, until it ends or a call waits. */
-public fun start(text: string, b: Bindings): Step {
-    let loaded = match runner.prepared(text) {
+/**
+ * Assembles, loads and runs a program with bindings `b` and deadlines `t`,
+ * at time `now`, until it ends or a call waits.
+ */
+public fun start(text: string, b: Bindings, t: Timers, now: i64): Step {
+    let loaded = match prepared(text, b, t) {
         .Ok(l) => l,
-        .Err(f) => {
-            return Step.Refused(Refusal.Failed(f));
+        .Err(r) => {
+            return Step.Refused(r);
         }
     };
     let mut machine = match Vm.new(loaded, b) {
@@ -87,28 +100,107 @@ public fun start(text: string, b: Bindings): Step {
         }
     };
     let stop = machine.run();
-    go(machine, CallLog.new(), 0, stop)
+    go(machine, CallLog.new(), 0, stop, t, now)
+}
+
+/** Returns a program's text loaded, checked against bindings `b` and deadlines `t`. */
+fun prepared(text: string, b: Bindings, t: Timers): Result<Loaded, Refusal> {
+    let loaded = runner.prepared(text).map_err(fun(f) = Refusal.Failed(f))?;
+    bind.resolve(loaded, b).map_err(fun(e) = Refusal.Binding(e))?;
+    timers.check(loaded, b, t).map_err(fun(e) = Refusal.Timer(e))?;
+    Ok(loaded)
 }
 
 /**
  * Restores a run and its log, records `given` as the answer to call
  * `seq`, which must be the one waiting, and runs on with bindings `b`
- * until another call waits or the run ends.
+ * until another call waits or the run ends. An answer at or after the
+ * call's deadline is recorded as its timer's answer instead, so every
+ * recovery sees the same outcome.
  */
 public fun answer(
     text: string,
     b: Bindings,
+    t: Timers,
     saved_run: u8[],
     saved_log: u8[],
     seq: i64,
     given: Value,
-): Step = match restored(text, b, saved_run, saved_log) {
-    .Ok((m, log, rebuilt)) => noted(answer_restored(m, log, seq, given), rebuilt),
+    now: i64,
+): Step = match restored(text, b, t, saved_run, saved_log, now) {
+    .Ok((m, log, rebuilt)) => {
+        let answer = match timed_out(t, log, now) {
+            .Some(v) if seq == next_of(log) => v,
+            _ => given,
+        };
+        noted(answer_restored(m, log, seq, answer, t, now), rebuilt)
+    }
     .Err(step) => step,
 };
 
+/**
+ * Lets time pass for a saved run: if the call it waits on is past its
+ * deadline, it is answered by its timer and the run goes on; otherwise
+ * nothing changes, and the wait is given back as it was.
+ */
+public fun tick(
+    text: string,
+    b: Bindings,
+    t: Timers,
+    saved_run: u8[],
+    saved_log: u8[],
+    now: i64,
+): Step = match restored(text, b, t, saved_run, saved_log, now) {
+    .Ok((m, log, rebuilt)) => noted(
+        match timed_out(t, log, now) {
+            .Some(v) => answer_restored(m, log, next_of(log), v, t, now),
+            .None => waiting(m, log, m.output().len, t),
+        },
+        rebuilt,
+    ),
+    .Err(step) => step,
+};
+
+/**
+ * Returns whether an answer to call `seq` of a saved log, given at `now`,
+ * comes at or after its deadline and would be taken as its timer's.
+ */
+public fun late(t: Timers, saved_log: u8[], seq: i64, now: i64): bool = match call_log.restore(
+    saved_log,
+) {
+    .Ok(log) => seq == next_of(log) && timed_out(t, log, now).is_some(),
+    .Err(_) => false,
+};
+
+/**
+ * Returns the timer's answer for the log's waiting call when its deadline
+ * has passed at `now`: its timer's answer, or why its deadline can't be
+ * read; `None` when it has none or isn't due.
+ */
+fun timed_out(t: Timers, log: CallLog, now: i64): Option<Value> {
+    let c = log.waiting?;
+    match t.due(c, log.waiting_since)? {
+        .Ok(due) if now >= due => t.get(c.name).map(fun(timer) = timer.answer),
+        .Ok(_) => None,
+        .Err(why) => Some(Value.Err(why)),
+    }
+}
+
+/** Returns the place of the log's waiting call, -1 when none waits. */
+fun next_of(log: CallLog): i64 = match log.waiting {
+    .Some(c) => c.seq,
+    .None => -1,
+};
+
 /** `answer`, for a run and log restored, the run waiting at the log's waiting call. */
-fun answer_restored(machine: Vm, log_in: CallLog, seq: i64, given: Value): Step {
+fun answer_restored(
+    machine: Vm,
+    log_in: CallLog,
+    seq: i64,
+    given: Value,
+    t: Timers,
+    now: i64,
+): Step {
     let mut m = machine;
     let mut log = log_in;
     match broken(given) {
@@ -125,7 +217,7 @@ fun answer_restored(machine: Vm, log_in: CallLog, seq: i64, given: Value): Step 
     }
     let already = m.output().len;
     let stop = m.resume(given);
-    go(m, log, already, stop)
+    go(m, log, already, stop, t, now)
 }
 
 /**
@@ -137,10 +229,12 @@ fun answer_restored(machine: Vm, log_in: CallLog, seq: i64, given: Value): Step 
 fun restored(
     text: string,
     b: Bindings,
+    t: Timers,
     saved_run: u8[],
     saved_log: u8[],
+    now: i64,
 ): Result<(Vm, CallLog, string), Step> {
-    let loaded = runner.prepared(text).map_err(fun(f) = Step.Refused(Refusal.Failed(f)))?;
+    let loaded = prepared(text, b, t).map_err(fun(r) = Step.Refused(r))?;
     let mut log = call_log.restore(saved_log).map_err(
         fun(e) = Step.Refused(Refusal.LogRestoring(e)),
     )?;
@@ -171,14 +265,15 @@ fun restored(
         log.add(c);
     }
     match m.waiting() {
-        .Some(c) => match log.wait(c) {
+        // A call the log already holds keeps the start it was logged with.
+        .Some(c) => match log.wait(c, now) {
             .Ok(_) => Ok((m, log, rebuilt)),
             .Err(e) => Err(Step.Refused(Refusal.Log(e))),
         },
         // A run saved before it started: run it to its first call.
         .None => {
             let stop = m.run();
-            Err(go(m, log, 0, stop))
+            Err(go(m, log, 0, stop, t, now))
         }
     }
 }
@@ -198,35 +293,77 @@ fun noted(step: Step, rebuilt: string): Step = match step {
 };
 
 /**
- * Carries the run on from `stop`, adding its inline calls to the log,
- * until a call waits or the run ends.
+ * Carries the run on from `stop`, adding its calls to the log, until a
+ * call waits or the run ends. A call whose deadline has passed already,
+ * when it starts waiting at `now`, is answered by its timer at once.
  */
-fun go(machine: Vm, log_in: CallLog, already: i64, stop: Result<Stop, RunError>): Step {
+fun go(
+    machine: Vm,
+    log_in: CallLog,
+    already: i64,
+    stop_in: Result<Stop, RunError>,
+    t: Timers,
+    now: i64,
+): Step {
     let mut m = machine;
     let mut log = log_in;
-    for c of m.take_calls() {
-        log.add(c);
+    let mut stop = stop_in;
+    loop {
+        for c of m.take_calls() {
+            log.add(c);
+        }
+        let c = match stop {
+            .Ok(.Done(v)) => {
+                return Step.Ended(Outcome { output: since(m, already), result: Ok(v) });
+            }
+            .Err(e) => {
+                return Step.Ended(Outcome {
+                    output: since(m, already),
+                    result: Err(Failure.Running(e)),
+                });
+            }
+            .Ok(.Call(c)) => c,
+        };
+        match log.wait(c, now) {
+            .Ok(_) => {}
+            .Err(e) => {
+                return Step.Refused(Refusal.Log(e));
+            }
+        }
+        match timed_out(t, log, now) {
+            .Some(v) => {
+                // `timers.check` made sure the answer is a value, so this can't fail.
+                let _ = log.answer(c.seq, v);
+                stop = m.resume(v);
+            }
+            .None => {
+                return waiting(m, log, already, t);
+            }
+        }
     }
-    match stop {
-        .Ok(.Done(v)) => Step.Ended(Outcome { output: since(m, already), result: Ok(v) }),
-        .Err(e) => Step.Ended(Outcome {
-            output: since(m, already),
-            result: Err(Failure.Running(e)),
+}
+
+/** The step of a run waiting at the log's waiting call, with the run and its log saved. */
+fun waiting(m: Vm, log: CallLog, already: i64, t: Timers): Step {
+    let c = match log.waiting {
+        .Some(c) => c,
+        .None => panic("a waiting run's log holds no waiting call"),
+    };
+    let due = match t.due(c, log.waiting_since) {
+        .Some(.Ok(d)) => d,
+        _ => -1,
+    };
+    match snapshot.save(m) {
+        .Ok(run) => Step.Waiting(Waiting {
+            call: c,
+            run: run,
+            log: log.save(),
+            printed: since(m, already),
+            rebuilt: "",
+            due: due,
         }),
-        .Ok(.Call(c)) => match log.wait(c) {
-            .Err(e) => Step.Refused(Refusal.Log(e)),
-            .Ok(_) => match snapshot.save(m) {
-                .Ok(run) => Step.Waiting(Waiting {
-                    call: c,
-                    run: run,
-                    log: log.save(),
-                    printed: since(m, already),
-                    rebuilt: "",
-                }),
-                // A run waiting for a call always saves.
-                .Err(_) => panic("a waiting run couldn't be saved"),
-            },
-        },
+        // A run waiting for a call always saves.
+        .Err(_) => panic("a waiting run couldn't be saved"),
     }
 }
 

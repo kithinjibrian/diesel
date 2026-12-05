@@ -6,6 +6,7 @@
  *     lughac run examples/host.la -- start PROGRAM RUN
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ VALUE
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ error REASON
+ *     lughac run examples/host.la -- tick PROGRAM RUN
  *     lughac run examples/host.la -- check PROGRAM RUN
  *
  * Every host function the program declares yields: a person answers each
@@ -15,6 +16,15 @@
  * a record or an array), or `error` with a reason, which the program sees
  * as an error value. It then carries on the same way; answering a call
  * twice is refused. When the run ends, both files are removed.
+ *
+ * Deadlines come from DIESEL_TIMERS, a space-separated list: `NAME=SECONDS`
+ * answers a call of NAME `error: timed out` that long after it starts
+ * waiting, and `NAME=argN` answers it `nil` after as many seconds as its
+ * argument N says. `tick` lets time pass: a call past its deadline is
+ * answered and the run goes on. An answer given at or after the deadline
+ * is taken as the timer's. The time is the system clock's, in seconds
+ * since 1970, or DIESEL_NOW's when it is set, so a demonstration can skip
+ * days. Give every command of a run the same DIESEL_TIMERS.
  *
  * If PROGRAM has changed since the run was saved, `answer` moves the run
  * to it by replaying its call log, and refuses when the run's past
@@ -26,26 +36,48 @@
  *
  * Exits 0 when a call waits or the run returned; 1 when a stage refused
  * the run or an answer; 2 for wrong arguments, an answer that isn't a
- * value, or a file that can't be read or written.
+ * value, bad DIESEL_NOW or DIESEL_TIMERS, or a file that can't be read or
+ * written.
  */
 
 import diesel.bind { Bindings };
 import diesel.host { Step, Waiting, Check };
 import diesel.runner { Outcome };
 import diesel.json_values;
+import diesel.timers { Timers };
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | error REASON) | check PROGRAM RUN";
+const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | error REASON) | tick PROGRAM RUN | check PROGRAM RUN";
 
-fun main(args: string[], console: Console, fs: Fs): i32 {
+fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
     let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
+    let ticking = args.len == 4 && args[1] == "tick";
     let checking = args.len == 4 && args[1] == "check";
-    if !starting && !answering && !checking {
+    if !starting && !answering && !ticking && !checking {
         console.eprintln(USAGE);
         return 2;
     }
+    let now = match env.get("DIESEL_NOW") {
+        .Some(t) => match parse_i64(t) {
+            .Some(n) => n,
+            .None => {
+                console.eprintln("DIESEL_NOW must be seconds since 1970");
+                return 2;
+            }
+        },
+        .None => clock.now_ms() / 1000,
+    };
+    let t = match timers_of(env.get("DIESEL_TIMERS").unwrap_or("")) {
+        .Ok(t) => t,
+        .Err(entry) => {
+            console.eprintln(
+                "DIESEL_TIMERS: \"{entry}\" isn't NAME=SECONDS or NAME=argN",
+            );
+            return 2;
+        }
+    };
     let (program, run) = (args[2], args[3]);
     let dir = fs.cwd();
     let text = match dir.read_file(program) {
@@ -67,7 +99,7 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
             console.eprintln("{run}: a run of that name exists already");
             return 1;
         }
-        return keep(console, dir, program, run, host.start(text, b));
+        return keep(console, dir, program, run, host.start(text, b, t, now));
     }
     let log = match saved_log {
         .Some(l) => l,
@@ -81,6 +113,9 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
     }
     // A missing or unreadable run file is rebuilt from the log.
     let saved_run = dir.read_bytes("{run}.run").unwrap_or([]);
+    if ticking {
+        return keep(console, dir, program, run, host.tick(text, b, t, saved_run, log, now));
+    }
     let given = if args.len == 7 && args[5] == "error" {
         Some(Value.Err(args[6]))
     } else if args.len == 6 {
@@ -97,7 +132,43 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
             return 2;
         }
     };
-    keep(console, dir, program, run, host.answer(text, b, saved_run, log, seq, answer))
+    if host.late(t, log, seq, now) {
+        console.println(
+            "call {seq} was answered after its deadline; the run took its timer's answer",
+        );
+    }
+    keep(console, dir, program, run, host.answer(text, b, t, saved_run, log, seq, answer, now))
+}
+
+/**
+ * Returns the deadlines DIESEL_TIMERS lists, or the first entry that
+ * isn't `NAME=SECONDS` or `NAME=argN`.
+ */
+fun timers_of(spec: string): Result<Timers, string> {
+    let mut t = Timers.new();
+    for entry of spec.split_whitespace() {
+        let parts = entry.split("=");
+        if parts.len != 2 || parts[0] == "" {
+            return Err(entry);
+        }
+        let (name, when) = (parts[0], parts[1]);
+        t = if when.starts_with("arg") {
+            match parse_i64(when.slice(3, when.len)) {
+                .Some(n) if n >= 0 => t.from_arg(name, n, Value.Nil),
+                _ => {
+                    return Err(entry);
+                }
+            }
+        } else {
+            match parse_i64(when) {
+                .Some(n) if n >= 0 => t.after(name, n, Value.Err("timed out")),
+                _ => {
+                    return Err(entry);
+                }
+            }
+        };
+    }
+    Ok(t)
 }
 
 /**
@@ -186,10 +257,11 @@ fun check(console: Console, text: string, b: Bindings, run: string, log: u8[]): 
     }
 }
 
-/** Returns what waits, as `call 0 waits: name(arg, arg)`. */
+/** Returns what waits, as `call 0 waits: name(arg, arg)`, and until when if it has a deadline. */
 fun waits(w: Waiting): string {
     let c = w.call;
-    "call {c.seq} waits: {c.name}(" + c.args.map(fun(v) = "{v}").join(", ") + ")"
+    let until = if w.due >= 0 { ", until {w.due}" } else { "" };
+    "call {c.seq} waits: {c.name}(" + c.args.map(fun(v) = "{v}").join(", ") + "){until}"
 }
 
 /**

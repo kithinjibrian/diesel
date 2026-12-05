@@ -220,7 +220,7 @@ fun strings_survive_saving_a_run_and_its_call_log() {
         other => panic("expected a call, got {other.debug()}"),
     };
     let mut log = CallLog.new();
-    log.wait(c).unwrap();
+    log.wait(c, 0).unwrap();
     log.answer(0, str("héllo!")).unwrap();
     assert_eq(call_log.restore(log.save()), Ok(log));
     let mut again = snapshot.restore(l, bind.yield_all(l), snapshot.save(m).unwrap()).unwrap();

@@ -77,7 +77,7 @@ fun paused(text: string, answers: Value[]): (Vm, CallLog) {
         for l of m.take_calls() {
             log.add(l);
         }
-        log.wait(c).unwrap();
+        log.wait(c, 0).unwrap();
         log.answer(c.seq, a).unwrap();
         s = m.resume(a);
     }
@@ -85,7 +85,7 @@ fun paused(text: string, answers: Value[]): (Vm, CallLog) {
         log.add(l);
     }
     match s {
-        .Ok(.Call(c)) => log.wait(c).unwrap(),
+        .Ok(.Call(c)) => log.wait(c, 0).unwrap(),
         _ => {}
     }
     (m, log)

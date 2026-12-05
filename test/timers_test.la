@@ -1,0 +1,217 @@
+import diesel.bind { Bindings };
+import diesel.host { Step, Waiting, Refusal };
+import diesel.runner;
+import diesel.stops { Call };
+import diesel.timers { Timers, TimerError };
+import diesel.value { Value };
+
+// Deadlines: a host gives yielding calls a time limit, and answers a call
+// itself once its time is up.
+
+const DAY: i64 = 86_400;
+const NOW: i64 = 1_700_000_000;
+
+/** The objective's program: waits for a decision, then sleeps an hour. */
+fun waits(): string = [
+    ".host decision 1",
+    ".host sleep 1",
+    ".function main 0 2",
+    "    LOADK   r0, 8812",
+    "    CALLH   r0, decision",
+    "    ISERR   r1, r0",
+    "    JMPF    r1, decided",
+    "    PRINT   r0",
+    "    RETNIL",
+    "decided:",
+    "    LOADK   r0, 3600",
+    "    CALLH   r0, sleep",
+    "    PRINT   r0",
+    "    RETNIL",
+].join("\n");
+
+fun bound(): Bindings = Bindings.new().yielding("decision").yielding("sleep");
+
+fun timed(): Timers = Timers.new().after("decision", 3 * DAY, Value.Err("timed out")).from_arg(
+    "sleep",
+    0,
+    Value.Nil,
+);
+
+fun waiting(s: Step): Waiting = match s {
+    .Waiting(w) => w,
+    other => panic("expected a wait, got {other.debug()}"),
+};
+
+fun output_of(s: Step): string[] = match s {
+    .Ended(o) => o.output,
+    other => panic("expected the run to end, got {other.debug()}"),
+};
+
+fun tick(w: Waiting, now: i64): Step = host.tick(waits(), bound(), timed(), w.run, w.log, now);
+
+fun answer(w: Waiting, seq: i64, v: Value, now: i64): Step = host.answer(
+    waits(),
+    bound(),
+    timed(),
+    w.run,
+    w.log,
+    seq,
+    v,
+    now,
+);
+
+fun decision(n: i64): Call = Call { seq: 0, host: 0, name: "decision", args: [Value.Int(n)] };
+
+// Deadlines on their own.
+
+@test
+fun a_fixed_deadline_counts_from_the_start_of_the_wait() {
+    assert_eq(timed().due(decision(1), NOW), Some(Ok(NOW + 3 * DAY)));
+    assert_eq(Timers.new().due(decision(1), NOW), None);
+}
+
+@test
+fun a_deadline_from_an_argument_reads_its_seconds() {
+    let t = Timers.new().from_arg("decision", 0, Value.Nil);
+    assert_eq(t.due(decision(60), NOW), Some(Ok(NOW + 60)));
+    let why = "decision needs a whole number of seconds, 0 or more, as argument 0";
+    assert_eq(t.due(decision(-1), NOW), Some(Err(why)));
+    let text = Call { args: [Value.Str("soon")], ..decision(0) };
+    assert_eq(t.due(text, NOW), Some(Err(why)));
+}
+
+@test
+fun a_deadline_past_the_last_time_is_never() {
+    let t = Timers.new().after("decision", 9_223_372_036_854_775_807, Value.Nil);
+    assert_eq(t.due(decision(1), NOW), Some(Ok(9_223_372_036_854_775_807)));
+}
+
+@test
+fun deadlines_that_dont_fit_are_refused() {
+    let l = runner.prepared(waits()).unwrap();
+    let check = fun(t: Timers): Result<(), TimerError> = timers.check(l, bound(), t);
+    assert_eq(check(timed()), Ok(()));
+    assert_eq(
+        check(Timers.new().after("fetch", 1, Value.Nil)),
+        Err(TimerError.Undeclared("fetch")),
+    );
+    assert_eq(
+        check(Timers.new().from_arg("sleep", 1, Value.Nil)),
+        Err(TimerError.NoArgument("sleep", 1)),
+    );
+    assert_eq(
+        check(Timers.new().after("decision", -5, Value.Nil)),
+        Err(TimerError.Negative("decision", -5)),
+    );
+    let inline = Bindings.new().yielding("decision").inline(
+        "sleep",
+        fun(a: Value[]): Value = Value.Nil,
+    );
+    assert_eq(
+        timers.check(l, inline, Timers.new().after("sleep", 1, Value.Nil)),
+        Err(TimerError.Inline("sleep")),
+    );
+}
+
+@test
+fun timer_errors_read_as_sentences() {
+    assert_eq(
+        "{TimerError.Undeclared("fetch")}",
+        "a deadline is set for fetch, but the program doesn't declare it",
+    );
+    assert_eq(
+        "{TimerError.Inline("sleep")}",
+        "a deadline is set for sleep, but it is bound inline and never waits",
+    );
+    assert_eq(
+        "{TimerError.NoArgument("sleep", 1)}",
+        "the deadline for sleep is read from argument 1, which it doesn't take",
+    );
+    assert_eq(
+        "{TimerError.Negative("decision", -5)}",
+        "the deadline for decision is -5 seconds, but it can't be below 0",
+    );
+}
+
+// Deadlines through the host.
+
+@test
+fun a_wait_says_when_it_is_due() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    assert_eq(w.call.name, "decision");
+    assert_eq(w.due, NOW + 3 * DAY);
+    let untimed = waiting(host.start(waits(), bound(), Timers.new(), NOW));
+    assert_eq(untimed.due, -1);
+}
+
+@test
+fun tick_before_the_deadline_changes_nothing() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    let same = waiting(tick(w, NOW + DAY));
+    assert_eq((same.call, same.due, same.log), (w.call, w.due, w.log));
+}
+
+@test
+fun tick_after_the_deadline_answers_with_the_timers_answer() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    assert_eq(output_of(tick(w, NOW + 3 * DAY)), ["error: timed out"]);
+}
+
+@test
+fun an_answer_at_or_after_the_deadline_is_the_timers() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    assert(!host.late(timed(), w.log, 0, NOW + 3 * DAY - 1));
+    assert(host.late(timed(), w.log, 0, NOW + 3 * DAY));
+    assert(!host.late(timed(), w.log, 1, NOW + 3 * DAY));
+    assert_eq(output_of(answer(w, 0, Value.Bool(true), NOW + 3 * DAY)), ["error: timed out"]);
+}
+
+@test
+fun a_sleep_reads_its_seconds_and_answers_nil() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    let asleep = waiting(answer(w, 0, Value.Bool(true), NOW + 10));
+    assert_eq(asleep.call.name, "sleep");
+    assert_eq(asleep.due, NOW + 10 + 3600);
+    let _ = waiting(tick(asleep, NOW + 3600));
+    assert_eq(output_of(tick(asleep, NOW + 10 + 3600)), ["nil"]);
+}
+
+@test
+fun a_deadline_already_past_is_answered_at_once() {
+    let t = Timers.new().after("decision", 0, Value.Err("timed out"));
+    let s = host.start(waits(), bound(), t, NOW);
+    assert_eq(output_of(s), ["error: timed out"]);
+}
+
+@test
+fun a_bad_deadline_argument_is_answered_at_once_with_an_error() {
+    let text = waits().replace("LOADK   r0, 3600", "LOADK   r0, -1");
+    let w = waiting(host.start(text, bound(), timed(), NOW));
+    let s = host.answer(text, bound(), timed(), w.run, w.log, 0, Value.Bool(true), NOW);
+    match s {
+        .Ended(o) => assert_eq(
+            o.output,
+            ["error: sleep needs a whole number of seconds, 0 or more, as argument 0"],
+        ),
+        other => panic("{other.debug()}"),
+    }
+}
+
+@test
+fun a_deadline_survives_a_rebuilt_run() {
+    let w = waiting(host.start(waits(), bound(), timed(), NOW));
+    // The run file is lost: the wait's start comes from the log, not the time of the rebuild.
+    let lost = Waiting { run: [], ..w };
+    let rebuilt = waiting(tick(lost, NOW + DAY));
+    assert_eq(rebuilt.due, NOW + 3 * DAY);
+    assert_eq(output_of(tick(lost, NOW + 3 * DAY)), ["error: timed out"]);
+}
+
+@test
+fun deadlines_that_dont_fit_stop_the_host() {
+    let t = Timers.new().after("fetch", 1, Value.Nil);
+    assert_eq(
+        host.start(waits(), bound(), t, NOW),
+        Step.Refused(Refusal.Timer(TimerError.Undeclared("fetch"))),
+    );
+}

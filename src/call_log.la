@@ -43,11 +43,16 @@ public struct CallLog {
     public calls: Logged[],
     /** The call waiting for its answer, always the next place; `None` when none waits. */
     public waiting: Option<Call>,
+    /**
+     * When the waiting call started waiting, by the host's clock in seconds
+     * since 1970, so every recovery sees the same deadline; 0 when none waits.
+     */
+    public waiting_since: i64,
 } with Eq
 
 impl CallLog {
     /** Returns an empty log. */
-    public fun new(): Self = Self { calls: [], waiting: None };
+    public fun new(): Self = Self { calls: [], waiting: None, waiting_since: 0 };
 
     /** Adds an inline call, answered already: one `Vm.take_calls` gave. */
     public fun add(mut self, c: Logged) {
@@ -55,13 +60,14 @@ impl CallLog {
     }
 
     /**
-     * Records yielding call `c` as waiting for its answer. Recording the
-     * call already waiting again changes nothing.
+     * Records yielding call `c` as waiting for its answer since `at`.
+     * Recording the call already waiting again changes nothing, its start
+     * included.
      *
      * Errors: `Gap` when `c` isn't at the log's next place, or another call
      * waits there.
      */
-    public fun wait(mut self, c: Call): Result<(), LogError> {
+    public fun wait(mut self, c: Call, at: i64): Result<(), LogError> {
         match self.waiting {
             .Some(w) if w == c => {
                 return Ok(());
@@ -75,6 +81,7 @@ impl CallLog {
             return Err(LogError.Gap(c.seq, self.calls.len));
         }
         self.waiting = Some(c);
+        self.waiting_since = at;
         Ok(())
     }
 
@@ -90,6 +97,7 @@ impl CallLog {
             .Some(c) if c.seq == seq => {
                 self.calls.push(Logged { name: c.name, args: c.args, answer: answer });
                 self.waiting = None;
+                self.waiting_since = 0;
                 Ok(())
             }
             _ if seq >= 0 && seq < self.calls.len => Err(LogError.AlreadyAnswered(seq, next)),
@@ -121,6 +129,7 @@ impl CallLog {
                 put_u16(mut out, c.host);
                 put_text(mut out, c.name);
                 put_values(mut out, c.args);
+                put_i64(mut out, self.waiting_since);
             }
         }
         out
@@ -130,7 +139,7 @@ impl CallLog {
 /** The first bytes of every saved call log. */
 const MAGIC: string = "DSLC";
 /** The format this module writes and reads. */
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /** Adds a count, then each value. */
 fun put_values(mut out: u8[], vs: Value[]) {
@@ -193,13 +202,16 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         let args = get_values(mut r)?;
         calls.push(Logged { name: name, args: args, answer: read(r.value())? });
     }
+    let mut since: i64 = 0;
     let waiting = match read(r.byte())? {
         0 => None,
         1 => {
             let seq = read(r.int())?;
             let host = read(r.short())?;
             let name = read(r.text())?;
-            Some(Call { seq: seq, host: host, name: name, args: get_values(mut r)? })
+            let args = get_values(mut r)?;
+            since = read(r.int())?;
+            Some(Call { seq: seq, host: host, name: name, args: args })
         }
         t => {
             return Err(LogRestoreError.BadTag("the waiting call", t));
@@ -214,7 +226,7 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         }
         _ => {}
     }
-    Ok(CallLog { calls: calls, waiting: waiting })
+    Ok(CallLog { calls: calls, waiting: waiting, waiting_since: since })
 }
 
 /** Reads a count, then that many values. */

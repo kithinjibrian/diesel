@@ -2,6 +2,21 @@
 
 What each finished piece of work changed, newest first.
 
+## A host gives yielding calls deadlines
+
+- `Timers` set how long a yielding call may wait, and what it gets when its time is up:
+  `.after("decision", 3 * DAY, Value.Err("timed out"))`, or `.from_arg("sleep", 0, Value.Nil)` for
+  a deadline read from the call's argument. They are checked against the program and its bindings
+  before anything runs.
+- The call log records when the waiting call started waiting, so every recovery sees the same
+  deadline; its bytes are version 2.
+- `host.tick` answers a call past its deadline and carries on. An answer given at or after the
+  deadline becomes the timer's answer (`host.late` says so), and a deadline already passed is
+  answered at once. `host.start`, `answer` and `tick` take the deadlines and the time; each wait
+  says when it is `due`.
+- The example host has `tick` again, the time from `DIESEL_NOW` or the clock, and deadlines from
+  `DIESEL_TIMERS` (`decision=259200 sleep=arg0`). `examples/waits.dasm` shows a wait timing out.
+
 ## A script calls functions its host provides, inline or by stopping
 
 - A program declares the functions its host provides with `.host NAME N` and calls them with

@@ -8,6 +8,7 @@ import diesel.load { Loaded };
 import diesel.runner { Outcome };
 import diesel.snapshot;
 import diesel.stops { Stop, Fault };
+import diesel.timers { Timers };
 import diesel.value { Value, Field };
 import diesel.vm { Vm };
 
@@ -338,15 +339,17 @@ fun waiting(s: host.Step): host.Waiting = match s {
 fun an_old_answer_is_read_by_name_after_the_program_changes() {
     let order = Value.Rec([field("amount", int(400)), field("currency", str("EUR"))]);
     let b = yielding(order_fields(false));
-    let first = waiting(host.start(order_fields(false), b));
-    let w = waiting(host.answer(order_fields(false), b, first.run, first.log, 0, order));
+    let first = waiting(host.start(order_fields(false), b, Timers.new(), 0));
+    let w = waiting(
+        host.answer(order_fields(false), b, Timers.new(), first.run, first.log, 0, order, 0),
+    );
     assert_eq(w.call.args, [int(8812), int(400)]);
     // The log keeps the record as answered.
     let log = call_log.restore(w.log).unwrap();
     assert_eq(log.calls[0].answer, order);
     // v2 reads a field the old answer lacks; the run moves to it by replay and refunds the same.
     assert_eq(host.check(order_fields(true), b, w.log), host.Check.Fits(1));
-    match host.answer(order_fields(true), b, w.run, w.log, 1, Value.Bool(true)) {
+    match host.answer(order_fields(true), b, Timers.new(), w.run, w.log, 1, Value.Bool(true), 0) {
         .Ended(o) => assert_eq(o.output, ["true"]),
         other => panic("{other.debug()}"),
     }

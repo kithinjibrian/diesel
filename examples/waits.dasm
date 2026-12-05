@@ -1,0 +1,22 @@
+; Waits at most three days for a manager's decision on order 8812, then
+; sleeps an hour before printing. The host gives the deadlines; the
+; program only sees the answers, an error when the time ran out:
+;   export DIESEL_TIMERS='decision=259200 sleep=arg0'
+;   DIESEL_NOW=1700000000 lughac run examples/host.la -- start examples/waits.dasm w
+;   DIESEL_NOW=1700300000 lughac run examples/host.la -- tick examples/waits.dasm w
+
+.host decision 1
+.host sleep 1
+
+.function main 0 2
+    LOADK   r0, 8812
+    CALLH   r0, decision      ; waits for a manager
+    ISERR   r1, r0
+    JMPF    r1, decided
+    PRINT   r0                ; error: timed out
+    RETNIL
+decided:
+    LOADK   r0, 3600
+    CALLH   r0, sleep         ; answered nil an hour later
+    PRINT   r0
+    RETNIL

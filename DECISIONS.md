@@ -1282,3 +1282,22 @@ amends 16 and 35: the VM no longer knows what a call does to the world.
 
 **Rules out, for now:** effect kinds, keys, doubt and retries in the VM or the log; time in the
 VM; calls from the host into the script; more than one call waiting at once.
+
+### 46. Deadlines are the host's: set by binding, recorded in the call log
+
+**Decision:** A host gives a yielding function a deadline, as it binds it: a fixed number of
+seconds, or the seconds in one of the call's arguments (for `sleep`), and the answer the call gets
+when its time is up. The call log records when the waiting call started waiting, in the host's
+seconds since 1970; `host.tick` answers a call past its deadline, and an answer given at or after
+it is recorded as the timer's answer instead. A deadline already passed when the call starts
+waiting is answered at once. Deadlines that name an undeclared function, a function bound inline,
+or an argument it doesn't take are refused before anything runs. The VM has no clock, and the
+program text says nothing about time.
+
+**Why:** Whether a call should give up, and what giving up means, is the host's call, as every
+other answer is. The script sees a timeout as an error value like any failure. One clock, the
+host's, recorded in the log, means every recovery sees the same deadline, and the log alone
+decides whether an answer beat it.
+
+**Rules out, for now:** deadlines in the program text or fingerprint, timers for inline calls,
+times for answered calls, calendars, time zones and clock skew.

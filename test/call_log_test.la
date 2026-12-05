@@ -15,9 +15,9 @@ fun fetch(seq: i64): Call = Call { seq: seq, host: 1, name: "fetch", args: [str(
 fun sample(): CallLog {
     let mut log = CallLog.new();
     log.add(Logged { name: "square", args: [int(4)], answer: int(16) });
-    log.wait(fetch(1)).unwrap();
+    log.wait(fetch(1), 100).unwrap();
     log.answer(1, Value.Err("offline")).unwrap();
-    log.wait(fetch(2)).unwrap();
+    log.wait(fetch(2), 100).unwrap();
     log
 }
 
@@ -29,6 +29,19 @@ fun calls_are_kept_in_order_with_their_answers() {
         Logged { name: "fetch", args: [str("rate")], answer: Value.Err("offline") },
     ]);
     assert_eq(log.waiting, Some(fetch(2)));
+    assert_eq(log.waiting_since, 100);
+}
+
+@test
+fun a_call_keeps_when_it_started_waiting() {
+    let mut log = CallLog.new();
+    log.wait(fetch(0), 100).unwrap();
+    // Recording it again, after a crash, keeps the first start.
+    log.wait(fetch(0), 900).unwrap();
+    assert_eq(log.waiting_since, 100);
+    assert_eq(call_log.restore(log.save()).unwrap().waiting_since, 100);
+    log.answer(0, int(1)).unwrap();
+    assert_eq(log.waiting_since, 0);
 }
 
 @test
@@ -44,10 +57,10 @@ fun only_the_waiting_call_can_be_answered_and_only_once() {
 fun a_call_waits_only_at_the_next_place() {
     let mut log = sample();
     // One call waits already.
-    assert_eq(log.wait(fetch(3)), Err(LogError.Gap(3, 2)));
+    assert_eq(log.wait(fetch(3), 100), Err(LogError.Gap(3, 2)));
     log.answer(2, int(3)).unwrap();
-    assert_eq(log.wait(fetch(7)), Err(LogError.Gap(7, 3)));
-    log.wait(fetch(3)).unwrap();
+    assert_eq(log.wait(fetch(7), 100), Err(LogError.Gap(7, 3)));
+    log.wait(fetch(3), 100).unwrap();
 }
 
 @test
@@ -75,6 +88,9 @@ fun bytes_that_arent_a_log_are_refused() {
     let mut version = b;
     version[4] = 99;
     assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(99)));
+    // Logs from before waits kept their start are refused, not misread.
+    version[4] = 1;
+    assert_eq(call_log.restore(version), Err(LogRestoreError.UnknownVersion(1)));
     let mut long = b;
     long.push(1);
     assert_eq(call_log.restore(long), Err(LogRestoreError.TrailingBytes(1)));
@@ -92,7 +108,7 @@ fun bytes_that_arent_a_log_are_refused() {
 fun a_waiting_call_out_of_place_is_refused() {
     // A log whose waiting call isn't at the next place can't have been written by a run.
     let mut log = CallLog.new();
-    log.wait(fetch(0)).unwrap();
+    log.wait(fetch(0), 100).unwrap();
     let mut b = log.save();
     // With no calls answered, the waiting call's place starts at byte 10: after
     // the magic and version (5), the count of calls (4) and the tag that says

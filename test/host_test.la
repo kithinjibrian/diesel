@@ -2,6 +2,7 @@ import diesel.bind { Bindings };
 import diesel.host { Step, Waiting, Refusal, Check };
 import diesel.call_log { LogError };
 import diesel.runner { Outcome, Failure };
+import diesel.timers { Timers };
 import diesel.value { Value, Field };
 
 // The refund example, line for line (tests can't read files), with the
@@ -66,15 +67,17 @@ fun yes(): Value = Value.Bool(true);
 fun answered(text: string, w: Waiting, seq: i64, v: Value): Step = host.answer(
     text,
     bound(),
+    Timers.new(),
     w.run,
     w.log,
     seq,
     v,
+    0,
 );
 
 @test
 fun the_refund_runs_one_logged_call_at_a_time() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     assert_eq((first.call.seq, first.call.name), (0, "approve"));
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
     // fee(400) was call 1, answered inline.
@@ -89,7 +92,7 @@ fun the_refund_runs_one_logged_call_at_a_time() {
 
 @test
 fun answering_a_call_twice_is_refused() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
     let again = answered(refund_dasm(), second, 0, yes());
     assert_eq(again, Step.Refused(Refusal.Log(LogError.AlreadyAnswered(0, 2))));
@@ -97,7 +100,7 @@ fun answering_a_call_twice_is_refused() {
 
 @test
 fun answering_a_call_that_doesnt_wait_is_refused() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
     assert_eq(
         answered(refund_dasm(), second, 5, yes()),
@@ -107,7 +110,7 @@ fun answering_a_call_that_doesnt_wait_is_refused() {
 
 @test
 fun an_answer_that_cant_be_a_value_is_refused() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let bad = Value.Rec([
         Field { name: "b", value: int(1) },
         Field { name: "a", value: int(2) },
@@ -120,7 +123,7 @@ fun an_answer_that_cant_be_a_value_is_refused() {
 
 @test
 fun a_run_behind_its_log_is_rebuilt_from_it() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
     // A crash after saving the log, before saving the run: the run is the
     // one from before the answer, the log the one after it.
@@ -131,7 +134,7 @@ fun a_run_behind_its_log_is_rebuilt_from_it() {
 
 @test
 fun an_error_answer_reaches_the_program_as_a_value() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     // An error counts as false: the program takes the declined branch and prints it.
     let o = ended(answered(refund_dasm(), first, 0, Value.Err("over budget")));
     assert_eq(o.output, ["error: over budget"]);
@@ -139,7 +142,7 @@ fun an_error_answer_reaches_the_program_as_a_value() {
 
 @test
 fun a_run_whose_past_doesnt_fit_a_changed_program_is_refused() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     // The new program asks approval of 500 where the run called with 400.
     match answered(refund_with("500", false), first, 0, yes()) {
         .Refused(.Diverged(d)) => {
@@ -154,7 +157,7 @@ fun a_run_whose_past_doesnt_fit_a_changed_program_is_refused() {
 
 @test
 fun a_run_that_fits_a_changed_program_moves_to_it() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let second = waiting(answered(refund_dasm(), first, 0, yes()));
     // Version 2 emails after the refund: the run's past fits it.
     let v2 = refund_with("400", true);
@@ -169,7 +172,7 @@ fun a_run_that_fits_a_changed_program_moves_to_it() {
 
 @test
 fun check_names_where_a_run_diverges() {
-    let first = waiting(host.start(refund_dasm(), bound()));
+    let first = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     match host.check(refund_with("500", false), bound(), first.log) {
         .Diverges(d) => assert_eq(d.seq, 0),
         other => panic("expected a divergence, got {other.debug()}"),
@@ -178,11 +181,11 @@ fun check_names_where_a_run_diverges() {
 
 @test
 fun a_log_of_another_run_is_followed_not_the_run() {
-    let mine = waiting(host.start(refund_dasm(), bound()));
+    let mine = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let mine_answered = waiting(answered(refund_dasm(), mine, 0, yes()));
     // This run's file with a log that has never seen its first answer: the log
     // is the truth, so the run is rebuilt waiting at call 0.
-    let fresh = waiting(host.start(refund_dasm(), bound()));
+    let fresh = waiting(host.start(refund_dasm(), bound(), Timers.new(), 0));
     let mixed = Waiting { log: fresh.log, ..mine_answered };
     assert_eq(
         answered(refund_dasm(), mixed, 2, yes()),
@@ -192,7 +195,7 @@ fun a_log_of_another_run_is_followed_not_the_run() {
 
 @test
 fun bindings_that_dont_fit_are_refused() {
-    match host.start(refund_dasm(), Bindings.new()) {
+    match host.start(refund_dasm(), Bindings.new(), Timers.new(), 0) {
         .Refused(.Binding(_)) => {}
         other => panic("expected a binding refusal, got {other.debug()}"),
     }
@@ -200,13 +203,20 @@ fun bindings_that_dont_fit_are_refused() {
 
 @test
 fun a_program_that_calls_nothing_ends_at_once() {
-    let o = ended(host.start(".function main 0 1\n    LOADK r0, 3\n    RET r0", Bindings.new()));
+    let o = ended(
+        host.start(
+            ".function main 0 1\n    LOADK r0, 3\n    RET r0",
+            Bindings.new(),
+            Timers.new(),
+            0,
+        ),
+    );
     assert_eq(o, Outcome { output: [], result: Ok(int(3)) });
 }
 
 @test
 fun a_program_that_doesnt_assemble_is_refused() {
-    match host.start("nonsense", Bindings.new()) {
+    match host.start("nonsense", Bindings.new(), Timers.new(), 0) {
         .Refused(.Failed(.Assembly(_))) => {}
         other => panic("expected an assembly refusal, got {other.debug()}"),
     }
@@ -217,9 +227,9 @@ fun a_program_that_doesnt_assemble_is_refused() {
 /** The emailing refund, approved, waiting at the refund: its saved run, damaged by `damage`. */
 fun damaged(damage: fun(u8[]): u8[]): Step {
     let text = refund_with("400", true);
-    let first = waiting(host.start(text, bound()));
+    let first = waiting(host.start(text, bound(), Timers.new(), 0));
     let second = waiting(answered(text, first, 0, yes()));
-    host.answer(text, bound(), damage(second.run), second.log, 2, yes())
+    host.answer(text, bound(), Timers.new(), damage(second.run), second.log, 2, yes(), 0)
 }
 
 fun half(b: u8[]): u8[] {
@@ -255,8 +265,8 @@ fun an_empty_or_unknown_format_saved_run_is_rebuilt_too() {
 @test
 fun a_damaged_run_whose_log_cant_be_read_is_still_refused() {
     let text = refund_dasm();
-    let first = waiting(host.start(text, bound()));
-    match host.answer(text, bound(), half(first.run), half(first.log), 0, yes()) {
+    let first = waiting(host.start(text, bound(), Timers.new(), 0));
+    match host.answer(text, bound(), Timers.new(), half(first.run), half(first.log), 0, yes(), 0) {
         .Refused(.LogRestoring(_)) => {}
         other => panic("{other.debug()}"),
     }
@@ -265,13 +275,13 @@ fun a_damaged_run_whose_log_cant_be_read_is_still_refused() {
 @test
 fun every_one_byte_change_of_a_saved_run_carries_on_or_is_refused() {
     let text = refund_with("400", true);
-    let first = waiting(host.start(text, bound()));
+    let first = waiting(host.start(text, bound(), Timers.new(), 0));
     let second = waiting(answered(text, first, 0, yes()));
     for n in 0..second.run.len {
         let mut b = second.run;
         b[n] = (b[n] as i64 + 1).truncate<u8>();
         // Whatever it gives, it gives a step: a damaged file never panics.
-        match host.answer(text, bound(), b, second.log, 2, yes()) {
+        match host.answer(text, bound(), Timers.new(), b, second.log, 2, yes(), 0) {
             .Waiting(_) | .Ended(_) | .Refused(_) => {}
         }
     }
