@@ -86,6 +86,8 @@ target register; any other register holding the old value still holds the old on
 | `FUNC rA, name` | `rA` = function `name` as a value, nothing bound |
 | `BIND rA, rB, n` | `rA` = the function in `rA` with the `n` values from `rB` onwards bound after those it has |
 | `APPLY rA, n` | call the function in `rA` with its bound arguments, then `n` from `rA+1` onwards; the result lands in `rA` |
+| `TCALL rA, name` | tail call: end this function and call `name` in its place, arguments from `rA` onwards |
+| `TAPPLY rA, n` | tail call: end this function and call the function in `rA` in its place, as `APPLY` would |
 | `ISERR rA, rB` | `rA` = whether `rB` is an error |
 | `PRINT rA` | write `rA` as a line of output |
 | `CONCAT rA, rB, rC` | join two strings |
@@ -170,6 +172,33 @@ function with arguments bound is a closure:
 - `FUNC` needs a function with a name of its own: the assembler always gives one, so only a
   program built by hand can be refused for it (`Unnamed`).
 - `examples/adder.dasm` and `examples/map.dasm`.
+
+## Tail calls
+
+`TCALL rA, name` and `TAPPLY rA, n` end the running function and start another in its place, so a
+loop written as recursion runs in constant space:
+
+```
+.function sum 2 3               ; sum(n, acc)
+    LOADK   r2, 0
+    EQ      r2, r0, r2
+    JMPF    r2, more
+    RET     r1
+more:
+    ADD     r1, r1, r0
+    LOADK   r2, 1
+    SUB     r0, r0, r2
+    TCALL   r0, sum             ; no new frame: 100 000 deep is fine
+```
+
+- **They read their arguments as `CALL` and `APPLY` do,** and end the function: nothing needs to
+  follow them, and the function's result is what the new one returns.
+- **The new function takes the old one's place:** its result goes where the old one's would, and
+  it runs under the same handler, so a tail call inside a `HANDLE`'s body is still handled.
+- **They never meet the frame limit;** an endless tail recursion runs until a budget stops it.
+- **The VM never turns `CALL` then `RET` into a tail call:** a compiler writes `TCALL` where it
+  wants one.
+- `examples/sum.dasm`.
 
 ## Patterns
 

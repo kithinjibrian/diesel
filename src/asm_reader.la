@@ -52,6 +52,8 @@ enum Pending {
     Ready(Instr),
     /** A `CALL`: the register, and the function, which may be written later. */
     Call(u8, Callee),
+    /** A `TCALL`: the register, and the function, which may be written later. */
+    TailCall(u8, Callee),
     /** A `FUNC`: the register, and the function, which may be written later. */
     Func(u8, Callee),
     /** A `JMP` to a target. */
@@ -314,6 +316,10 @@ fun read_instruction(
             count(mnemonic, at, o, 2)?;
             Ok(Pending.Call(reg(o[0])?, callee(o[1])?))
         }
+        "TCALL" => {
+            count(mnemonic, at, o, 2)?;
+            Ok(Pending.TailCall(reg(o[0])?, callee(o[1])?))
+        }
         "RET" => {
             count(mnemonic, at, o, 1)?;
             ready(Instr.Ret(reg(o[0])?))
@@ -399,6 +405,10 @@ fun read_instruction(
         "APPLY" => {
             count(mnemonic, at, o, 2)?;
             ready(Instr.Apply(reg(o[0])?, small(o[1])?))
+        }
+        "TAPPLY" => {
+            count(mnemonic, at, o, 2)?;
+            ready(Instr.TailApply(reg(o[0])?, small(o[1])?))
         }
         _ => Err(fail(at, AsmProblem.UnknownMnemonic(mnemonic))),
     }

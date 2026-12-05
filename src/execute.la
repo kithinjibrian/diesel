@@ -90,6 +90,10 @@ fun step(
             let args = effects.args(m.run, a, l.functions()[callee].params());
             effects.enter(l, mut m.run, limit, callee, args, a, -1)?;
         }
+        .TailCall(a, callee) => {
+            let args = effects.args(m.run, a, l.functions()[callee].params());
+            effects.replace(l, mut m.run, callee, args);
+        }
         .Ret(a) => {
             let v = m.run.stack[base + a as i64];
             return Ok(ret(l, mut m.run, v));
@@ -112,7 +116,10 @@ fun step(
             functions.step(l, i, mut m.run.stack, base)?;
         }
         .Apply(a, n) => {
-            functions.apply(l, mut m.run, limit, a, n)?;
+            functions.apply(l, mut m.run, limit, a, n, false)?;
+        }
+        .TailApply(a, n) => {
+            functions.apply(l, mut m.run, limit, a, n, true)?;
         }
     }
     Ok(Step.Next)

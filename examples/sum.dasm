@@ -1,0 +1,23 @@
+; sum adds 1 to n by recursion, its running total in r1; TCALL replaces
+; its frame each time, so it never meets the frame limit. Prints:
+; 5000050000
+;
+;   lughac run examples/run.la -- examples/sum.dasm
+
+.function main 0 3
+    LOADK   r0, 100000
+    LOADK   r1, 0
+    CALL    r0, sum
+    PRINT   r0                  ; 5000050000
+    RETNIL
+
+.function sum 2 3               ; sum(n, acc): acc plus n, n-1, … 1
+    LOADK   r2, 0
+    EQ      r2, r0, r2
+    JMPF    r2, more
+    RET     r1
+more:
+    ADD     r1, r1, r0
+    LOADK   r2, 1
+    SUB     r0, r0, r2
+    TCALL   r0, sum             ; replaces this frame

@@ -49,15 +49,17 @@ fun step(l: Loaded, i: Instr, mut stack: Value[], base: i64): Result<(), Fault> 
 /**
  * Runs `APPLY rA, n`: starts the function in the running function's `rA`
  * with its bound arguments followed by the `n` in `rA+1` onwards; its
- * result will land in `rA`.
+ * result will land in `rA`. With `tail`, runs `TAPPLY rA, n`: the
+ * function starts in the running function's place instead.
  *
  * Errors: `NotAFunction` when `rA` holds no function; `Arity` when the
  * arguments in all aren't as many as it takes; `CallStackOverflow` when
- * there are already `limit` frames.
+ * there are already `limit` frames and it isn't a tail call.
  */
-fun apply(l: Loaded, mut run: Run, limit: i64, a: u8, n: u8): Result<(), Fault> {
+fun apply(l: Loaded, mut run: Run, limit: i64, a: u8, n: u8, tail: bool): Result<(), Fault> {
     let base = run.frames[run.frames.len - 1].base;
-    let (c, f) = closure(l, "APPLY", a, run.stack[base + a as i64])?;
+    let name = if tail { "TAPPLY" } else { "APPLY" };
+    let (c, f) = closure(l, name, a, run.stack[base + a as i64])?;
     let takes = l.functions()[f].params();
     let given = c.bound.len + n as i64;
     if given != takes as i64 {
@@ -66,6 +68,10 @@ fun apply(l: Loaded, mut run: Run, limit: i64, a: u8, n: u8): Result<(), Fault> 
     let mut args = c.bound;
     for k in 0..n as i64 {
         args.push(run.stack[base + a as i64 + 1 + k]);
+    }
+    if tail {
+        effects.replace(l, mut run, f, args);
+        return Ok(());
     }
     effects.enter(l, mut run, limit, f, args, a, -1)
 }

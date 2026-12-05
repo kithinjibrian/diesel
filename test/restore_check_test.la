@@ -132,11 +132,12 @@ fun a_handler_that_doesnt_exist_is_refused() {
 }
 
 @test
-fun a_first_frame_not_running_its_handlers_body_is_refused() {
-    // `near` runs inner, not body.
+fun a_first_frame_under_a_handler_without_the_operations_clause_is_refused() {
+    // A tail call may replace a handler's body, so `near` over body is
+    // possible, but near has no clause for the operation it was cut at.
     assert_eq(
         refused([(BODY + HANDLER, 1)]),
-        "a continuation's first frame isn't one a handler runs",
+        "a continuation's handler doesn't take the operation it was cut at",
     );
 }
 

@@ -306,9 +306,16 @@ fun at_log(m: Vm, log: CallLog): bool = started_as_logged(m, log) && match m.wai
     .None => log.calls.len == 0 && log.waiting.is_none(),
 };
 
-/** Whether a restored run's first frame runs the function its log started it at. */
+/**
+ * Whether a restored run's first frame runs the function its log started
+ * it at. Only a run not yet started can be told apart: once running, a
+ * tail call may have replaced its first function.
+ */
 fun started_as_logged(m: Vm, log: CallLog): bool {
     let (l, first) = (m.program(), m.frames()[0].function);
+    if m.frames().len > 1 || m.frames()[0].ip > 0 {
+        return true;
+    }
     match log.start {
         .None => first == l.entry(),
         .Some(s) => l.number_of(s.name) == Some(first),

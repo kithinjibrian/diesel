@@ -153,6 +153,8 @@ fun line(
     .Func(a, f) => op("FUNC", [reg(a), names[f]]),
     .Bind(a, b, n) => op("BIND", [reg(a), reg(b), "{n}"]),
     .Apply(a, n) => op("APPLY", [reg(a), "{n}"]),
+    .TailCall(a, f) => op("TCALL", [reg(a), names[f]]),
+    .TailApply(a, n) => op("TAPPLY", [reg(a), "{n}"]),
 };
 
 /**

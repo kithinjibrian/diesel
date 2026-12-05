@@ -112,40 +112,28 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
 
 /**
  * Returns whether frame `f` is paused just after starting frame `g`, the
- * way the VM starts frames: a `CALL` of its function; a `HANDLE` of its
- * handler's body, or of a handler with a clause it runs, once the body
- * performed; a `RESUME` of a handled frame, or of one that performed and
- * whose clause it runs; an `APPLY` of the function value still in its
- * register, given as many arguments as it takes. `registers` holds the
+ * way the VM starts frames: a `CALL` or an `APPLY`, with no handler of
+ * its own (for `APPLY`, the function value still in its register); a
+ * `HANDLE` of a body under that handler, or of a clause under none; a
+ * `RESUME`. Which function `g` runs isn't checked, since a tail call may
+ * have replaced the one started: only where its result goes and the
+ * handler it runs under, which a tail call keeps. `registers` holds the
  * frames' windows.
  */
-fun started(program: Loaded, registers: Value[], f: Frame, g: Frame): bool {
-    let handlers = program.handlers();
-    let runs_clause = fun(h: u16): bool = handlers[h].clauses.iter().any(
-        fun(c) = c.function == g.function,
-    );
-    match before(program, f) {
-        .Some(.Call(a, callee)) => a == g.result && callee == g.function && g.handler < 0,
-        .Some(.Handle(a, h)) => a == g.result && if g.handler < 0 {
-            runs_clause(h)
-        } else {
-            g.handler == h as i64 && handlers[h].body == g.function
-        },
-        .Some(.Resume(a)) => a == g.result && if g.handler < 0 {
-            handlers.iter().any(fun(h) = h.clauses.iter().any(fun(c) = c.function == g.function))
-        } else {
-            handlers[g.handler].body == g.function
-        },
-        // The function value stays in `rA` until the call returns into it.
-        .Some(.Apply(a, n)) => a == g.result && g.handler < 0 && match registers[f.base + a as i64] {
-            .Fn(c) => program.number_of(c.name) == Some(
-                g.function,
-            ) && c.bound.len + n as i64 == program.functions()[g.function].params() as i64,
-            _ => false,
-        },
+fun started(program: Loaded, registers: Value[], f: Frame, g: Frame): bool = match before(
+    program,
+    f,
+) {
+    .Some(.Call(a, _)) => a == g.result && g.handler < 0,
+    .Some(.Handle(a, h)) => a == g.result && (g.handler < 0 || g.handler == h as i64),
+    .Some(.Resume(a)) => a == g.result,
+    // The function value stays in `rA` until the call returns into it.
+    .Some(.Apply(a, _)) => a == g.result && g.handler < 0 && match registers[f.base + a as i64] {
+        .Fn(_) => true,
         _ => false,
-    }
-}
+    },
+    _ => false,
+};
 
 /** Checks that each untaken inline call names a host function, with its number of arguments. */
 fun check_inline(program: Loaded, s: Saved): Result<(), string> {
@@ -250,7 +238,8 @@ fun check_continuation(program: Loaded, limit: i64, k: Continuation): Result<(),
         return Err("a continuation holds {k.registers.len} registers, but its frames need {end}");
     }
     let first = frames[0];
-    if first.handler < 0 || handlers[first.handler].body != first.function {
+    // A tail call may have replaced the handler's body: the handler is what stays.
+    if first.handler < 0 {
         return Err("a continuation's first frame isn't one a handler runs");
     }
     for i in 0..n - 1 {

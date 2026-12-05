@@ -14,9 +14,7 @@ Rules:
 
 Open questions have no number; a question gets the next decision number when it is resolved.
 
-### The instruction set, still to settle
-
-- **Tail calls:** a call that replaces the frame making it.
+Nothing is open.
 
 ---
 
@@ -1590,3 +1588,29 @@ callback prints joins the run's output at the outer call, and is kept with the c
 the operation yielding and calls the function value with `host.call_value` instead.
 
 **Rules out, for now:** a callback sharing registers with the waiting run, and pausing inside one.
+
+### 59. Tail calls are explicit instructions that replace the running frame
+
+**Decision:** `TCALL rA, f` (opcode 39) and `TAPPLY rA, n` (opcode 40) read their arguments as
+`CALL` and `APPLY` do, then end the running function and start the callee in its frame: same
+base, the callee's window, the frame's result register and handler kept. No frame is added, so a
+tail call never meets the frame limit. Both end a function safely for `load`. Restore checks no
+longer require a frame to run the function the instruction below started, nor a continuation's
+first frame to run its handler's body: only the result register, the handler and the windows. The
+host library compares a restored run's first function with its log's start only before the run
+has started. Saved runs and call logs keep their formats.
+
+**Why:**
+- **Explicit, by the user's choice:** the compiler says where it wants a tail call, `CALL` keeps
+  its exact meaning, and frames in saved runs are what the program asked for.
+- **Both forms,** since function values are first-class and continuation-passing code needs the
+  tail form of `APPLY` most.
+- **The handler stays with the frame:** `handle { return f() }` keeps `f` inside the handler, in
+  constant space.
+- **Checks loosen only as far as tail calls reach:** what a frame runs can now differ from what
+  started it, but where it returns and under which handler cannot.
+
+**The trade:** restore can no longer catch a saved run whose frame runs a function its caller
+never called; such a run is still one the VM can run safely.
+
+**Rules out, for now:** automatic tail calls, and tail forms of `HANDLE` and `RESUME`.

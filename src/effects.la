@@ -58,6 +58,31 @@ fun enter(
 }
 
 /**
+ * Ends the running function and starts function `callee` in its place: a
+ * tail call. Its window replaces the running one's, at the same base,
+ * with `args` in its first registers; it keeps the frame's result
+ * register and handler, so it returns where the running function would
+ * have, under the same handler. Adds no frame.
+ */
+fun replace(l: Loaded, mut run: Run, callee: u16, args: Value[]) {
+    let top = run.frames.len - 1;
+    let base = run.frames[top].base;
+    // The running function's window ends the stack, so dropping it leaves
+    // every register of the frames below as it was.
+    while run.stack.len > base {
+        let _ = run.stack.pop();
+    }
+    for _ in 0..l.functions()[callee].registers() as i64 {
+        run.stack.push(Value.Nil);
+    }
+    for i in 0..args.len {
+        run.stack[base + i] = args[i];
+    }
+    run.frames[top].function = callee;
+    run.frames[top].ip = 0;
+}
+
+/**
  * Hands an operation the top frame performed, its arguments `args` and
  * its answer due in register `a`, to the clause function `clause` of
  * frame `at`'s handler: frame `at` and those above it become a

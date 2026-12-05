@@ -2,6 +2,15 @@
 
 What each finished piece of work changed, newest first.
 
+## A tail call replaces the frame that makes it, so recursion can loop in constant space
+
+- `TCALL rA, name` and `TAPPLY rA, n` end the running function and call another in its place;
+  recursion through them never meets the frame limit (`examples/sum.dasm`).
+- The new function returns where the old one would have, under the same handler.
+- `load` takes a function ending in a tail call. Restoring a saved run accepts frames a tail call
+  replaced; saved runs and call logs keep their formats.
+- `CALL` then `RET` is unchanged: the VM never makes a tail call by itself.
+
 ## An inline host function calls back into the script before it answers
 
 - `Bindings.calling_back(name, f)` binds a host function that is given a `Script`;

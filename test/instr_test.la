@@ -268,7 +268,7 @@ fun opcode_zero_is_refused() {
 
 @test
 fun opcodes_past_the_last_are_refused() {
-    assert_eq(instr.decode(39), Err(DecodeError.UnknownOpcode(39)));
+    assert_eq(instr.decode(41), Err(DecodeError.UnknownOpcode(41)));
     assert_eq(instr.decode(255), Err(DecodeError.UnknownOpcode(255)));
 }
 

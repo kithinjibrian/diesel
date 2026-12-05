@@ -145,9 +145,24 @@ fun a_function_value_with_more_bound_than_it_takes_is_refused() {
 
 @test
 fun a_frame_apply_did_not_start_is_refused() {
-    // The function value in the frame below names main, not ask.
+    // The register APPLY called from holds an int, not a function value.
+    // A tail call may have replaced the function, so naming another is fine.
     let b = saved_at_wait(inside());
-    assert(impossible(restored(inside(), renamed(b, tag_at(b, "ask"), "ask", "main"))));
+    let at = tag_at(b, "ask");
+    assert(restored(inside(), renamed(b, at, "ask", "main")).is_ok());
+    // The function value: its tag, its name (four bytes, then three), its count (four).
+    let mut int: u8[] = [];
+    for i in 0..at {
+        int.push(b[i]);
+    }
+    let five: u8[] = [3, 5, 0, 0, 0, 0, 0, 0, 0];
+    for x of five {
+        int.push(x);
+    }
+    for i in at + 12..b.len {
+        int.push(b[i]);
+    }
+    assert(impossible(restored(inside(), int)));
 }
 
 @test

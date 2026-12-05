@@ -399,7 +399,7 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
         },
         .Jmp(d) => lands_inside(at, d as i64, f.code.len),
         .JmpF(_, d) => lands_inside(at, d as i64, f.code.len),
-        .Call(a, callee) => {
+        .Call(a, callee) | .TailCall(a, callee) => {
             if callee as i64 >= p.functions.len {
                 return Err(Problem.NoFunction(callee));
             }
@@ -428,7 +428,7 @@ private fun check(p: Program, f: Function, at: i64, i: Instr): Result<(), Proble
         },
         .Bind(_, b, n) => fits(b, n as u16, f),
         // The function in `rA`, then its `n` arguments.
-        .Apply(a, n) => fits(a, n as u16 + 1, f),
+        .Apply(a, n) | .TailApply(a, n) => fits(a, n as u16 + 1, f),
         _ => Ok(()),
     }
 }
@@ -457,7 +457,8 @@ private fun ends_safely(code: Instr[]): bool {
         return false;
     }
     match code[code.len - 1] {
-        .Jmp(_) | .Ret(_) | .RetNil => true,
+        // A tail call ends the function as a return does.
+        .Jmp(_) | .Ret(_) | .RetNil | .TailCall(_, _) | .TailApply(_, _) => true,
         _ => false,
     }
 }
@@ -481,11 +482,11 @@ private fun registers(i: Instr): u8[] = match i {
     .Jmp(_) => [],
     .JmpF(a, _) => [a],
     .Print(a) => [a],
-    .Call(a, _) => [a],
+    .Call(a, _) | .TailCall(a, _) => [a],
     .Ret(a) => [a],
     .RetNil => [],
     .Perform(a, _) | .Handle(a, _) | .Resume(a) => [a],
-    .Func(a, _) | .Apply(a, _) => [a],
+    .Func(a, _) | .Apply(a, _) | .TailApply(a, _) => [a],
     .Bind(a, b, _) => [a, b],
     .Concat(a, b, c) => [a, b, c],
     .Len(a, b) => [a, b],
