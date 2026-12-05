@@ -204,6 +204,10 @@ match vm.run()? {
 
 - Every `.host` operation must be bound, every binding declared, and no `.effect` bound.
 - `vm.take_calls()` gives the inline calls made since it was last asked, for the call log.
+- `vm.set_budget(Some(n))` lets each `run` or `resume` run at most `n` instructions; when they
+  are used up it returns `Stop.Budget`, and `run` carries the run on with a fresh budget. A script
+  that loops without stopping is then the host's to carry on or drop. A paused run can't be saved
+  until it reaches a host call. With the example runner: `--budget N`.
 - `snapshot.save(vm)` and `snapshot.restore(l, b, bytes)` keep a run waiting at a call; closures
   are never saved, so the host binds again on restore. Continuations are saved with the run and
   checked frame by frame on restore; nested over 32 deep, `save` gives `Unsaveable`.

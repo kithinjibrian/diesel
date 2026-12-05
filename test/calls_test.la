@@ -36,6 +36,7 @@ fun ran(constants: Value[], functions: Function[]): (Result<Value, RunError>, st
 fun finished(r: Result<Stop, RunError>): Result<Value, RunError> = match r {
     .Ok(.Done(v)) => Ok(v),
     .Ok(.Call(c)) => panic("the program called {c.name}, but no host call was expected"),
+    .Ok(.Budget) => panic("the program paused, but it has no budget"),
     .Err(e) => Err(e),
 };
 

@@ -1,0 +1,205 @@
+import diesel.bind { Bindings };
+import diesel.load { Loaded };
+import diesel.runner { Failure };
+import diesel.snapshot;
+import diesel.stops { Fault, RunError, Stop };
+import diesel.value { Value };
+import diesel.vm { Vm };
+
+// Budgets: a host lets each run or resume take at most so many
+// instructions, and the run pauses when they are used up.
+
+fun loaded(lines: string[]): Loaded = runner.prepared(lines.join("\n")).unwrap();
+
+fun vm_of(lines: string[], b: Bindings, budget: Option<i64>): Vm {
+    let mut m = Vm.new(loaded(lines), b).unwrap();
+    m.set_budget(budget);
+    m
+}
+
+fun fault_of(r: Result<Stop, RunError>): Fault = match r {
+    .Err(e) => e.fault,
+    .Ok(s) => panic("expected a fault, got {s.debug()}"),
+};
+
+/** Loads 7, then prints it for ever: one instruction, then two a turn. */
+fun printer(): string[] = [
+    ".function main 0 1",
+    "    LOADK   r0, 7",
+    "again:",
+    "    PRINT   r0",
+    "    JMP     again",
+];
+
+/** Three instructions, the last a return. */
+fun short(): string[] = [".function main 0 1", "    LOADK   r0, 7", "    PRINT   r0", "    RETNIL"];
+
+/** Prints 1 to 10 with a loop. */
+fun count(): string[] = [
+    ".function main 0 4",
+    "    LOADK  r0, 1",
+    "    LOADK  r1, 10",
+    "    LOADK  r2, 1",
+    "loop:",
+    "    LE     r3, r0, r1",
+    "    JMPF   r3, done",
+    "    PRINT  r0",
+    "    ADD    r0, r0, r2",
+    "    JMP    loop",
+    "done:",
+    "    RETNIL",
+];
+
+/** Four instructions, the second a call of fetch. */
+fun calls(): string[] = [
+    ".host fetch 1",
+    ".function main 0 1",
+    "    LOADK   r0, 1",
+    "    PERFORM r0, fetch",
+    "    PRINT   r0",
+    "    RETNIL",
+];
+
+@test
+fun a_loop_that_never_stops_pauses_after_exactly_its_budget() {
+    let mut m = vm_of(printer(), Bindings.new(), Some(3));
+    assert_eq(m.run(), Ok(Stop.Budget)); // LOADK, PRINT, JMP
+    assert_eq(m.output(), ["7"]);
+    assert_eq(m.run(), Ok(Stop.Budget)); // PRINT, JMP, PRINT
+    assert_eq(m.output(), ["7", "7", "7"]);
+}
+
+@test
+fun a_program_within_its_budget_ends_as_without_one() {
+    let mut m = vm_of(short(), Bindings.new(), Some(10));
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["7"]);
+}
+
+@test
+fun a_return_on_the_last_instruction_of_the_budget_is_done() {
+    let mut m = vm_of(short(), Bindings.new(), Some(3));
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+}
+
+@test
+fun a_run_carried_on_through_its_pauses_ends_as_one_never_paused() {
+    let mut whole = vm_of(count(), Bindings.new(), None);
+    let ended = whole.run();
+    let mut m = vm_of(count(), Bindings.new(), Some(5));
+    let mut pauses = 0;
+    let mut stop = m.run();
+    while stop == Ok(Stop.Budget) {
+        pauses += 1;
+        stop = m.run();
+    }
+    assert(pauses > 1);
+    assert_eq(stop, ended);
+    assert_eq(m.output(), whole.output());
+}
+
+@test
+fun a_host_call_within_the_budget_stops_and_resume_counts_afresh() {
+    let mut m = vm_of(calls(), Bindings.new().yielding("fetch"), Some(2));
+    match m.run() {
+        .Ok(.Call(c)) => assert_eq(c.name, "fetch"),
+        other => panic("expected a call, got {other.debug()}"),
+    }
+    assert_eq(m.resume(Value.Int(5)), Ok(Stop.Done(Value.Nil))); // PRINT, RETNIL
+    assert_eq(m.output(), ["5"]);
+}
+
+@test
+fun instructions_in_a_clause_and_a_resumed_continuation_count() {
+    let program = [
+        ".effect ask 0",
+        ".handler fixed greet",
+        ".on ask answer",
+        ".function main 0 1",
+        "    HANDLE  r0, fixed",
+        "    PRINT   r0",
+        "    RETNIL",
+        ".function greet 0 2",
+        "    PERFORM r0, ask",
+        "    LOADK   r1, \"hi \"",
+        "    CONCAT  r0, r1, r0",
+        "    RET     r0",
+        ".function answer 1 2",
+        "    LOADK   r1, \"Ann\"",
+        "    RESUME  r0",
+        "    RET     r0",
+    ];
+    // HANDLE, PERFORM, LOADK, RESUME, LOADK, CONCAT, RET, RET, PRINT, RETNIL: ten.
+    let mut m = vm_of(program, Bindings.new(), Some(9));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(m.output(), ["hi Ann"]);
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    let mut whole = vm_of(program, Bindings.new(), Some(10));
+    assert_eq(whole.run(), Ok(Stop.Done(Value.Nil)));
+}
+
+@test
+fun an_inline_host_call_counts_as_one_instruction() {
+    let b = Bindings.new().inline("fetch", fun(args: Value[]): Value = args[0]);
+    let mut m = vm_of(calls(), b, Some(4));
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    let mut paused = vm_of(calls(), b, Some(3));
+    assert_eq(paused.run(), Ok(Stop.Budget));
+    assert_eq(paused.output(), ["1"]);
+}
+
+@test
+fun resume_after_a_pause_is_refused_and_run_carries_on() {
+    let mut m = vm_of(short(), Bindings.new(), Some(1));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(fault_of(m.resume(Value.Nil)), Fault.NotWaiting);
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output(), ["7"]);
+}
+
+@test
+fun a_budget_below_one_runs_one_instruction_a_call() {
+    let mut m = vm_of(printer(), Bindings.new(), Some(0));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(m.output(), []);
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(m.output(), ["7"]);
+}
+
+@test
+fun taking_the_budget_away_lets_a_paused_run_finish() {
+    let mut m = vm_of(count(), Bindings.new(), Some(5));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    m.set_budget(None);
+    assert_eq(m.run(), Ok(Stop.Done(Value.Nil)));
+    assert_eq(m.output().len, 10);
+}
+
+@test
+fun a_paused_run_cannot_be_saved_until_it_reaches_a_host_call() {
+    let mut m = vm_of(calls(), Bindings.new().yielding("fetch"), Some(1));
+    assert_eq(m.run(), Ok(Stop.Budget));
+    assert_eq(
+        snapshot.save(m),
+        Err(Fault.Unsaveable("the run paused on its budget, between host calls")),
+    );
+    match m.run() {
+        .Ok(.Call(_)) => {}
+        other => panic("expected a call, got {other.debug()}"),
+    }
+    assert(snapshot.save(m).is_ok());
+}
+
+@test
+fun the_runner_fails_a_program_that_uses_up_its_budget() {
+    let out = runner.run_within(printer().join("\n"), 100);
+    assert_eq(out.result, Err(Failure.OverBudget(100)));
+    assert_eq("{Failure.OverBudget(100)}", "ran 100 instructions without stopping");
+}
+
+@test
+fun the_runner_runs_a_program_within_its_budget_as_without_one() {
+    let text = count().join("\n");
+    assert_eq(runner.run_within(text, 1000), runner.run_text(text));
+}

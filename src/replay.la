@@ -87,6 +87,11 @@ public fun replay(program: Loaded, b: Bindings, log: CallLog): Replayed {
     loop {
         let c = match s {
             .Ok(.Call(c)) => c,
+            // Replay sets no budget, so it never pauses; carrying on is what no budget means.
+            .Ok(.Budget) => {
+                s = m.run();
+                continue;
+            }
             .Ok(.Done(v)) => {
                 // Ending is fine only when the run's whole past was replayed.
                 if m.calls() >= log.calls.len && log.waiting.is_none() {

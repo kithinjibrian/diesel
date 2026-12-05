@@ -20,13 +20,6 @@ Open questions have no number; a question gets the next decision number when it 
 - **Calls from the host into the script:** a host calling a script's function, while the VM is
   stopped or from inside an inline host function.
 
-### A limit on instructions between stops
-
-A program that loops without calling the host (`again: JMP again`) runs for ever. Should the VM
-fault after too many instructions without a stop, and if so, how many, and should a host be able
-to set it? An embedded script's host usually wants a budget, but a long computation may be
-legitimate.
-
 ---
 
 ## DEFERRED
@@ -1447,3 +1440,29 @@ keeps its own tickets: it can't ask which calls are in flight.
 
 **Rules out, for now:** a new kind of binding for asynchronous calls, and any VM instruction for
 them.
+
+### 53. A host may give each run or resume a budget of instructions; the run pauses when it is used
+
+**Decision:** `vm.set_budget(Some(n))` lets each `run` or `resume` run at most `n` instructions,
+below 1 taken as 1. When they are used up and the program has neither returned, waited nor
+faulted, the call returns `Stop.Budget`: a pause, not a fault. `run` carries the run on with the
+budget counted afresh; a host that won't carry on drops the run. There is no budget by default.
+Every instruction counts, in any frame; an inline host call counts as its `PERFORM`. A paused run
+can't be saved: a host carries it on to its next host call first.
+
+**Why:**
+- **The VM holds mechanisms, the host holds policies:** counting and pausing are the mechanism;
+  whether a long computation is legitimate, and how long to let it go, is the host's call, made
+  at every pause. A hard limit is a host that never carries on.
+- **Instructions, not time:** the count is deterministic, so a run paused and carried on behaves
+  exactly as one never paused, and replay and saved runs are unaffected.
+- **Per call, not per run:** a host sees each pause and can keep a total itself.
+- **No default:** nothing that runs today changes.
+- **Not saveable yet:** a saved run is one not started or waiting at a call, and a third kind
+  would change the format, for little: carrying on to the next call is work the script does
+  anyway.
+
+**The trade:** a host that wants to save a script stuck in a loop can't; it can only drop it. The
+host library's steps take no budget yet.
+
+**Rules out, for now:** a time limit in the VM, and a count kept across a whole run.

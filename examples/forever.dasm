@@ -1,0 +1,8 @@
+; Loops for ever without calling the host. Run it with a budget, and the
+; runner stops it:
+;
+;   lughac run examples/run.la -- --budget 1000 examples/forever.dasm
+
+.function main 0 1
+again:
+    JMP     again

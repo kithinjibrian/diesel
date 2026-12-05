@@ -376,6 +376,11 @@ fun go(
                 });
             }
             .Ok(.Call(c)) => c,
+            // The host library sets no budget, so a run never pauses; carrying on is what no budget means.
+            .Ok(.Budget) => {
+                stop = m.run();
+                continue;
+            }
         };
         match log.wait(c, now) {
             .Ok(_) => {}

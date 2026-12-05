@@ -30,6 +30,7 @@ fun ran(registers: u16, constants: Value[], is: Instr[]): (Result<Value, RunErro
     let r: Result<Value, RunError> = match machine.run() {
         .Ok(.Done(v)) => Ok(v),
         .Ok(.Call(c)) => panic("the program called {c.name}, but no host call was expected"),
+        .Ok(.Budget) => panic("the program paused, but it has no budget"),
         .Err(e) => Err(e),
     };
     (r, machine.output())

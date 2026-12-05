@@ -2,6 +2,18 @@
 
 What each finished piece of work changed, newest first.
 
+## A host gives a script a budget of instructions, and the run pauses when it is used up
+
+- `vm.set_budget(Some(n))` lets each `run` or `resume` run at most `n` instructions. When they
+  are used up, the call returns the new stop `Stop.Budget`; `run` carries the run on with a fresh
+  budget, or the host drops it. No budget is set by default.
+- Every instruction counts, handlers' clauses and resumed continuations included; an inline host
+  call counts as one. A run paused and carried on behaves exactly as one never paused.
+- A paused run can't be saved (`Unsaveable`); carried on to its next host call, it can.
+- `runner.run_within(text, n)` fails a program that uses up its budget with `OverBudget`, and the
+  example runner takes `--budget N` (`examples/forever.dasm`).
+- Not yet: a budget in the host library's steps.
+
 ## A script starts several host calls and collects their answers as they arrive
 
 - A host can mark `.host` operations as started: performing one starts its work in the host and

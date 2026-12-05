@@ -4,25 +4,41 @@
  *
  *     lughac run examples/run.la -- examples/fact.dasm
  *     lughac run examples/run.la -- --disassemble examples/fact.dasm
+ *     lughac run examples/run.la -- --budget 1000 examples/forever.dasm
+ *
+ * With `--budget N`, the program may run at most N instructions; one that
+ * runs more without stopping is stopped, and never carried on.
  *
  * Exits 0 when the program ran and returned; 1 when its text didn't
- * assemble, it didn't load, or it stopped at a fault; 2 for wrong
- * arguments or a file that can't be read.
+ * assemble, it didn't load, it stopped at a fault or used up its budget;
+ * 2 for wrong arguments or a file that can't be read.
  */
 
 import diesel.assembler;
 import diesel.disassembler;
 import diesel.runner;
 
-const USAGE: string = "usage: run.la [--disassemble] FILE";
+const USAGE: string = "usage: run.la [--disassemble | --budget N] FILE";
+
+/** What the arguments ask for. */
+enum Choice {
+    /** Run the file, within a budget if it has one. */
+    Run(string, Option<i64>),
+    /** Print the file back through the disassembler. */
+    Show(string),
+}
 
 fun main(args: string[], console: Console, fs: Fs): i32 {
-    let (disassembling, file) = match chosen(args) {
+    let choice = match chosen(args) {
         .Some(choice) => choice,
         .None => {
             console.eprintln(USAGE);
             return 2;
         }
+    };
+    let file = match choice {
+        .Run(f, _) => f,
+        .Show(f) => f,
     };
     let text = match fs.cwd().read_only().read_file(file) {
         .Ok(text) => text,
@@ -31,30 +47,39 @@ fun main(args: string[], console: Console, fs: Fs): i32 {
             return 2;
         }
     };
-    if disassembling {
-        return show(console, file, text);
+    match choice {
+        .Show(_) => show(console, file, text),
+        .Run(_, budget) => run(console, file, text, budget),
     }
-    run(console, file, text)
 }
 
 /**
- * Returns what the arguments ask for: whether to disassemble, and the
- * file. `None` for anything else, including an option it doesn't know.
+ * Returns what the arguments ask for. `None` for anything else, including
+ * an option it doesn't know or a budget that isn't a whole number above 0.
  */
-fun chosen(args: string[]): Option<(bool, string)> {
+fun chosen(args: string[]): Option<Choice> {
     // args[0] is the program's own name.
     if args.len == 2 && !args[1].starts_with("--") {
-        return Some((false, args[1]));
+        return Some(Choice.Run(args[1], None));
     }
     if args.len == 3 && args[1] == "--disassemble" && !args[2].starts_with("--") {
-        return Some((true, args[2]));
+        return Some(Choice.Show(args[2]));
+    }
+    if args.len == 4 && args[1] == "--budget" && !args[3].starts_with("--") {
+        return match parse_i64(args[2]) {
+            .Some(n) if n > 0 => Some(Choice.Run(args[3], Some(n))),
+            _ => None,
+        };
     }
     None
 }
 
-/** Runs a program's text, printing its output, then any failure with the file's name. */
-fun run(console: Console, file: string, text: string): i32 {
-    let outcome = runner.run_text(text);
+/** Runs a program's text, within `budget` if it has one, printing its output, then any failure with the file's name. */
+fun run(console: Console, file: string, text: string, budget: Option<i64>): i32 {
+    let outcome = match budget {
+        .Some(n) => runner.run_within(text, n),
+        .None => runner.run_text(text),
+    };
     for line of outcome.output {
         console.println(line);
     }

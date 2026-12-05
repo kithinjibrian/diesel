@@ -103,6 +103,8 @@ public enum Stop {
     Done(Value),
     /** The program called a host function bound to yield, and waits for `resume` with the answer. */
     Call(Call),
+    /** The run used up its budget of instructions; `run` carries it on. */
+    Budget,
 } with Eq
 
 /** A host call the run waits on. */

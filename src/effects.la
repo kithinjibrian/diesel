@@ -1,5 +1,5 @@
 /**
- * How frames come and go: starting a call, finding the handler an
+ * How frames come and go: starting a call and ending one, finding the handler an
  * operation goes to, cutting the frames above it off into a continuation,
  * and putting a continuation's frames back.
  *
@@ -180,4 +180,35 @@ fun reinstate(mut run: Run, k: Continuation, result: u8, v: Value) {
     }
     let top = k.frames[k.frames.len - 1];
     run.stack[base + top.base + k.at as i64] = v;
+}
+
+/** Returns `n` of the running function's registers, from `a` onwards. */
+fun args(run: Run, a: u8, n: u16): Value[] {
+    let base = run.frames[run.frames.len - 1].base;
+    let mut out: Value[] = [];
+    // `load` checked that registers `a` to `a + n - 1` are in the window.
+    for i in 0..n as i64 {
+        out.push(run.stack[base + a as i64 + i]);
+    }
+    out
+}
+
+/**
+ * Ends the running function with `v`. From the entry function, gives `v`
+ * back: the program is done. From any other, its frame and window go, `v`
+ * lands in the caller's register that was waiting for it, and gives `None`.
+ */
+fun leave(l: Loaded, mut run: Run, v: Value): Option<Value> {
+    if run.frames.len == 1 {
+        return Some(v);
+    }
+    let callee = run.frames[run.frames.len - 1];
+    let _ = run.frames.pop();
+    // Lugha arrays have no truncate, so the window goes one register at a time.
+    for _ in 0..l.functions()[callee.function].registers() as i64 {
+        let _ = run.stack.pop();
+    }
+    let caller = run.frames[run.frames.len - 1];
+    run.stack[caller.base + callee.result as i64] = v;
+    None
 }

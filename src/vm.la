@@ -54,6 +54,10 @@ public struct Vm {
     private inline: Logged[],
     /** Whether the program has returned or stopped at a fault: it can't go on. */
     private finished: bool,
+    /** The most instructions each `run` or `resume` may run; `None` for no limit. */
+    private budget: Option<i64>,
+    /** Whether the run stopped on its budget, between host calls. */
+    private paused: bool,
 }
 
 impl Vm {
@@ -92,6 +96,8 @@ impl Vm {
             calls: 0,
             inline: [],
             finished: false,
+            budget: None,
+            paused: false,
         })
     }
 
@@ -120,6 +126,8 @@ impl Vm {
             calls: calls,
             inline: inline,
             finished: false,
+            budget: None,
+            paused: false,
         };
         if waiting {
             // `snapshot` checked that the top frame is just after a `PERFORM`
@@ -145,6 +153,18 @@ impl Vm {
     fun record(mut self, c: Logged) {
         self.inline.push(c);
     }
+
+    /**
+     * Lets each `run` or `resume` from now on run at most `budget`
+     * instructions before it stops with `Budget`; `None` sets no limit. A
+     * budget below 1 is taken as 1, so every call makes progress.
+     */
+    public fun set_budget(mut self, budget: Option<i64>) {
+        self.budget = budget.map(fun(n) = if n < 1 { 1 } else { n });
+    }
+
+    /** Returns whether the run stopped on its budget, between host calls. */
+    fun is_paused(self): bool = self.paused;
 
     /** Returns the host call the run waits on, if it waits on one. */
     public fun waiting(self): Option<Call> = match self.waiting {
@@ -190,8 +210,9 @@ impl Vm {
     fun is_finished(self): bool = self.finished;
 
     /**
-     * Runs the program until its entry function returns or it calls a host
-     * function bound to yield.
+     * Runs the program until its entry function returns, it calls a host
+     * function bound to yield, or it uses up its budget. After a `Budget`
+     * stop, carries the run on where it paused.
      *
      * Errors: a `RunError` naming the function, the instruction and the
      * `Fault` when an instruction can't do its work; `StillWaiting` when a
@@ -247,9 +268,20 @@ impl Vm {
         RunError { function: frame.function as i64, at: frame.ip, fault: fault }
     }
 
-    /** The fetch-decode-execute loop, until the end, a yielding host call or a fault. */
+    /** The fetch-decode-execute loop, until the end, a yielding host call, a fault or the budget. */
     fun go(mut self): Result<Stop, RunError> {
+        self.paused = false;
+        // Counted here, not kept: each `run` or `resume` gets the whole budget.
+        let mut ran: i64 = 0;
         loop {
+            match self.budget {
+                .Some(n) if ran == n => {
+                    self.paused = true;
+                    return Ok(Stop.Budget);
+                }
+                _ => {}
+            }
+            ran += 1;
             let top = self.run.frames.len - 1;
             let frame = self.run.frames[top];
             let f = self.program.functions()[frame.function];
@@ -331,7 +363,7 @@ impl Vm {
             }
             .Handle(a, h) => {
                 let body = self.program.handlers()[h].body;
-                let args = self.args(a, self.program.functions()[body].params());
+                let args = effects.args(self.run, a, self.program.functions()[body].params());
                 self.enter(body, args, a, h as i64)?;
             }
             .Resume(a) => {
@@ -353,7 +385,7 @@ impl Vm {
         let declared = self.program.ops()[op];
         match effects.handler_for(self.program, self.run, op) {
             .Some((at, clause)) => {
-                let args = self.args(a, declared.params);
+                let args = effects.args(self.run, a, declared.params);
                 let l = self.program;
                 effects.divert(l, mut self.run, at, clause, a, args);
                 Ok(Step.Next)
@@ -402,17 +434,12 @@ impl Vm {
     /** Builds call `seq` of host operation `op`, with the arguments in the running function's `a` onwards. */
     fun call_for(self, a: u8, op: u16, seq: i64): Call {
         let declared = self.program.ops()[op];
-        Call { seq: seq, op: op, name: declared.name, args: self.args(a, declared.params) }
-    }
-
-    /** Returns `n` of the running function's registers, from `a` onwards. */
-    fun args(self, a: u8, n: u16): Value[] {
-        let mut out: Value[] = [];
-        // `load` checked that registers `a` to `a + n - 1` are in the window.
-        for i in 0..n as i64 {
-            out.push(self.run.stack[self.base() + a as i64 + i]);
+        Call {
+            seq: seq,
+            op: op,
+            name: declared.name,
+            args: effects.args(self.run, a, declared.params),
         }
-        out
     }
 
     /**
@@ -424,7 +451,7 @@ impl Vm {
      * the VM allows.
      */
     fun call(mut self, a: u8, callee: u16): Result<(), Fault> {
-        let args = self.args(a, self.program.functions()[callee].params());
+        let args = effects.args(self.run, a, self.program.functions()[callee].params());
         self.enter(callee, args, a, -1)
     }
 
@@ -434,24 +461,13 @@ impl Vm {
         effects.enter(l, mut self.run, self.frame_limit, callee, args, result, handler)
     }
 
-    /**
-     * Ends the running function with `v`. From the entry function, the
-     * program is done; from any other, its frame and window go, and `v`
-     * lands in the caller's register that was waiting for it.
-     */
+    /** Ends the running function with `v`, as `effects.leave` does: from the entry, the program is done. */
     fun ret(mut self, v: Value): Step {
-        if self.run.frames.len == 1 {
-            return Step.Done(v);
+        let l = self.program;
+        match effects.leave(l, mut self.run, v) {
+            .Some(done) => Step.Done(done),
+            .None => Step.Next,
         }
-        let callee = self.run.frames[self.run.frames.len - 1];
-        let _ = self.run.frames.pop();
-        // Lugha arrays have no truncate, so the window goes one register at a time.
-        for _ in 0..self.program.functions()[callee.function].registers() as i64 {
-            let _ = self.run.stack.pop();
-        }
-        // The caller's frame is on top again, so `set` writes into its window.
-        self.set(callee.result, v);
-        Step.Next
     }
 
     /** Returns where the running function's registers start in the stack. */

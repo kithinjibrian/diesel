@@ -27,6 +27,8 @@ public enum Failure {
     Running(RunError),
     /** The program called a host function; holds its name. The runner answers none. */
     Unanswered(string),
+    /** The program used up its budget of instructions; holds it. The runner never carries on. */
+    OverBudget(i64),
 } with Eq
 
 impl Display for Failure {
@@ -35,6 +37,7 @@ impl Display for Failure {
         .Loading(e) => "{e}",
         .Running(e) => "{e}",
         .Unanswered(name) => "the program called host function \"{name}\", and this runner answers none",
+        .OverBudget(n) => "ran {n} instructions without stopping",
     };
 }
 
@@ -56,14 +59,31 @@ public struct Outcome {
  * A program that doesn't assemble or load prints nothing; one that faults
  * keeps the lines it printed before the fault.
  */
-public fun run_text(text: string): Outcome = match prepared(text) {
+public fun run_text(text: string): Outcome = run_with(text, None);
+
+/**
+ * Runs a program's text as `run_text` does, letting it run at most
+ * `budget` instructions (below 1 taken as 1); using them up is the
+ * failure `OverBudget`.
+ */
+public fun run_within(text: string, budget: i64): Outcome = run_with(
+    text,
+    // As the VM does, so the failure names the budget it ran.
+    Some(if budget < 1 { 1 } else { budget }),
+);
+
+/** Runs a program's text as `run_text` does, under `budget` if it has one. */
+fun run_with(text: string, budget: Option<i64>): Outcome = match prepared(text) {
     .Err(failure) => Outcome { output: [], result: Err(failure) },
     .Ok(loaded) => {
         // Every declared function yields, so binding can't fail.
         let mut machine = Vm.new(loaded, bind.yield_all(loaded)).unwrap();
+        machine.set_budget(budget);
         let result: Result<Value, Failure> = match machine.run() {
             .Ok(.Done(v)) => Ok(v),
             .Ok(.Call(c)) => Err(Failure.Unanswered(c.name)),
+            // Only a budget pauses a run, so `budget` is set here.
+            .Ok(.Budget) => Err(Failure.OverBudget(budget.unwrap_or(0))),
             .Err(e) => Err(Failure.Running(e)),
         };
         Outcome { output: machine.output(), result: result }

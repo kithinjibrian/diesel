@@ -76,6 +76,10 @@ public fun save(machine: Vm): Result<u8[], Fault> {
     if machine.is_finished() {
         return Err(Fault.Finished);
     }
+    // A saved run is one not started or waiting at a call; a pause between calls is neither.
+    if machine.is_paused() {
+        return Err(Fault.Unsaveable("the run paused on its budget, between host calls"));
+    }
     // Running doesn't limit how deep continuations nest; reading them back must.
     if machine.stack().iter().any(fun(v) = continuation_depth(v) > MAX_DEPTH) {
         return Err(Fault.Unsaveable("continuations nested over {MAX_DEPTH} deep"));
