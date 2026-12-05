@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## A host calls a script's function by name, as a run of its own
+
+- `Vm.calling(l, b, name, args)` makes a run that starts at function `name` with `args`; it waits
+  on the host, saves, takes a budget and replays as any run. A name it doesn't know, the wrong
+  number of arguments, or an argument a host may not give is a `CallError`.
+- `host.call(…)` does the same in the host library (`Refusal.Call` on an error), and the example
+  host takes `call PROGRAM RUN NAME [ARG…]` (`examples/orders.dasm`).
+- The call log records where its run started, by name, so a run rebuilt from its log, or moved to
+  a changed script, starts at the same function. Call logs are format 4; format 3 is refused.
+- A saved run may start at any function; saved runs keep their format.
+- `Step`, `Waiting` and `Refusal` moved from `diesel.host` to `diesel.steps`: import them from
+  there.
+- Not yet: function values handed to the host, and calls into a running VM.
+
 ## A register can hold a function, with some of its arguments bound
 
 - `FUNC rA, name` puts a function in a register; `BIND rA, rB, n` binds its next `n` arguments,

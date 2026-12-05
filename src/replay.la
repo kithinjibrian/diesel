@@ -75,10 +75,16 @@ public fun replay(program: Loaded, b: Bindings, log: CallLog): Replayed {
         }
     };
     // Every function yields until the log runs out, so each call stops and
-    // is answered from the log, and no closure runs for a call it holds.
-    let mut m = match Vm.new(program, bind.yield_all(program)) {
-        .Ok(machine) => machine,
-        .Err(_) => {
+    // is answered from the log, and no closure runs for a call it holds. The
+    // run starts where the log says, by name, which a changed program keeps.
+    let all = bind.yield_all(program);
+    let made = match log.start {
+        .Some(s) => Vm.calling(program, all, s.name, s.args).ok(),
+        .None => Vm.new(program, all).ok(),
+    };
+    let mut m = match made {
+        .Some(machine) => machine,
+        .None => {
             return diverged(0, log, None, None);
         }
     };

@@ -55,6 +55,16 @@ impl Loaded {
     /** Returns the program's fingerprint, which names it in saved runs. */
     public fun fingerprint(self): u8[] = self.fingerprint;
 
+    /** Returns the number of the function named `name`, if one is. */
+    fun number_of(self, name: string): Option<u16> {
+        for n in 0..self.names.len {
+            if self.names[n] == name && n < self.functions.len {
+                return Some(n.truncate<u16>());
+            }
+        }
+        None
+    }
+
     /** Returns function `n`'s name, for a message: `function N` when it has none. */
     fun name_of(self, n: u16): string = if (n as i64) < self.names.len && self.names[n] != "" {
         self.names[n]

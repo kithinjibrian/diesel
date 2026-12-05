@@ -1,6 +1,7 @@
 import diesel.async_calls { Async };
 import diesel.bind { Bindings };
-import diesel.host { Refusal };
+import diesel.host;
+import diesel.steps { Refusal };
 import diesel.runner;
 import diesel.snapshot;
 import diesel.stops { Fault, Stop };
@@ -197,6 +198,6 @@ fun continuations_nested_over_32_deep_cant_be_saved() {
     assert_eq("{f}", "the run can't be saved: continuations nested over 32 deep");
     assert_eq(
         host.start(nesting(33), wait_yields(), Timers.new(), Async.new(), 0),
-        host.Step.Refused(Refusal.Unsaveable("continuations nested over 32 deep")),
+        steps.Step.Refused(Refusal.Unsaveable("continuations nested over 32 deep")),
     );
 }

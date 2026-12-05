@@ -7,6 +7,7 @@
  */
 
 import value { Value };
+import bind { BindError };
 
 /** Where a running program stopped, and why. */
 public struct RunError {
@@ -115,6 +116,27 @@ public enum Stop {
     /** The run used up its budget of instructions; `run` carries it on. */
     Budget,
 } with Eq
+
+/** Why a host can't start a run at the function it named. */
+public enum CallError {
+    /** The bindings don't fit the program. */
+    Binding(BindError),
+    /** No function has the name; holds it. */
+    NoFunction(string),
+    /** Not as many arguments as the function takes; holds its name, how many it takes and how many were given. */
+    Arity(string, u16, i64),
+    /** An argument breaks a rule values keep; holds the function's name and the rule. */
+    BadArgument(string, string),
+} with Eq
+
+impl Display for CallError {
+    fun show(self): string = match self {
+        .Binding(e) => "{e}",
+        .NoFunction(name) => "the program has no function named {name}",
+        .Arity(name, takes, given) => "{name} takes {takes} arguments, but was given {given}",
+        .BadArgument(name, why) => "an argument to {name} can't be a value: {why}",
+    };
+}
 
 /** A host call the run waits on. */
 public struct Call {

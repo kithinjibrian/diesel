@@ -19,7 +19,8 @@
  *   `fingerprint`;
  * - `call_log` records every host call a run makes and its answer;
  * - `host` keeps a run and its call log together for a host: starting a
- *   program, and carrying a saved run on with an answer;
+ *   program, or calling one of its functions, and carrying a saved run on
+ *   with an answer; `steps` holds what it gives back;
  * - `timers` holds the deadlines a host gives yielding calls, and
  *   `async_calls` the calls it starts and the one that collects them;
  *   `overdue` says which deadline a waiting run is answered by, and when;

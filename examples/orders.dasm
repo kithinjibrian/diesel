@@ -1,0 +1,25 @@
+; on_order is for the host to call with an order: it asks the host to
+; approve the quantity, then says so. main does nothing.
+;
+;   lughac run examples/host.la -- call examples/orders.dasm w on_order '{"id": 7, "qty": 2}'
+
+.host approve 1
+
+.function main 0 1
+    RETNIL
+
+.function on_order 1 4          ; the order in r0
+    LOADK   r1, "qty"
+    GETF    r1, r0, r1
+    PERFORM r1, approve         ; waits for the host's answer
+    JMPF    r1, refused
+    LOADK   r1, "id"
+    GETF    r1, r0, r1
+    STR     r1, r1
+    LOADK   r2, "order "
+    CONCAT  r1, r2, r1
+    LOADK   r2, " approved"
+    CONCAT  r1, r1, r2
+    PRINT   r1
+refused:
+    RETNIL

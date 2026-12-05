@@ -37,8 +37,16 @@ impl Display for LogError {
 /** Says which call waits, for an error's sentence. */
 fun waits(next: i64): string = if next < 0 { "no call waits" } else { "call {next} waits" };
 
+/** Where a run started, when not at the entry: the function the host called, and its arguments. */
+public struct Start {
+    public name: string,
+    public args: Value[],
+} with Eq
+
 /** A run's host calls, in the order it made them. */
 public struct CallLog {
+    /** Where the run started: `None` for the entry, or the function the host called. */
+    public start: Option<Start>,
     /** Every call answered, its place in the list its `seq`. */
     public calls: Logged[],
     /**
@@ -57,7 +65,19 @@ public struct CallLog {
 
 impl CallLog {
     /** Returns an empty log. */
-    public fun new(): Self = Self { calls: [], began: [], waiting: None, waiting_since: 0 };
+    public fun new(): Self = Self {
+        start: None,
+        calls: [],
+        began: [],
+        waiting: None,
+        waiting_since: 0,
+    };
+
+    /** Returns an empty log of a run the host started at function `name` with `args`. */
+    public fun calling(name: string, args: Value[]): Self = Self {
+        start: Some(Start { name: name, args: args }),
+        ..CallLog.new(),
+    };
 
     /** Adds an inline call, answered already: one `Vm.take_calls` gave. */
     public fun add(mut self, c: Logged) {
@@ -122,6 +142,14 @@ impl CallLog {
     public fun save(self): u8[] {
         let mut out = MAGIC.to_bytes();
         out.push(VERSION);
+        match self.start {
+            .None => out.push(0),
+            .Some(s) => {
+                out.push(1);
+                put_text(mut out, s.name);
+                put_values(mut out, s.args);
+            }
+        }
         put_len(mut out, self.calls.len);
         for n in 0..self.calls.len {
             let c = self.calls[n];
@@ -148,7 +176,7 @@ impl CallLog {
 /** The first bytes of every saved call log. */
 const MAGIC: string = "DSLC";
 /** The format this module writes and reads. */
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 /** Adds a count, then each value. */
 fun put_values(mut out: u8[], vs: Value[]) {
@@ -205,6 +233,16 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
     if version != VERSION {
         return Err(LogRestoreError.UnknownVersion(version));
     }
+    let start = match read(r.byte())? {
+        0 => None,
+        1 => {
+            let name = read(r.text())?;
+            Some(Start { name: name, args: get_values(mut r)? })
+        }
+        t => {
+            return Err(LogRestoreError.BadTag("the run's start", t));
+        }
+    };
     let mut calls: Logged[] = [];
     let mut began: i64[] = [];
     for _ in 0..read(r.len())? {
@@ -237,7 +275,7 @@ public fun restore(saved: u8[]): Result<CallLog, LogRestoreError> {
         }
         _ => {}
     }
-    Ok(CallLog { calls: calls, began: began, waiting: waiting, waiting_since: since })
+    Ok(CallLog { start: start, calls: calls, began: began, waiting: waiting, waiting_since: since })
 }
 
 /** Reads a count, then that many values. */

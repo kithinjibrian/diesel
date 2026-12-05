@@ -1,6 +1,7 @@
 import diesel.async_calls { Async };
 import diesel.bind { Bindings };
-import diesel.host { Step, Waiting, Refusal };
+import diesel.host;
+import diesel.steps { Step, Waiting, Refusal };
 import diesel.runner;
 import diesel.stops { Call };
 import diesel.timers { Timers, TimerError };

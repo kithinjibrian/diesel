@@ -19,104 +19,70 @@
  */
 
 import bind { Bindings, BindError };
-import call_log { CallLog, LogError, LogRestoreError };
+import call_log { CallLog, LogError, LogRestoreError, Start };
 import load { Loaded };
 import replay { Replayed, Divergence };
 import runner { Outcome, Failure };
 import snapshot;
-import stops { Stop, RunError, Call };
+import stops { Stop, RunError, Call, CallError };
 import timers { Timers, TimerError };
 import async_calls { Async, AsyncError };
 import overdue { next_of, collecting };
 import value { Value, broken };
 import vm { Vm };
-
-/** A host call that waits for its answer, with the run and its log saved. */
-public struct Waiting {
-    /** The call: its place, its function's name and its arguments. */
-    public call: Call,
-    /** The run, saved: keep it, then give it to `answer`. */
-    public run: u8[],
-    /** The call log, saved: keep it before the run. */
-    public log: u8[],
-    /** The lines printed since the run started or was restored. */
-    public printed: string[],
-    /** Why the saved run couldn't be read, when it was rebuilt from its log; empty otherwise. */
-    public rebuilt: string,
-    /** When the call's timer answers it, in seconds since 1970; -1 when it has none. */
-    public due: i64,
-    /** The started calls not yet answered, in order; answer one by its number. */
-    public pending: Call[],
-} with Eq
-
-/** Why a host refused to go on; nothing changed, and there is nothing to save. */
-public enum Refusal {
-    /** The answer can't be recorded: the call isn't the one waiting. */
-    Log(LogError),
-    /** The saved call log can't be restored. */
-    LogRestoring(LogRestoreError),
-    /** The program didn't assemble or load. */
-    Failed(Failure),
-    /** The bindings don't fit the program. */
-    Binding(BindError),
-    /** The run's past doesn't fit the program. */
-    Diverged(Divergence),
-    /** The answer breaks a rule values keep; holds which. */
-    BadAnswer(string),
-    /** The deadlines don't fit the program or its bindings. */
-    Timer(TimerError),
-    /** The started calls and collector don't fit the program, its bindings or its deadlines. */
-    Async(AsyncError),
-    /** The run waits on the collector, and the call answered isn't a started one in flight; holds its number. */
-    NotStarted(i64),
-    /** The run reached a wait it can't be saved at, such as one holding a continuation; holds why. */
-    Unsaveable(string),
-} with Eq
-
-impl Display for Refusal {
-    fun show(self): string = match self {
-        .Log(e) => "{e}",
-        .LogRestoring(e) => "{e}",
-        .Failed(f) => "{f}",
-        .Binding(e) => "{e}",
-        .Diverged(d) => "this run doesn't fit the program {d}",
-        .BadAnswer(why) => "the answer can't be a value: {why}",
-        .Timer(e) => "{e}",
-        .Async(e) => "{e}",
-        .NotStarted(seq) => "call {seq} isn't a started call waiting for its answer",
-        .Unsaveable(why) => "the run waits, but can't be saved: {why}",
-    };
-}
-
-/** Where a run has got to. */
-public enum Step {
-    /** A host call waits for its answer. */
-    Waiting(Waiting),
-    /** The run returned or failed; nothing is saved. */
-    Ended(Outcome),
-    /** The host refused to go on. */
-    Refused(Refusal),
-} with Eq
+import steps { Step, Waiting, Refusal };
 
 /**
  * Assembles, loads and runs a program with bindings `b`, deadlines `t`
  * and started calls `a`, at time `now`, until it ends or a call waits.
  */
-public fun start(text: string, b: Bindings, t: Timers, a: Async, now: i64): Step {
+public fun start(text: string, b: Bindings, t: Timers, a: Async, now: i64): Step = begin(
+    text,
+    b,
+    t,
+    a,
+    None,
+    now,
+);
+
+/**
+ * Starts a run at function `name` of a program, with `args`, as `start`
+ * starts one at the entry: a call from the host into the script. `answer`,
+ * `tick` and `check` carry it on as any run.
+ */
+public fun call(
+    text: string,
+    b: Bindings,
+    t: Timers,
+    a: Async,
+    name: string,
+    args: Value[],
+    now: i64,
+): Step = begin(text, b, t, a, Some(Start { name: name, args: args }), now);
+
+/** Starts a run at the entry, or where `from` says, and runs it until it ends or a call waits. */
+fun begin(text: string, b: Bindings, t: Timers, a: Async, from: Option<Start>, now: i64): Step {
     let loaded = match prepared(text, b, t, a) {
         .Ok(l) => l,
         .Err(r) => {
             return Step.Refused(r);
         }
     };
-    let mut machine = match Vm.new(loaded, b) {
+    let (made, log) = match from {
+        .None => (Vm.new(loaded, b).map_err(fun(e) = Refusal.Binding(e)), CallLog.new()),
+        .Some(s) => (
+            Vm.calling(loaded, b, s.name, s.args).map_err(fun(e) = Refusal.Call(e)),
+            CallLog.calling(s.name, s.args),
+        ),
+    };
+    let mut machine = match made {
         .Ok(m) => m,
-        .Err(e) => {
-            return Step.Refused(Refusal.Binding(e));
+        .Err(r) => {
+            return Step.Refused(r);
         }
     };
     let stop = machine.run();
-    go(machine, CallLog.new(), 0, stop, t, a, now)
+    go(machine, log, 0, stop, t, a, now)
 }
 
 /** Returns a program's text loaded, checked against bindings `b`, deadlines `t` and started calls `a`. */
@@ -310,13 +276,25 @@ fun restored(
     }
 }
 
-/** Whether a restored run is where its log says: at the call after every one the log and the run hold. */
-fun at_log(m: Vm, log: CallLog): bool = match m.waiting() {
+/**
+ * Whether a restored run is where its log says: started where the log
+ * started it, and at the call after every one the log and the run hold.
+ */
+fun at_log(m: Vm, log: CallLog): bool = started_as_logged(m, log) && match m.waiting() {
     .Some(c) => c.seq == log.calls.len + m.inline().len && (log.waiting.is_none() || log.waiting == Some(
         c,
     )),
     .None => log.calls.len == 0 && log.waiting.is_none(),
 };
+
+/** Whether a restored run's first frame runs the function its log started it at. */
+fun started_as_logged(m: Vm, log: CallLog): bool {
+    let (l, first) = (m.program(), m.frames()[0].function);
+    match log.start {
+        .None => first == l.entry(),
+        .Some(s) => l.number_of(s.name) == Some(first),
+    }
+}
 
 /** `step`, noting on a wait that its saved run was rebuilt, and why. */
 fun noted(step: Step, rebuilt: string): Step = match step {

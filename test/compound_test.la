@@ -3,6 +3,7 @@ import diesel.assembler;
 import diesel.bytes;
 import diesel.disassembler;
 import diesel.host;
+import diesel.steps;
 import diesel.bind;
 import diesel.call_log;
 import diesel.load { Loaded };
@@ -331,7 +332,7 @@ fun order_fields(v2: bool): string {
 /** Bindings that yield every host function a program's text declares. */
 fun yielding(text: string): bind.Bindings = bind.yield_all(runner.prepared(text).unwrap());
 
-fun waiting(s: host.Step): host.Waiting = match s {
+fun waiting(s: steps.Step): steps.Waiting = match s {
     .Waiting(w) => w,
     other => panic("expected a wait, got {other.debug()}"),
 };

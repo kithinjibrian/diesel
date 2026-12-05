@@ -17,8 +17,9 @@ Open questions have no number; a question gets the next decision number when it 
 ### The instruction set, still to settle
 
 - **Tail calls:** a call that replaces the frame making it.
-- **Calls from the host into the script:** a host calling a script's function, while the VM is
-  stopped or from inside an inline host function.
+- **Callbacks and reentrant calls:** a script handing the host a function value to call later
+  (which names a function by number, so a changed script must check it again), and an inline
+  host function calling back into the running VM.
 
 ---
 
@@ -1519,3 +1520,25 @@ restore, and never crosses to the host.
 captured variables compiles them to a handler's state or passes them explicitly.
 
 **Rules out, for now:** shared mutable cells, function values to or from the host, and tail calls.
+
+### 56. A host calls a script's function by name, as a run of its own
+
+**Decision:** `Vm.calling(l, b, name, args)` and `host.call` start a run at the function a host
+names, with exactly as many arguments as it takes, each a value a host may give. The run is like
+any other: it calls the host, waits, saves, takes a budget, is rebuilt from its log and moves to a
+changed script. The call log records where the run started (`Start { name, args }`, `None` for the
+entry), by name; logs are format 4. A saved run's first frame may run any function, and one not yet
+started holds the start's arguments in its parameters; saved runs keep their format.
+
+**Why:**
+- **A script has no global state:** everything lives in frames and values, so a call needs nothing
+  from a paused run, and a fresh run is the whole of it.
+- **By name, in the log:** the log rebuilds a run and moves it to a changed script, where a
+  function's number may change but its name is what the host called.
+- **Arguments are checked as answers are,** since they come from the host.
+
+**The trade:** a call can't share state with another run except through the host, which is the
+point.
+
+**Rules out, for now:** function values handed to the host, and calls into a running VM; both stay
+open.

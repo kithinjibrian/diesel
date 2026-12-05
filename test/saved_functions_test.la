@@ -145,8 +145,8 @@ fun the_call_log_never_reads_a_function_value() {
     let mut log = CallLog.new();
     log.add(Logged { name: "wait", args: [], answer: Value.Int(1) });
     let mut b = log.save();
-    // The answer's tag: after the header (9 bytes), "wait" (8) and the argument count (4).
-    let answer = 9 + 8 + 4;
+    // The answer's tag: after the header (10 bytes), "wait" (8) and the argument count (4).
+    let answer = 10 + 8 + 4;
     assert_eq(b[answer], 3);
     b[answer] = 9;
     assert_eq(call_log.restore(b), Err(LogRestoreError.BadTag("a value", 9)));

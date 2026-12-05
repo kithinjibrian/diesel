@@ -237,9 +237,32 @@ match vm.run()? {
 - `snapshot.save(vm)` and `snapshot.restore(l, b, bytes)` keep a run waiting at a call; closures
   are never saved, so the host binds again on restore. Continuations are saved with the run and
   checked frame by frame on restore; nested over 32 deep, `save` gives `Unsaveable`.
-- The `host` module keeps a run and its call log together: `start`, `answer`, `tick` (with
-  deadlines from `Timers`) and `check`. A run whose file is lost or behind is rebuilt by replaying
-  its log, and no host function is called again for a call the log holds.
+- The `host` module keeps a run and its call log together: `start`, `call`, `answer`, `tick`
+  (with deadlines from `Timers`) and `check`, giving back a `steps.Step`. A run whose file is lost
+  or behind is rebuilt by replaying its log, and no host function is called again for a call the
+  log holds.
+
+## Calling a script's function from the host
+
+A script has no global state, so a host calls one of its functions as a run of its own, started
+at that function with the host's arguments instead of at the entry:
+
+```lugha
+let mut vm = Vm.calling(l, b, "on_order", [order])?;   // or host.call(text, b, t, a, "on_order", [order], now)
+match vm.run()? {
+    .Done(v) => ...,                                    // what on_order returned
+    .Call(c) => ...,                                    // it waits on the host, as any run can
+}
+```
+
+- The function is found by its name, and must be given exactly as many arguments as it takes,
+  each a value a host may give: otherwise `CallError` (`NoFunction`, `Arity`, `BadArgument`).
+- The run waits, saves, takes a budget, and is rebuilt from its log like any other. The log
+  records where it started, by name, so a run moved to a changed script starts at the same
+  function; a script without it diverges.
+- With the example host: `call PROGRAM RUN NAME [ARG…]` (`examples/orders.dasm`).
+- A script can't hand the host a function value to call later, and an inline host function can't
+  call back into the running VM, yet.
 
 ## Several host calls at once
 

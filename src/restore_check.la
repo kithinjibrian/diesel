@@ -38,9 +38,6 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
         return Err("it has {frames.len} frames, but needs 1 to {limit}");
     }
     let functions = program.functions();
-    if frames[0].function != program.entry() {
-        return Err("its first frame doesn't run the entry function");
-    }
     let mut end: i64 = 0;
     for i in 0..frames.len {
         let f = frames[i];
@@ -71,12 +68,19 @@ fun check(program: Loaded, bindings: Binding[], s: Saved): Result<(), string> {
     check_inline(program, s)?;
     let top = frames[frames.len - 1];
     if !s.waiting {
-        let fresh = frames.len == 1 && top.ip == 0 && s.output.len == 0 && s.calls == 0 && stack.iter().all(
-            fun(v) = v == Value.Nil,
-        );
+        // A run may start at any function the host calls, its arguments in its parameters.
+        let params = functions[top.function].params() as i64;
+        let mut fresh = frames.len == 1 && top.ip == 0 && s.output.len == 0 && s.calls == 0;
+        for k in 0..stack.len {
+            fresh = fresh && if k < params {
+                value.broken(stack[k]).is_none()
+            } else {
+                stack[k] == Value.Nil
+            };
+        }
         if !fresh {
             return Err(
-                "a run not yet started must be at its first instruction, with every register nil",
+                "a run not yet started must be at its first instruction, with its parameters values a host may give and every other register nil",
             );
         }
         return Ok(());

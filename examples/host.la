@@ -4,6 +4,7 @@
  * while it waits, and no call is answered twice.
  *
  *     lughac run examples/host.la -- start PROGRAM RUN
+ *     lughac run examples/host.la -- call PROGRAM RUN NAME [ARG…]
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ VALUE
  *     lughac run examples/host.la -- answer PROGRAM RUN SEQ error REASON
  *     lughac run examples/host.la -- tick PROGRAM RUN
@@ -15,7 +16,9 @@
  * SEQ its answer: VALUE (true, false, nil, an integer, "text", or JSON for
  * a record or an array), or `error` with a reason, which the program sees
  * as an error value. It then carries on the same way; answering a call
- * twice is refused. When the run ends, both files are removed.
+ * twice is refused. When the run ends, both files are removed. `call`
+ * starts the run at function NAME instead of the entry, with each ARG,
+ * written as an answer's VALUE is, as an argument.
  *
  * Deadlines come from DIESEL_TIMERS, a space-separated list: `NAME=SECONDS`
  * answers a call of NAME `error: timed out` that long after it starts
@@ -52,21 +55,23 @@
 
 import diesel.async_calls { Async };
 import diesel.bind { Bindings };
-import diesel.host { Step, Waiting, Check };
+import diesel.host { Check };
+import diesel.steps { Step, Waiting };
 import diesel.runner { Outcome };
 import diesel.json_values;
 import diesel.timers { Timers };
 import diesel.value { Value };
 
-const USAGE: string = "usage: host.la start PROGRAM RUN | answer PROGRAM RUN SEQ (VALUE | error REASON) | tick PROGRAM RUN | check PROGRAM RUN";
+const USAGE: string = "usage: host.la start PROGRAM RUN | call PROGRAM RUN NAME [ARG…] | answer PROGRAM RUN SEQ (VALUE | error REASON) | tick PROGRAM RUN | check PROGRAM RUN";
 
 fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 {
     // args[0] is the program's own name.
     let starting = args.len == 4 && args[1] == "start";
+    let calling = args.len >= 5 && args[1] == "call";
     let answering = (args.len == 6 || args.len == 7) && args[1] == "answer";
     let ticking = args.len == 4 && args[1] == "tick";
     let checking = args.len == 4 && args[1] == "check";
-    if !starting && !answering && !ticking && !checking {
+    if !starting && !calling && !answering && !ticking && !checking {
         console.eprintln(USAGE);
         return 2;
     }
@@ -106,12 +111,25 @@ fun main(args: string[], console: Console, fs: Fs, clock: Clock, env: Env): i32 
         .Err(_) => Bindings.new(),
     };
     let saved_log = dir.read_bytes("{run}.log").ok();
-    if starting {
+    if starting || calling {
         if saved_log.is_some() {
             console.eprintln("{run}: a run of that name exists already");
             return 1;
         }
-        return keep(console, dir, program, run, host.start(text, b, t, a, now));
+        if starting {
+            return keep(console, dir, program, run, host.start(text, b, t, a, now));
+        }
+        let mut given: Value[] = [];
+        for k in 5..args.len {
+            match value_of(args[k]) {
+                .Some(v) => given.push(v),
+                .None => {
+                    console.eprintln("call: \"{args[k]}\" isn't a value");
+                    return 2;
+                }
+            }
+        }
+        return keep(console, dir, program, run, host.call(text, b, t, a, args[4], given, now));
     }
     let log = match saved_log {
         .Some(l) => l,

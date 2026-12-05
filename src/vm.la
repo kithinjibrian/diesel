@@ -15,7 +15,7 @@
 import value { Value, broken };
 import load { Loaded };
 import bind { Binding, Bindings, BindError };
-import stops { RunError, Fault, Stop, Call, Logged, Frame };
+import stops { RunError, Fault, Stop, Call, Logged, Frame, CallError };
 import host_calls { HostCalls };
 import instr { Instr };
 import compound;
@@ -75,20 +75,61 @@ impl Vm {
      */
     public fun with_frame_limit(l: Loaded, b: Bindings, limit: i64): Result<Self, BindError> {
         let bindings = bind.resolve(l, b)?;
-        let entry = l.functions()[l.entry()];
-        Ok(Self {
+        Ok(Vm.starting(l, bindings, limit, l.entry(), []))
+    }
+
+    /**
+     * Returns a VM ready to run function `name` with `args` as its
+     * parameters, every other register `nil`: a call from the host into
+     * the script, as a run of its own. It runs, stops and saves as one
+     * from the entry does, and `Done` holds what `name` returned.
+     *
+     * Errors: a `CallError` when the bindings don't fit, no function has
+     * that name, it takes another number of arguments, or one of them
+     * breaks a rule values keep.
+     */
+    public fun calling(
+        l: Loaded,
+        b: Bindings,
+        name: string,
+        args: Value[],
+    ): Result<Self, CallError> {
+        let bindings = bind.resolve(l, b).map_err(fun(e) = CallError.Binding(e))?;
+        let f = l.number_of(name).ok_or(CallError.NoFunction(name))?;
+        let takes = l.functions()[f].params();
+        if args.len != takes as i64 {
+            return Err(CallError.Arity(name, takes, args.len));
+        }
+        for v of args {
+            match broken(v) {
+                .Some(why) => {
+                    return Err(CallError.BadArgument(name, why));
+                }
+                .None => {}
+            }
+        }
+        Ok(Vm.starting(l, bindings, FRAME_LIMIT, f, args))
+    }
+
+    /** Returns a VM ready to run function `f` with `args` in its first registers. */
+    fun starting(l: Loaded, bindings: Binding[], limit: i64, f: u16, args: Value[]): Self {
+        let mut stack = [Value.Nil; l.functions()[f].registers() as i64];
+        for k in 0..args.len {
+            stack[k] = args[k];
+        }
+        Self {
             program: l,
             host: HostCalls.new(bindings),
             run: Run {
-                frames: [Frame { function: l.entry(), ip: 0, base: 0, result: 0, handler: -1 }],
-                stack: [Value.Nil; entry.registers() as i64],
+                frames: [Frame { function: f, ip: 0, base: 0, result: 0, handler: -1 }],
+                stack: stack,
             },
             output: [],
             frame_limit: if limit < 1 { 1 } else { limit },
             finished: false,
             budget: None,
             paused: false,
-        })
+        }
     }
 
     /**
