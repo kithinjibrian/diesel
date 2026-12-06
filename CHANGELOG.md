@@ -2,6 +2,14 @@
 
 What each finished piece of work changed, newest first.
 
+## Other packages can build, load and run programs
+
+- `lower`, `load`, `runner`, `host.host`, `host.bind`, `json_values`, `assembler` and
+  `disassembler` are opened to other packages, so `import diesel.ir.lower;` and the other paths
+  the guides use work outside diesel. Before, another package could import diesel's types but no
+  function that builds, loads or runs a program.
+- Every other module stays internal. The types stay where they were: `import diesel { Bindings };`.
+
 ## An IR that front ends build and diesel lowers to bytecode
 
 - A front end builds a tree (`Module`, `Fn`, `Expr`) and `lower.lower` turns it into a program

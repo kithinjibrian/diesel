@@ -1,0 +1,14 @@
+/**
+ * The types of the modules `lib.la` opens whole, re-exported so `lib.la`
+ * can name them too.
+ *
+ * A file can import a module only once, so `lib.la` can't both open a
+ * module and name its types. It opens the module and takes the types from
+ * here.
+ */
+
+public import host.bind { Binding, Bindings };
+public import host.host { Check };
+public import ir.lower { LowerError };
+public import program.load { LoadError, Loaded, Problem };
+public import runner { Failure, Outcome };

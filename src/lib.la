@@ -27,29 +27,49 @@
  *   `error`; `disassembler` prints a program back; `names` says which
  *   words are names, for both.
  * - `runner` assembles, loads and runs a program's text in one call.
+ * - `opened` re-exports the types of modules this file opens whole.
  *
  * The types a host uses are re-exported here, so `import diesel { Vm,
- * Bindings, Value };` reaches them; a module's functions are reached
- * through its own path, such as `import diesel.host.host;`.
+ * Bindings, Value };` reaches them. The modules whose functions a host or
+ * a front end calls are opened whole, so another package reaches them
+ * through their own path, such as `import diesel.host.host;`. Every other
+ * module stays internal.
  */
 
 public import asm.error { AsmError, AsmProblem };
 public import asm.lexer { Kind, Lexer, Token };
 public import host.async_calls { Async, AsyncError };
-public import host.bind { Binding, Bindings };
 public import host.callback { CallbackError, Script };
-public import host.host { Check };
 public import host.replay { Divergence, Replayed };
 public import host.steps { Refusal, Step, Waiting };
 public import host.timers { TimerError, Timers };
 public import program.instr { DecodeError, EncodeError, Instr };
-public import program.load { LoadError, Loaded, Problem };
 public import program.program { Clause, Function, Handler, Op, Program };
-public import runner { Failure, Outcome };
 public import saved.call_log { CallLog, LogError, LogRestoreError, Start };
 public import saved.snapshot { RestoreError };
 public import vm.stops { BindError, Call, CallError, Fault, Logged, RunError, Stop };
 public import vm.value { Field, Value };
 public import vm.vm { Vm };
 public import ir.ir { Expr, Fn, Module, PrimOp };
-public import ir.lower { LowerError };
+public import opened {
+    Binding,
+    Bindings,
+    Check,
+    Failure,
+    LoadError,
+    Loaded,
+    LowerError,
+    Outcome,
+    Problem,
+};
+
+// The modules another package calls functions in: building, loading and
+// running programs, hosting runs, and turning JSON into values.
+public import asm.assembler;
+public import asm.disassembler;
+public import host.bind;
+public import host.host;
+public import ir.lower;
+public import program.load;
+public import runner;
+public import saved.json_values;
