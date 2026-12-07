@@ -52,12 +52,27 @@ public enum PrimOp {
     Concat,
     /** Writes the value's text as a line of output; its value is `nil`. */
     Print,
+    /** A string's characters, an array's elements, or a record's fields, counted. */
+    Len,
+    /** The array's element at the int, counted from 0. */
+    Index,
+    /** A new array: the array with the value after its last element. */
+    Append,
+    /** A new array: the array with its element at the int replaced by the value. */
+    SetIndex,
+    /** The record's field named by the string. */
+    Field,
+    /** Whether the record has a field named by the string. */
+    HasField,
+    /** A new record: the record with the field named by the string set to the value, added if new. */
+    SetField,
 } with Eq
 
 impl PrimOp {
     /** Returns how many arguments the primitive takes. */
     public fun arity(self): i64 = match self {
-        .Neg | .Not | .Print => 1,
+        .Neg | .Not | .Print | .Len => 1,
+        .SetIndex | .SetField => 3,
         _ => 2,
     };
 }
@@ -79,7 +94,20 @@ impl Display for PrimOp {
         .Not => "not",
         .Concat => "concat",
         .Print => "print",
+        .Len => "len",
+        .Index => "index",
+        .Append => "append",
+        .SetIndex => "set_index",
+        .Field => "field",
+        .HasField => "has_field",
+        .SetField => "set_field",
     };
+}
+
+/** A member of a record literal: its name and the expression giving its value. */
+public struct Member {
+    public name: string,
+    public value: Expr,
 }
 
 /** An expression. Its arguments are evaluated left to right, each before what takes them. */
@@ -88,6 +116,10 @@ public enum Expr {
     Bool(bool),
     Str(string),
     Nil,
+    /** An array of the values, in order. */
+    Arr(Expr[]),
+    /** A record of the members, their values evaluated in the order written; each name once. */
+    Rec(Member[]),
     /** The value of a parameter or of a `Let`'s name in scope. */
     Var(string),
     /** Binds the name to the first expression's value in the second, whose value it has; an inner `Let` may hide an outer name. */

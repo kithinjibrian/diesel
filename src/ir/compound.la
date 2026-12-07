@@ -1,0 +1,105 @@
+/**
+ * Lowers array and record literals, and the primitives that change an
+ * array or record. Each change gives a new value, as the VM's instructions
+ * do; the instruction writes its first register, so lowering keeps that
+ * register from being one a value is still to be read from.
+ */
+
+import ir.ir { Expr, Member, PrimOp };
+import ir.lower { LowerError, into, operand };
+import ir.lowering { Lowering, alloc, emit, string_constant };
+import program.instr { Instr };
+import vm.value { MAX_ITEMS, MAX_FIELDS };
+
+/** Lowers array literal `items` into `t`, its values evaluated in order. */
+fun array_literal(mut st: Lowering, items: Expr[], t: u8): Result<(), LowerError> {
+    if items.len > MAX_ITEMS {
+        return Err(LowerError.TooBig("an array literal of over {MAX_ITEMS} elements"));
+    }
+    let saved = st.top;
+    let a = building(mut st, t)?;
+    emit(mut st, Instr.NewArr(a));
+    for e of items {
+        let inner = st.top;
+        let v = operand(mut st, e, [])?;
+        emit(mut st, Instr.Append(a, v));
+        st.top = inner;
+    }
+    finish(mut st, a, t);
+    st.top = saved;
+    Ok(())
+}
+
+/** Lowers record literal `members` into `t`, their values evaluated in the order written. */
+fun record_literal(mut st: Lowering, members: Member[], t: u8): Result<(), LowerError> {
+    if members.len > MAX_FIELDS {
+        return Err(LowerError.TooBig("a record literal of over {MAX_FIELDS} members"));
+    }
+    let mut seen: Map<string, bool> = Map {};
+    for m of members {
+        if seen.has(m.name) {
+            return Err(LowerError.TwoMembers(st.name, m.name));
+        }
+        seen[m.name] = true;
+    }
+    let saved = st.top;
+    let a = building(mut st, t)?;
+    emit(mut st, Instr.NewRec(a));
+    for m of members {
+        let inner = st.top;
+        let v = operand(mut st, m.value, [])?;
+        let name = alloc(mut st)?;
+        let k = string_constant(mut st, m.name)?;
+        emit(mut st, Instr.LoadK(name, k));
+        emit(mut st, Instr.SetF(a, name, v));
+        st.top = inner;
+    }
+    finish(mut st, a, t);
+    st.top = saved;
+    Ok(())
+}
+
+/**
+ * Returns the register to build a literal in: `t` itself, unless a
+ * variable lives there, which the literal's values may still read.
+ */
+fun building(mut st: Lowering, t: u8): Result<u8, LowerError> {
+    if st.scope.iter().any(fun(b) = b.reg == t) { alloc(mut st) } else { Ok(t) }
+}
+
+/** Moves a value built in `a` to `t`, when they differ. */
+fun finish(mut st: Lowering, a: u8, t: u8) {
+    if a != t {
+        emit(mut st, Instr.Move(t, a));
+    }
+}
+
+/**
+ * Lowers `Append`, `SetIndex` or `SetField`, whose operands are in `r`,
+ * into `t`. The instruction replaces the value in its first register, so
+ * it runs on `t` when the first operand is already there (a variable
+ * changed in place), else on a copy of it in `t`, else, when a later
+ * operand is in `t`, in a register of its own.
+ */
+fun change(mut st: Lowering, op: PrimOp, r: u8[], t: u8): Result<(), LowerError> {
+    let mut a = t;
+    if r[0] != t {
+        let mut later_in_t = false;
+        for k in 1..r.len {
+            if r[k] == t {
+                later_in_t = true;
+            }
+        }
+        if later_in_t {
+            a = alloc(mut st)?;
+        }
+        emit(mut st, Instr.Move(a, r[0]));
+    }
+    match op {
+        .Append => emit(mut st, Instr.Append(a, r[1])),
+        .SetIndex => emit(mut st, Instr.SetI(a, r[1], r[2])),
+        _ => emit(mut st, Instr.SetF(a, r[1], r[2])),
+    };
+    finish(mut st, a, t);
+    Ok(())
+}

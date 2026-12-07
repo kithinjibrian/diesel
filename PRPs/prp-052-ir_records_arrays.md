@@ -126,7 +126,7 @@ the square of its length. Moving a variable's value at its last use would end th
 optimisation, which decision 60 rules out for now.
 
 ## TESTS
-- [ ] `test/ir_compound_test.la`:
+- [x] `test/ir_compound_test.la`:
   - `Arr` and `Rec` literals: empty, nested, values evaluated left to right; `Rec` members in
     any order equal to the same record; `Print` of each;
   - each primitive's value; `SetIndex`, `Append` and `SetField` leave the value given unchanged
@@ -142,9 +142,9 @@ optimisation, which decision 60 rules out for now.
     literal over the limit; each error's text.
 
 ## ACCEPTANCE
-- [ ] Both forms of the objective print `[5, 7]`.
-- [ ] `lughac test` passes; `lughac fmt --check` is clean; files at or under 500 lines.
-- [ ] Every `public` item documented; `docs/IR_GUIDE.md` covers the new nodes and what a
+- [x] Both forms of the objective print `[5, 7]`.
+- [x] `lughac test` passes; `lughac fmt --check` is clean; files at or under 500 lines.
+- [x] Every `public` item documented; `docs/IR_GUIDE.md` covers the new nodes and what a
   language adds; CHANGELOG, TODO and DECISIONS (decision 61) updated.
 
 ## CALLS MADE IN DISCOVERY (for review)
@@ -166,3 +166,11 @@ optimisation, which decision 60 rules out for now.
   that from being undone by a copy.
 - **The literal limits are checked at lowering,** where they are known, not left to fault.
 - **Git:** this work goes on the branch `prp-052-ir_records_arrays`.
+
+## CHANGES MADE WHILE BUILDING (for review)
+- **A record literal's name is loaded into its own register for each member,** after the
+  value, so a member's value may come from a variable's own register without a copy.
+- **A fuzz run in the scratchpad** lowered 60 000 random trees of literals, changes and `Set`s
+  over three variables and compared each run's output, and whether it faulted, with a direct
+  interpreter of the tree: no difference.
+- **Decision 61.**

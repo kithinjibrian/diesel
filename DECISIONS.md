@@ -1641,3 +1641,31 @@ closures, handlers and the rest are lowered here, once, for every language. An A
 can go inside lowering later without changing what front ends build.
 
 **Rules out, for now:** `goto`, an IR text form, and optimisation beyond tail calls.
+
+### 61. The IR gives records and arrays as the VM's values; each language keeps its own rules
+
+**Decision:** the IR gains `Arr(exprs)` and `Rec(members)` literals, a record's member names
+fixed in the tree and each given once, and seven primitives, one per instruction of decision 37:
+`Len`, `Index`, `Append`, `SetIndex`, `Field`, `HasField` and `SetField`. A change gives a new
+value, as the VM's does. A field's name in a primitive is any expression. A statement language
+writes `x.f = v` as `Set(x, SetField(Var x, …))`, which lowers to the instruction on `x`'s own
+register. Records and arrays came before closures, by the user's choice: a host needed them
+first.
+
+**Why:**
+- **Neither one language nor one host shapes the IR,** by the user's choice: the primitives are
+  the VM's, named for what they do, and a language with stricter rules (indexes from 1, `nil` for
+  a missing element, fixed record shapes) keeps them in its own front end. The guide lists what
+  each adds.
+- **Values, not places:** Moto's plain values and C-like assignment both lower onto a change that
+  gives a new value; the call log's values stay fixed.
+- **Names as expressions:** the VM reads them from registers, and a constant name costs one
+  constant; a fixed name in a literal is what lets lowering refuse a duplicate.
+- **Literals as nodes:** they take any number of values, which a primitive's arity can't say.
+
+**The trade:** a value passed to a call stays in the caller's register too, so building a list by
+tail recursion copies it at every step. Moving a variable's value at its last use would end that,
+and is an optimisation decision 60 rules out for now.
+
+**Rules out, for now:** references and values shared and changed through any holder, removing a
+field, a record's names, slicing and maps.

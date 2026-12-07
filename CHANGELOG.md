@@ -2,6 +2,20 @@
 
 What each finished piece of work changed, newest first.
 
+## Records and arrays in the IR
+
+- `Expr.Arr` and `Expr.Rec` build arrays and records; a record literal naming a member twice is
+  `LowerError.TwoMembers`, and one over the VM's limits is `TooBig`.
+- Seven primitives: `Len`, `Index`, `Append`, `SetIndex`, `Field`, `HasField`, `SetField`. A
+  change gives a new value and leaves the one it was given as it was; a field's name is any
+  expression.
+- `x = append(x, v)` and the like change `x`'s own register, so appending to a variable in a loop
+  grows the array in place.
+- The guide says what a language adds to keep its own rules: indexes from 1, `nil` for a missing
+  element, fixed record shapes.
+- Not yet: removing a field, a record's names, slicing, references. Building a list by tail
+  recursion still copies it at each step.
+
 ## Other packages can build, load and run programs
 
 - `lower`, `load`, `runner`, `host.host`, `host.bind`, `json_values`, `assembler` and

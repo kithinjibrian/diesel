@@ -7,6 +7,7 @@
  */
 
 import ir.ir { Module, Fn, Expr, PrimOp };
+import ir.compound { array_literal, record_literal, change };
 import program.instr { Instr };
 import program.program { Program, Function };
 import vm.value { Value };
@@ -43,6 +44,8 @@ public enum LowerError {
     Arity(string, string, i64, i64),
     /** A primitive is given another number of arguments; holds the function, the primitive and how many. */
     PrimArity(string, PrimOp, i64),
+    /** A record literal names a member twice; holds the function and the name. */
+    TwoMembers(string, string),
     /** A `Break` or `Continue` outside any `While`; holds the function and which. */
     OutsideLoop(string, string),
     /** More than 256 values would be live at once; holds the function. */
@@ -61,6 +64,7 @@ impl Display for LowerError {
         .UnknownFunction(f, name) => "{f} calls {name}, which the module doesn't have",
         .Arity(f, g, takes, given) => "{f} calls {g} with {given} arguments, but {g} takes {takes}",
         .PrimArity(f, op, given) => "{f} gives {op} {given} arguments, but it takes {op.arity()}",
+        .TwoMembers(f, name) => "{f} gives a record two members named {name}",
         .OutsideLoop(f, what) => "{f} has a {what} outside any while",
         .TooManyRegisters(f) => "{f} needs more than {MAX_REGISTERS} values live at once",
         .TooBig(what) => "the module is too big for the bytecode: {what}",
@@ -232,6 +236,8 @@ fun into(mut st: Lowering, e: Expr, t: u8): Result<(), LowerError> {
             let _ = st.scope.pop();
             st.top = saved;
         }
+        .Arr(items) => array_literal(mut st, items, t)?,
+        .Rec(members) => record_literal(mut st, members, t)?,
         .Prim(op, args) => primitive(mut st, op, args, t)?,
         .Call(name, args) => {
             let saved = st.top;
@@ -359,6 +365,14 @@ fun primitive(mut st: Lowering, op: PrimOp, args: Expr[], t: u8): Result<(), Low
             emit(mut st, Instr.Print(r[0]));
             emit(mut st, Instr.LoadNil(t))
         }
+        .Len => emit(mut st, Instr.Len(t, r[0])),
+        .Index => emit(mut st, Instr.GetI(t, r[0], r[1])),
+        .Field => emit(mut st, Instr.GetF(t, r[0], r[1])),
+        .HasField => emit(mut st, Instr.HasF(t, r[0], r[1])),
+        .Append | .SetIndex | .SetField => {
+            change(mut st, op, r, t)?;
+            0
+        }
     };
     st.top = saved;
     Ok(())
@@ -406,7 +420,8 @@ fun arguments(mut st: Lowering, name: string, args: Expr[]): Result<(u16, u8), L
 fun sets(e: Expr): bool = match e {
     .Set(_, _) => true,
     .Let(_, v, b) => sets(v) || sets(b),
-    .Prim(_, args) | .Call(_, args) | .Seq(args) => args.iter().any(fun(x) = sets(x)),
+    .Prim(_, args) | .Call(_, args) | .Seq(args) | .Arr(args) => args.iter().any(fun(x) = sets(x)),
+    .Rec(members) => members.iter().any(fun(m) = sets(m.value)),
     .If(c, a, b) => sets(c) || sets(a) || sets(b),
     .While(c, b) => sets(c) || sets(b),
     .Return(v) => sets(v),

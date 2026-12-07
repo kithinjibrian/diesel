@@ -12,5 +12,5 @@ the script back, tail calls, and an IR that front ends lower to bytecode.
 1. **The first language:** indentation blocks, `fn` for functions and `let` for values,
    parenthesised calls, pipelines, word keywords; expressions only, with tail calls and effect
    handlers. It lexes, parses and builds IR.
-2. **The IR grows with it,** one feature per PRP: closures, records and arrays, `match`,
-   effects and handlers, host calls.
+2. **The IR grows with it,** one feature per PRP: closures, `match`, effects and handlers,
+   host calls. Records and arrays came first, because a host needed them before the language.

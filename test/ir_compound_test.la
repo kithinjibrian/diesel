@@ -1,0 +1,332 @@
+import diesel {
+    Bindings,
+    Expr,
+    Fault,
+    Fn,
+    LowerError,
+    Member,
+    Module,
+    PrimOp,
+    Program,
+    RunError,
+    Stop,
+    Value,
+    Vm,
+};
+import diesel.asm.disassembler;
+import diesel.ir.lower;
+import diesel.program.load;
+
+// Records and arrays in the IR: literals and the primitives that read and
+// change them, as values a change never touches, lowered to a program
+// that runs.
+
+fun var(name: string): Expr = Expr.Var(name);
+
+fun prim(op: PrimOp, args: Expr[]): Expr = Expr.Prim(op, args);
+
+fun print(e: Expr): Expr = Expr.Prim(PrimOp.Print, [e]);
+
+fun int(n: i64): Expr = Expr.Int(n);
+
+fun str(s: string): Expr = Expr.Str(s);
+
+fun member(name: string, value: Expr): Member = Member { name: name, value: value };
+
+fun main_of(body: Expr): Fn = Fn { name: "main", params: [], body: body };
+
+fun lowered(functions: Fn[]): Program = match lower.lower(Module { functions: functions }) {
+    .Ok(p) => p,
+    .Err(e) => panic("expected it lowered, got {e}"),
+};
+
+/** Lowers, loads and runs the functions, giving how it stopped and what it printed. */
+fun ran(functions: Fn[]): (Result<Stop, RunError>, string[]) {
+    let mut m = Vm.new(load.load(lowered(functions)).unwrap(), Bindings.new()).unwrap();
+    let r = m.run();
+    (r, m.output())
+}
+
+fun printed(functions: Fn[]): string[] = match ran(functions) {
+    (.Ok(_), output) => output,
+    (.Err(e), _) => panic("expected it ran, got {e}"),
+};
+
+/** The fault running `body` as `main` stops at. */
+fun fault_of(body: Expr): Fault = match ran([main_of(body)]) {
+    (.Err(e), _) => e.fault,
+    (.Ok(s), _) => panic("expected a fault, got {s.debug()}"),
+};
+
+fun error_of(functions: Fn[]): LowerError = match lower.lower(Module { functions: functions }) {
+    .Err(e) => e,
+    .Ok(_) => panic("expected it refused"),
+};
+
+/** Two sales, each a record of an amount and who made it. */
+fun sales(): Expr = Expr.Arr([
+    Expr.Rec([member("amount", int(5)), member("by", str("juma"))]),
+    Expr.Rec([member("by", str("amina")), member("amount", int(7))]),
+]);
+
+/** `xs[i].amount`. */
+fun amount_at(i: Expr): Expr = prim(
+    PrimOp.Field,
+    [prim(PrimOp.Index, [var("xs"), i]), str("amount")],
+);
+
+@test
+fun literals_build_arrays_and_records() {
+    let body = Expr.Seq([
+        print(Expr.Arr([])),
+        print(Expr.Rec([])),
+        print(Expr.Arr([int(1), str("two"), Expr.Arr([Expr.Bool(true)])])),
+        print(Expr.Rec([member("b", int(2)), member("a", Expr.Rec([member("c", Expr.Nil)]))])),
+    ]);
+    assert_eq(printed([main_of(body)]), [
+        "[]",
+        "{{}}",
+        "[1, \"two\", [true]]",
+        "{{a: {{c: nil}}, b: 2}}",
+    ]);
+}
+
+@test
+fun literal_values_are_evaluated_left_to_right() {
+    let say = Fn {
+        name: "say",
+        params: ["n"],
+        body: Expr.Seq([print(var("n")), var("n")]),
+    };
+    let call = fun(n: i64): Expr = Expr.Call("say", [int(n)]);
+    let body = Expr.Seq([
+        print(Expr.Arr([call(1), call(2)])),
+        print(Expr.Rec([member("z", call(3)), member("a", call(4))])),
+    ]);
+    assert_eq(printed([main_of(body), say]), ["1", "2", "[1, 2]", "3", "4", "{{a: 4, z: 3}}"]);
+}
+
+@test
+fun records_with_the_same_members_in_any_order_are_equal() {
+    let one = Expr.Rec([member("x", int(1)), member("y", int(2))]);
+    let other = Expr.Rec([member("y", int(2)), member("x", int(1))]);
+    let body = Expr.Seq([
+        print(prim(PrimOp.Eq, [one, other])),
+        print(prim(PrimOp.Ne, [one, Expr.Rec([member("x", int(1))])])),
+        print(prim(PrimOp.Eq, [Expr.Arr([int(1), int(2)]), Expr.Arr([int(1), int(2)])])),
+        print(prim(PrimOp.Eq, [Expr.Arr([int(1), int(2)]), Expr.Arr([int(2), int(1)])])),
+    ]);
+    assert_eq(printed([main_of(body)]), ["true", "true", "true", "false"]);
+}
+
+@test
+fun each_primitive_reads_or_makes_a_value() {
+    let p = Expr.Rec([member("x", int(1))]);
+    let a = Expr.Arr([int(10), int(20)]);
+    let body = Expr.Seq([
+        print(prim(PrimOp.Len, [a])),
+        print(prim(PrimOp.Len, [p])),
+        print(prim(PrimOp.Len, [str("Ngũgĩ")])),
+        print(prim(PrimOp.Index, [a, int(1)])),
+        print(prim(PrimOp.Append, [a, int(30)])),
+        print(prim(PrimOp.SetIndex, [a, int(0), int(5)])),
+        print(prim(PrimOp.Field, [p, str("x")])),
+        print(prim(PrimOp.HasField, [p, str("x")])),
+        print(prim(PrimOp.HasField, [p, str("y")])),
+        print(prim(PrimOp.SetField, [p, str("y"), int(2)])),
+        print(prim(PrimOp.SetField, [p, str("x"), int(9)])),
+    ]);
+    assert_eq(printed([main_of(body)]), [
+        "2",
+        "1",
+        "5",
+        "20",
+        "[10, 20, 30]",
+        "[5, 20]",
+        "1",
+        "true",
+        "false",
+        "{{x: 1, y: 2}}",
+        "{{x: 9}}",
+    ]);
+}
+
+@test
+fun a_change_leaves_the_value_it_was_given_as_it_was() {
+    let body = Expr.Let("a", Expr.Arr([int(1)]), Expr.Let("p", Expr.Rec([member("x", int(1))]), Expr.Seq([
+        print(prim(PrimOp.Append, [var("a"), int(2)])),
+        print(prim(PrimOp.SetIndex, [var("a"), int(0), int(3)])),
+        print(prim(PrimOp.SetField, [var("p"), str("x"), int(4)])),
+        print(var("a")),
+        print(var("p")),
+        // A copy kept before a change to the variable keeps the old value.
+        Expr.Let("kept", var("a"), Expr.Seq([
+            Expr.Set("a", prim(PrimOp.Append, [var("a"), int(5)])),
+            print(var("kept")),
+            print(var("a")),
+        ])),
+    ])));
+    assert_eq(printed([main_of(body)]), [
+        "[1, 2]",
+        "[3]",
+        "{{x: 4}}",
+        "[1]",
+        "{{x: 1}}",
+        "[1]",
+        "[1, 5]",
+    ]);
+}
+
+@test
+fun a_field_name_may_be_computed() {
+    let name = prim(PrimOp.Concat, [str("am"), str("ount")]);
+    let body = Expr.Let("p", prim(PrimOp.SetField, [Expr.Rec([]), name, int(5)]), Expr.Seq([
+        print(var("p")),
+        print(prim(PrimOp.Field, [var("p"), name])),
+    ]));
+    assert_eq(printed([main_of(body)]), ["{{amount: 5}}", "5"]);
+}
+
+/** `main` printing `totals` of the sales, called with `args` after them. */
+fun main_printing_totals(args: Expr[]): Fn {
+    let mut all = [sales()];
+    for a of args {
+        all.push(a);
+    }
+    main_of(print(Expr.Call("totals", all)))
+}
+
+@test
+fun a_list_is_built_by_recursion_and_by_a_loop_alike() {
+    // fun totals(xs, i, acc) = if i == len(xs) then acc else totals(xs, i + 1, acc ++ [xs[i].amount])
+    let functional = Fn {
+        name: "totals",
+        params: ["xs", "i", "acc"],
+        body: Expr.If(
+            prim(PrimOp.Eq, [var("i"), prim(PrimOp.Len, [var("xs")])]),
+            var("acc"),
+            Expr.Call("totals", [
+                var("xs"),
+                prim(PrimOp.Add, [var("i"), int(1)]),
+                prim(PrimOp.Append, [var("acc"), amount_at(var("i"))]),
+            ]),
+        ),
+    };
+    // totals(xs) { acc = []; i = 0; while (i < len(xs)) { acc.push(xs[i].amount); i = i + 1; } return acc; }
+    let looping = Fn {
+        name: "totals",
+        params: ["xs"],
+        body: Expr.Let("acc", Expr.Arr([]), Expr.Let("i", int(0), Expr.Seq([
+            Expr.While(prim(PrimOp.Lt, [var("i"), prim(PrimOp.Len, [var("xs")])]), Expr.Seq([
+                Expr.Set("acc", prim(PrimOp.Append, [var("acc"), amount_at(var("i"))])),
+                Expr.Set("i", prim(PrimOp.Add, [var("i"), int(1)])),
+            ])),
+            Expr.Return(var("acc")),
+        ]))),
+    };
+    assert_eq(printed([main_printing_totals([int(0), Expr.Arr([])]), functional]), ["[5, 7]"]);
+    assert_eq(printed([main_printing_totals([]), looping]), ["[5, 7]"]);
+}
+
+@test
+fun a_change_to_a_variable_is_made_on_its_own_register() {
+    let body = Expr.Let("acc", Expr.Arr([]), Expr.Seq([
+        Expr.Set("acc", prim(PrimOp.Append, [var("acc"), int(1)])),
+        Expr.Return(var("acc")),
+    ]));
+    let text = disassembler.disassemble(lowered([main_of(body)])).unwrap();
+    assert_eq(text, """
+        .function main 0 3
+            NEWARR   r0
+            LOADK    r2, 1
+            APPEND   r0, r2
+            LOADNIL  r1
+            RET      r0
+        """);
+}
+
+@test
+fun no_value_is_overwritten_before_it_is_read() {
+    let body = Expr.Let("xs", Expr.Arr([int(1)]), Expr.Let("v", int(2), Expr.Let("p", int(3), Expr.Let(
+        "q",
+        Expr.Rec([]),
+        Expr.Seq([
+            // The target is a later operand.
+            Expr.Set("v", prim(PrimOp.Append, [var("xs"), var("v")])),
+            print(var("v")),
+            // A literal reads the variable it replaces.
+            Expr.Set("p", Expr.Rec([member("x", var("p"))])),
+            Expr.Set("p", Expr.Arr([var("p"), var("p")])),
+            print(var("p")),
+            // The target is the value set.
+            Expr.Set("p", prim(PrimOp.SetField, [var("q"), str("x"), var("p")])),
+            print(var("p")),
+            // The target is the index.
+            Expr.Let("i", int(0), Expr.Seq([
+                Expr.Set("i", prim(PrimOp.SetIndex, [var("xs"), var("i"), int(9)])),
+                print(var("i")),
+            ])),
+            print(var("xs")),
+        ]),
+    ))));
+    assert_eq(printed([main_of(body)]), [
+        "[1, 2]",
+        "[{{x: 3}}, {{x: 3}}]",
+        "{{x: [{{x: 3}}, {{x: 3}}]}}",
+        "[9]",
+        "[1]",
+    ]);
+}
+
+@test
+fun a_wrong_value_faults_when_it_runs() {
+    let a = Expr.Arr([int(1)]);
+    let p = Expr.Rec([member("x", int(1))]);
+    assert_eq(fault_of(prim(PrimOp.Index, [a, int(1)])), Fault.OutOfRange("GETI", 1, 1));
+    assert_eq(fault_of(prim(PrimOp.Field, [p, str("y")])), Fault.NoField("GETF", "y"));
+    match fault_of(prim(PrimOp.Field, [a, str("x")])) {
+        .NotARecord(name, _, _) => assert_eq(name, "GETF"),
+        other => panic("faulted with {other}"),
+    }
+}
+
+@test
+fun a_literal_lowering_cant_take_is_refused() {
+    let twice = Expr.Rec([member("x", int(1)), member("y", int(2)), member("x", int(3))]);
+    assert_eq(error_of([main_of(twice)]), LowerError.TwoMembers("main", "x"));
+    let mut items: Expr[] = [];
+    for _ in 0..65_537 {
+        items.push(int(0));
+    }
+    assert_eq(
+        error_of([main_of(Expr.Arr(items))]),
+        LowerError.TooBig("an array literal of over 65536 elements"),
+    );
+    let mut members: Member[] = [];
+    for k in 0..1_025 {
+        members.push(member("f{k}", int(0)));
+    }
+    assert_eq(
+        error_of([main_of(Expr.Rec(members))]),
+        LowerError.TooBig("a record literal of over 1024 members"),
+    );
+    assert_eq(
+        error_of([main_of(prim(PrimOp.SetField, [Expr.Rec([]), str("x")]))]),
+        LowerError.PrimArity("main", PrimOp.SetField, 2),
+    );
+}
+
+@test
+fun the_new_errors_read_as_sentences() {
+    assert_eq(
+        "{LowerError.TwoMembers("main", "x")}",
+        "main gives a record two members named x",
+    );
+    assert_eq(
+        "{LowerError.PrimArity("main", PrimOp.SetIndex, 2)}",
+        "main gives set_index 2 arguments, but it takes 3",
+    );
+    assert_eq(PrimOp.Len.arity(), 1);
+    assert_eq(PrimOp.Index.arity(), 2);
+    assert_eq(PrimOp.SetField.arity(), 3);
+}
